@@ -1,28 +1,41 @@
 # Mosa Native
 
-## Objetivo
+## Goal
 
-Moodboards con boards anidados, hechos de archivos normales en el disco, en una app nativa
-de Rust sin navegador por dentro. Tiene que abrir casi al instante y usar poca memoria.
+Moodboards with nested boards, made of plain files on disk, in a native Rust app with no
+browser inside. It should open almost instantly and use little memory.
 
-**Para quién:** cualquiera que quiera usarla o aportar. Es pública y de código abierto.
+**Who it is for:** anyone who wants to use it or contribute. It is public and open source.
 
-**Terminado (0.1):**
+**Pillars:**
 
-- Abro una carpeta y veo sus notas en un canvas.
-- Me desplazo, hago zoom y muevo notas con el mouse.
-- Cierro, abro y todo sigue en su sitio.
+1. **A visual board that feeds creativity.** Seeing notes and images laid out on a canvas is
+   what helps to structure ideas and keep creating.
+2. **Made for people and AI together.** The user talks, and an AI writes and arranges the
+   cards by working on the same files. Using it by hand must feel just as good.
+3. **Local and private.** It works offline. Ideas stay on the user's computer, with no
+   account, server or upload.
 
-**Después:** editar notas con formato, que es lo más difícil y va primero; luego, que lo que
-Claude cambia en los archivos aparezca solo y que pueda pedir una captura del board.
+**Done (0.1):**
 
-## Decisiones
+- I open a folder and see its notes on a canvas.
+- I pan, zoom and move notes with the mouse.
+- I edit a note and it is saved to its Markdown file.
+- I close the app, open it again, and everything is where I left it.
 
-- **Datos:** el mismo formato de carpetas y `board.json` que Mosa. Lo que esta app no
-  entienda de un `board.json` se conserva al guardar.
-- **Pruebas:** siempre sobre una copia de los boards, nunca sobre los originales.
-- **Estructura:** un workspace de Cargo, con cada parte en su carpeta de `crates/`.
-- **Licencia:** AGPL-3.0.
-- **Idioma:** la interfaz, el README y todo lo de GitHub van en inglés.
-- **Nada personal en el repo:** es público. Ni textos, imágenes o nombres de boards del
-  usuario, ni rutas de su máquina.
+**Later:** changes made by an AI show up on their own, and it can ask for a picture of the
+board; then images, nested boards, lines and columns.
+
+## Decisions
+
+- **Language:** everything in the repo is in English: code, interface, docs, commits, issues
+  and pull requests.
+- **Data:** the same folders and `board.json` format as Mosa, the web version. Whatever this
+  app does not understand in a `board.json` is kept when saving.
+- **Moving never waits for the disk:** while the app is open, what is on screen is the truth.
+  Files are written in the background, and an older read never moves a card back.
+- **Testing:** always on a copy of the boards, never on the originals.
+- **Structure:** a Cargo workspace, with each part in its own folder inside `crates/`.
+- **License:** AGPL-3.0.
+- **Nothing personal in the repo:** it is public. No texts, images or board names from the
+  user, and no paths from their computer.

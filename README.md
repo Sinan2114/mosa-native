@@ -12,10 +12,10 @@ account, no database, no cloud.
 
 - Open a folder and see its notes on a canvas.
 - Pan and zoom.
-- Move notes with the mouse.
-- Keep their positions after closing the app.
+- Move notes with the mouse and edit their text.
+- Keep everything in place after closing the app.
 
-Editing notes comes right after. Images, nested boards, lines and columns come later.
+Images, nested boards, lines and columns come later.
 
 ## How ideas are stored
 
