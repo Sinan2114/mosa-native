@@ -6,3 +6,6 @@ members = ["crates/*"]
 edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/esteban-abanto-2709/mosa-native"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
