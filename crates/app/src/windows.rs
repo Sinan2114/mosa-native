@@ -19,9 +19,7 @@ pub const OPEN_ANOTHER_KEY: &str = if cfg!(target_os = "macos") {
 
 actions!(mosa, [OpenAnother]);
 
-#[derive(Default)]
 enum StartWindow {
-    #[default]
     Closed,
     Opening,
     Open(AnyWindowHandle),
@@ -48,18 +46,24 @@ pub fn init(recent_file: Option<PathBuf>, cx: &mut App) {
 fn window_of(folder: &Path, cx: &App) -> Option<AnyWindowHandle> {
     let projects = &cx.global::<Windows>().projects;
     let (_, window) = projects.iter().rev().find(|(open, _)| open == folder)?;
-    cx.windows().contains(window).then_some(*window)
+    Some(*window)
 }
 
-fn bring_to_front(window: AnyWindowHandle, cx: &mut App) -> Result<()> {
-    window.update(cx, |_, window, _| window.activate_window())
+fn bring_to_front(window: AnyWindowHandle, cx: &mut App) -> bool {
+    let is_open = cx.windows().contains(&window);
+    if is_open {
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        });
+    }
+    is_open
 }
 
 pub fn open_start(problem: Option<SharedString>, cx: &mut App) {
     let shown = match cx.global::<Windows>().start {
         StartWindow::Closed => false,
         StartWindow::Opening => true,
-        StartWindow::Open(window) => bring_to_front(window, cx).is_ok(),
+        StartWindow::Open(window) => bring_to_front(window, cx),
     };
     if shown {
         return;
@@ -101,8 +105,8 @@ pub async fn open_folder(folder: PathBuf, cx: &mut AsyncApp) -> Result<(), Share
         async move { folder.canonicalize().unwrap_or(folder) }
     });
     let real = finding.await;
-    let shown = cx
-        .update(|cx| window_of(&real, cx).is_some_and(|window| bring_to_front(window, cx).is_ok()));
+    let shown =
+        cx.update(|cx| window_of(&real, cx).is_some_and(|window| bring_to_front(window, cx)));
     if shown {
         return Ok(());
     }
@@ -232,6 +236,9 @@ mod tests {
             .update(cx, |_, window, _| window.activate_window())
             .unwrap();
         press_open_another(project, cx);
+        assert_eq!((cx.windows().len(), front(cx)), (2, start));
+
+        press_open_another(start, cx);
         assert_eq!((cx.windows().len(), front(cx)), (2, start));
 
         cx.simulate_keystrokes(start, "enter");
