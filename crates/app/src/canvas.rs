@@ -26,6 +26,7 @@ struct Placed {
     text: String,
     lines: Vec<Line>,
     is_note: bool,
+    inside: Option<SharedString>,
     spot: Spot,
     width: f64,
     height: Option<f64>,
@@ -33,10 +34,16 @@ struct Placed {
 
 impl Placed {
     fn new(card: Card) -> Self {
+        let mut inside = None;
         let (text, is_note) = match card.content {
             Content::Note(text) => {
                 let text = text.trim_start_matches('\u{feff}');
                 (text.replace("\r\n", "\n"), true)
+            }
+            Content::Board(count) => {
+                let noun = if count == 1 { "card" } else { "cards" };
+                inside = Some(format!("{count} {noun}").into());
+                (card.name.clone(), false)
             }
             Content::Other => (card.name.clone(), false),
         };
@@ -46,6 +53,7 @@ impl Placed {
             text: String::new(),
             lines: Vec::new(),
             is_note,
+            inside,
             spot: Spot { x, y },
             width: card.width.unwrap_or(CARD_WIDTH),
             height: card.height,
@@ -70,13 +78,12 @@ impl Placed {
             .lines()
             .map(|line| (line.chars().count() as f64 / letters).ceil().max(1.0))
             .sum();
+        let lines = lines.max(1.0) + if self.inside.is_some() { 1.0 } else { 0.0 };
         Area {
             x: self.spot.x,
             y: self.spot.y,
             w: self.width,
-            h: self
-                .height
-                .unwrap_or(lines.max(1.0) * LINE_HEIGHT + 2.0 * PADDING),
+            h: self.height.unwrap_or(lines * LINE_HEIGHT + 2.0 * PADDING),
         }
     }
 }
@@ -538,6 +545,18 @@ impl Canvas {
                     card_box.child(editor.draw(height, zoom))
                 } else if card.is_note {
                     card_box.children(card.lines.iter().map(|line| draw_line(line, zoom, cx)))
+                } else if let Some(inside) = &card.inside {
+                    card_box
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(card.text.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(inside.clone()),
+                        )
                 } else {
                     card_box.child(card.text.clone())
                 }
