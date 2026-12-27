@@ -102,6 +102,9 @@ pub fn open_start(problem: Option<SharedString>, cx: &mut App) {
                 Ok((window, start)) => StartWindow::Open(*window, start.downgrade()),
                 Err(_) => StartWindow::Closed,
             };
+            if let Ok((window, _)) = &opened {
+                bring_to_front(*window, cx);
+            }
         });
         opened.map(|_| ())
     })
@@ -128,9 +131,11 @@ pub async fn open_folder(folder: PathBuf, cx: &mut AsyncApp) -> Result<(), Share
             format!("Could not open {shown}: {error}")
         }
     })?;
-    cx.update(|cx| open_board(folder.clone(), real, cards, cx))
+    let (window, _) = cx
+        .update(|cx| open_board(folder.clone(), real, cards, cx))
         .await
         .map_err(|error| format!("Could not open a window: {error}"))?;
+    cx.update(|cx| bring_to_front(window, cx));
     cx.background_spawn({
         let folder = folder.clone();
         async move {
