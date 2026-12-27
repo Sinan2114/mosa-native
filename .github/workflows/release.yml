@@ -61,7 +61,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory mosa-native
-          Copy-Item target/release/mosa-native.exe, LICENSE, THIRD-PARTY-LICENSES.txt mosa-native
+          Copy-Item target/release/mosa-native.exe, target/release/mosa.exe, LICENSE, THIRD-PARTY-LICENSES.txt mosa-native
           Compress-Archive mosa-native mosa-native-windows-x64.zip
       - uses: actions/upload-artifact@v7
         with:

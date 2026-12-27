@@ -1,6 +1,7 @@
 [package]
 name = "mosa-native"
 version = "0.1.0"
+default-run = "mosa-native"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
