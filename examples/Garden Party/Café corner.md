@@ -1,5 +1,10 @@
-A table with coffee, tea and hot chocolate.
+## Turns
 
-It needs power for the kettle, so it goes next to the kitchen door. Put the cups on the left and the sugar on the right, and leave room for a queue.
+1. Coffee and tea
+2. Hot chocolate
+3. Cups and spoons
 
-Somebody has to refill the water every hour. Write the turns on a card and pin it to the wall.
+It needs power for the kettle, so it goes next to the kitchen door. Put the cups on the left and the sugar on the right.
+Leave room for a queue.
+
+Somebody has to refill the water **every hour**.

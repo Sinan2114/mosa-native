@@ -1,0 +1,90 @@
+use gpui_kit::component::{ActiveTheme, Icon, IconName};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::format::{Line, Look, Marker};
+
+pub const TEXT_SIZE: f64 = 14.0;
+pub const LINE_HEIGHT: f64 = 20.0;
+const INDENT: f64 = 20.0;
+const CHECKBOX: f64 = 13.0;
+
+pub fn style(look: Look, cx: &App) -> HighlightStyle {
+    let theme = cx.theme();
+    HighlightStyle {
+        color: if look.symbol {
+            Some(theme.background.blend(theme.muted_foreground.opacity(0.6)))
+        } else {
+            look.link.then_some(theme.link)
+        },
+        font_weight: look.bold.then_some(FontWeight::BOLD),
+        font_style: look.italic.then_some(FontStyle::Italic),
+        underline: look.link.then(|| UnderlineStyle {
+            thickness: px(1.),
+            ..Default::default()
+        }),
+        strikethrough: look.strike.then(|| StrikethroughStyle {
+            thickness: px(1.),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+pub fn draw_line(line: &Line, zoom: f64, cx: &App) -> impl IntoElement + use<> {
+    let scaled = |length: f64| px((length * zoom) as f32);
+    let (text_size, line_height) = match line.heading {
+        1 => (20.0, 28.0),
+        2 => (16.0, 24.0),
+        _ => (TEXT_SIZE, LINE_HEIGHT),
+    };
+    let looks: Vec<_> = line
+        .runs
+        .iter()
+        .map(|(range, look)| (range.clone(), style(*look, cx)))
+        .collect();
+    let marker = line.marker.map(|marker| match marker {
+        Marker::Bullet => div().child("\u{2022}"),
+        Marker::Number(number) => div().child(format!("{number}.")),
+        Marker::Task(done) => div()
+            .h(scaled(line_height))
+            .flex()
+            .items_center()
+            .child(draw_checkbox(done, zoom, cx)),
+    });
+    div()
+        .flex()
+        .text_size(scaled(text_size))
+        .line_height(scaled(line_height))
+        .min_h(scaled(line_height))
+        .when(line.depth > 0, |row| {
+            row.pl(scaled((line.depth - 1) as f64 * INDENT))
+                .child(div().flex_none().min_w(scaled(INDENT)).children(marker))
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(StyledText::new(line.text.clone()).with_highlights(looks)),
+        )
+}
+
+fn draw_checkbox(done: bool, zoom: f64, cx: &App) -> impl IntoElement + use<> {
+    let scaled = |length: f64| px((length * zoom) as f32);
+    let theme = cx.theme();
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(scaled(CHECKBOX))
+        .rounded(scaled(3.0))
+        .border_1()
+        .border_color(theme.muted_foreground)
+        .when(done, |checkbox| {
+            checkbox.bg(theme.primary).child(
+                Icon::new(IconName::Check)
+                    .size(scaled(CHECKBOX - 3.0))
+                    .text_color(theme.primary_foreground),
+            )
+        })
+}

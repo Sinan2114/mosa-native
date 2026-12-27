@@ -5,21 +5,22 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot};
+use crate::note::{LINE_HEIGHT, TEXT_SIZE, draw_line};
 use crate::saver::Saver;
 
 const CARD_WIDTH: f64 = 300.0;
 const PADDING: f64 = 12.0;
 const BORDER: Pixels = px(1.);
-const TEXT_SIZE: f64 = 14.0;
-const LINE_HEIGHT: f64 = 20.0;
 const LETTER_WIDTH: f64 = 7.0;
 const WHEEL_LINE: Pixels = px(20.);
 const ZOOM_SPEED: f64 = 0.003;
 
 struct Placed {
     name: String,
-    text: SharedString,
+    text: String,
+    lines: Vec<Line>,
     is_note: bool,
     spot: Spot,
     width: f64,
@@ -29,13 +30,23 @@ struct Placed {
 impl Placed {
     fn new(card: Card) -> Self {
         let (text, is_note) = match card.content {
-            Content::Note(text) => (text.trim_end().replace("\r\n", "\n"), true),
+            Content::Note(text) => {
+                let text = text.trim_start_matches('\u{feff}');
+                (text.replace("\r\n", "\n"), true)
+            }
             Content::Other => (card.name.clone(), false),
         };
         let (x, y) = card.position.unwrap_or_default();
+        let lines = if is_note {
+            let shown = text.trim_end();
+            Format::new(shown).lines(shown)
+        } else {
+            Vec::new()
+        };
         Self {
             name: card.name,
-            text: text.into(),
+            text,
+            lines,
             is_note,
             spot: Spot { x, y },
             width: card.width.unwrap_or(CARD_WIDTH),
@@ -47,6 +58,7 @@ impl Placed {
         let letters = ((self.width - 2.0 * PADDING) / LETTER_WIDTH).max(1.0);
         let lines: f64 = self
             .text
+            .trim_end()
             .lines()
             .map(|line| (line.chars().count() as f64 / letters).ceil().max(1.0))
             .sum();
@@ -253,7 +265,13 @@ impl Canvas {
             } else {
                 cx.theme().secondary
             })
-            .child(card.text.clone())
+            .map(|card_box| {
+                if card.is_note {
+                    card_box.children(card.lines.iter().map(|line| draw_line(line, zoom, cx)))
+                } else {
+                    card_box.child(card.text.clone())
+                }
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event, _, cx| this.grab(index, event, cx)),
