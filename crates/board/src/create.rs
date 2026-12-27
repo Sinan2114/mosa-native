@@ -48,7 +48,7 @@ pub fn create_note(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
 }
 
 pub fn create_heading(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
-    let (text, style) = ("Heading\n".into(), Some(Style::Heading));
+    let (text, style) = ("Heading".into(), Some(Style::Heading));
     create_text(dir, "Heading", text, Some(HEADING_WIDTH), style, x, y)
 }
 

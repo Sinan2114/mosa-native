@@ -105,7 +105,7 @@ fn headings_and_swatches_are_created_and_keep_their_look_in_the_trash() {
     let heading = create_heading(dir.path(), 1, 2).unwrap();
     let swatch = create_swatch(dir.path(), 3, 4).unwrap();
     assert_eq!((&*heading.name, &*swatch.name), ("Heading.md", "Color.md"));
-    assert_eq!(heading.content, Content::Note("Heading\n".into()));
+    assert_eq!(heading.content, Content::Note("Heading".into()));
     assert_eq!(swatch.content, Content::Note("#A9CDF0\n".into()));
     assert_eq!(read(dir.path()).unwrap(), [heading, swatch]);
 

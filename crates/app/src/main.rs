@@ -55,6 +55,7 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::add_fonts(cx);
             windows::init(recent::default_file(), cx);
             cx.spawn(async move |cx| {
                 show(folder, cx).await;

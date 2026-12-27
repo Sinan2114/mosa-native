@@ -70,6 +70,9 @@ Each folder has its own, with the position of **its** cards:
 - `color`: the background of a note, a file or a board, always `#rrggbb`. In an image it shows
   through the transparent parts. Use it with a meaning, such as a topic or a character, not as
   decoration. The app picks a text color that can be read on it.
+- `style`, only for notes: `heading` or `swatch`. A `heading` is large text with no card behind it,
+  to name an area of the board. A `swatch` is a sample of a color: its `.md` file has only the hex
+  code, such as `#A9CDF0`. Neither uses `color` or `h`. Any other style shows as a normal note.
 - `icon`, only for boards: a name from Phosphor Icons (`sword`, `crown`, `map-trifold`, `book-open`)
   or up to four capital letters or digits: `text:REC`. Give every new board an icon and a color.
 
@@ -85,6 +88,8 @@ Work out the sizes before you write the positions:
 - **Note:** 24 of height plus 20 for each line on the card, 28 for a `#` heading and 24 for a `##`.
   Blank lines count too. With a width of 300 a line fits about 36 letters, and a longer one takes
   two or more: `ceil(letters / 36)`. For other widths, `(w - 24) / 7.5` letters.
+- **Heading:** 8 of height plus 36 for each line. With a width of 400 a line fits about 26 letters.
+- **Swatch:** 144 × 144, always.
 - **Board:** 144 × 124, always.
 - **Image:** `w × pixels high / pixels wide`, counting only the part that `crop` leaves and
   swapping both if `rotate` is 90 or 270. With a `title`, add 36 plus 20 for each line of

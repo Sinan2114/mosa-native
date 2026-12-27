@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::*;
 
@@ -30,6 +32,8 @@ pub struct Palette {
     pub box_edge: Hsla,
 }
 
+pub const HEADING_FONT: &str = "Source Serif 4";
+const HEADING_FILE: &[u8] = include_bytes!("../assets/SourceSerif4-Semibold.ttf");
 pub const BOARD: u32 = 0xa6dba0;
 const BOARD_INK: u32 = 0x25402a;
 const DARK: f32 = 0.179;
@@ -150,6 +154,13 @@ fn luminance(color: u32) -> f32 {
         }
     };
     0.2126 * light(16) + 0.7152 * light(8) + 0.0722 * light(0)
+}
+
+pub fn add_fonts(cx: &App) {
+    let fonts = vec![Cow::Borrowed(HEADING_FILE)];
+    if let Err(error) = cx.text_system().add_fonts(fonts) {
+        eprintln!("The font of the headings could not be loaded: {error}");
+    }
 }
 
 pub fn follow_system(window: &mut Window, cx: &mut App) {

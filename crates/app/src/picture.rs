@@ -53,6 +53,7 @@ pub fn run() {
         .with_assets(icons::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::add_fonts(cx);
             cx.spawn(async move |cx| finish(take(folder, &image, area, cx).await))
                 .detach();
         });

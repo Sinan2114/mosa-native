@@ -7,9 +7,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::format::{Format, Look};
-use crate::note::{LINE_HEIGHT, TEXT_SIZE, style};
+use crate::note::{Print, style};
 use crate::saver::{File, Saver};
-use crate::theme::Paper;
 
 const PAUSE: Duration = Duration::from_millis(500);
 const NO_LIMIT: usize = 1_000_000;
@@ -18,7 +17,7 @@ const FIELD_SIZE: Size = Size::XSmall;
 pub struct Editor {
     file: File,
     field: Entity<TextareaState>,
-    paper: Option<Paper>,
+    print: Print,
     saver: Entity<Saver>,
     pause: Option<Task<()>>,
     _changes: Subscription,
@@ -29,7 +28,7 @@ impl Editor {
         file: File,
         text: &str,
         fixed_height: bool,
-        paper: Option<Paper>,
+        print: Print,
         saver: Entity<Saver>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -51,7 +50,7 @@ impl Editor {
         let this = Self {
             file,
             field,
-            paper,
+            print,
             saver,
             pause: None,
             _changes: changes,
@@ -91,7 +90,8 @@ impl Editor {
 
     pub fn draw(&self, height: Option<f64>, zoom: f64) -> impl IntoElement + use<> {
         let scaled = |length: f64| px((length * zoom) as f32);
-        let ink = self.paper.map(|paper| {
+        let (text_size, line_height) = self.print.size();
+        let ink = self.print.paper.map(|paper| {
             let field = self.field.clone();
             canvas(
                 move |_, _, cx| set_ink(&field, paper.ink, cx),
@@ -103,8 +103,8 @@ impl Editor {
             .appearance(false)
             .with_size(FIELD_SIZE)
             .p_0()
-            .text_size(scaled(TEXT_SIZE))
-            .line_height(scaled(LINE_HEIGHT))
+            .text_size(scaled(text_size))
+            .line_height(scaled(line_height))
             .when_some(height, |field, height| field.h(scaled(height)));
         div().children(ink).child(field)
     }
@@ -123,7 +123,7 @@ impl Editor {
             .runs(0..text.len())
             .into_iter()
             .filter(|(_, look)| *look != Look::default())
-            .map(|(range, look)| TextDecoration::new(range, style(look, self.paper, cx)))
+            .map(|(range, look)| TextDecoration::new(range, style(look, self.print, cx)))
             .collect();
         self.field
             .update(cx, |field, cx| field.set_decorations(decorations, cx));
