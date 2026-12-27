@@ -141,13 +141,13 @@ impl Placed {
     fn seat(&self) -> Seat {
         Seat {
             spot: self.spot,
-            place: self.place,
+            place: self.place.clone(),
         }
     }
 
-    fn sit(&mut self, seat: Seat) {
+    fn sit(&mut self, seat: &Seat) {
         self.spot = seat.spot;
-        self.place = seat.place;
+        self.place = seat.place.clone();
         if let Some(image) = &mut self.image {
             image.edit = seat.place.edit;
         }
@@ -557,7 +557,7 @@ impl Canvas {
                 continue;
             };
             let from = self.cards[index].seat();
-            let mut to = from;
+            let mut to = from.clone();
             change(&mut to.place);
             if to != from {
                 moved.push(Moved { name, from, to });
@@ -1099,7 +1099,7 @@ impl Canvas {
     ) {
         for Moved { name, to, .. } in &moved {
             if let Some(card) = self.cards.iter_mut().find(|card| card.name == *name) {
-                card.sit(*to);
+                card.sit(to);
             }
         }
         let shifts: Vec<_> = moved.iter().map(Moved::shift).collect();
@@ -1204,7 +1204,7 @@ impl Canvas {
         for Moved { name, from, to } in moved {
             let mut cards = self.cards.iter_mut();
             if let Some(card) = cards.find(|card| card.name == *name && card.seat() == *to) {
-                card.sit(*from);
+                card.sit(from);
             }
         }
     }
@@ -1236,7 +1236,7 @@ impl Canvas {
         };
         let before = Seat {
             spot: from,
-            place: card.place,
+            place: card.place.clone(),
         };
         card.place = Place {
             position: Some((moved.x as f64, moved.y as f64)),
@@ -1246,7 +1246,7 @@ impl Canvas {
                 Some(Height::Auto) => None,
                 None => card.place.height,
             },
-            ..card.place
+            ..card.place.clone()
         };
         let step = Moved {
             name: card.name.clone(),
@@ -2690,7 +2690,7 @@ mod tests {
         assert_eq!(size(Some(Style::Heading)), (250.0, None, false));
         assert_eq!(size(Some(Style::Swatch)), (SWATCH_WIDTH, None, false));
         let (note, mut heading) = (placed(None), placed(Some(Style::Heading)));
-        heading.sit(note.seat());
+        heading.sit(&note.seat());
         assert!(heading == note);
     }
 

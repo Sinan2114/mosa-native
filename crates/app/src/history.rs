@@ -10,7 +10,7 @@ pub enum Way {
     Redo,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Seat {
     pub spot: Spot,
     pub place: Place,
@@ -35,8 +35,8 @@ impl Moved {
     pub fn shift(&self) -> Shift {
         Shift {
             name: self.name.clone(),
-            from: self.from.place,
-            to: self.to.place,
+            from: self.from.place.clone(),
+            to: self.to.place.clone(),
         }
     }
 }

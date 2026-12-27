@@ -33,7 +33,7 @@ fn card(dir: &Path, name: &str) -> Card {
 
 fn change(dir: &Path, name: &str, change: impl Fn(&mut Place)) -> Shift {
     let from = Place::of(&card(dir, name));
-    let mut to = from;
+    let mut to = from.clone();
     change(&mut to);
     let shift = Shift {
         name: name.into(),

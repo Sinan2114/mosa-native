@@ -137,8 +137,8 @@ fn leaves_no_temporary_files() {
 fn back(shift: &Shift) -> Shift {
     Shift {
         name: shift.name.clone(),
-        from: shift.to,
-        to: shift.from,
+        from: shift.to.clone(),
+        to: shift.from.clone(),
     }
 }
 

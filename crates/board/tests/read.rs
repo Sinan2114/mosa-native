@@ -32,6 +32,7 @@ fn reads_the_example_board() {
         boards: 0,
         cards: 1,
         icon: Some("cooking-pot".into()),
+        cover: None,
     };
     assert_eq!(cards[4].content, Content::Board(menu));
     assert_eq!(cards[4].color, Some(0x7fc8a9));
