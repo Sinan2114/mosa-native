@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use crate::canvas::{Canvas, OpenBoard, Released, RenamedBoard, TrashedCard, draw_draft};
 use crate::history::Way;
+use crate::images::Images;
 use crate::saver::{Saver, moved_path};
 use crate::toolbar::{self, Kind, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
@@ -48,6 +49,7 @@ pub struct Boards {
     watching: Option<Task<()>>,
     unwatched: Option<SharedString>,
     saver: Entity<Saver>,
+    images: Entity<Images>,
     tool: Option<Tool>,
     hovered: Option<Kind>,
     trash: Option<Entity<TrashPanel>>,
@@ -66,7 +68,9 @@ impl Boards {
                 .unwrap_or(true)
         });
         let saver = cx.new(|_| Saver::default());
-        let home = Self::canvas(root.clone(), root.clone(), cards, &saver, window, cx);
+        let images = cx.new(|_| Images::default());
+        let shared = (&saver, &images);
+        let home = Self::canvas(root.clone(), root.clone(), cards, shared, window, cx);
         Self {
             visited: HashMap::from([(root.clone(), home.clone())]),
             root,
@@ -78,6 +82,7 @@ impl Boards {
             watching: None,
             unwatched: None,
             saver,
+            images,
             tool: None,
             hovered: None,
             trash: None,
@@ -88,11 +93,12 @@ impl Boards {
         root: PathBuf,
         folder: PathBuf,
         cards: Vec<Card>,
-        saver: &Entity<Saver>,
+        (saver, images): (&Entity<Saver>, &Entity<Images>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Canvas> {
-        let canvas = cx.new(|cx| Canvas::new(root, folder, cards, saver.clone(), window, cx));
+        let (saver, images) = (saver.clone(), images.clone());
+        let canvas = cx.new(|cx| Canvas::new(root, folder, cards, saver, images, window, cx));
         cx.subscribe_in(&canvas, window, |this, _, OpenBoard(name), window, cx| {
             let mut path = this.path.clone();
             path.push(name.clone());
@@ -258,7 +264,8 @@ impl Boards {
             }
             (Ok(cards), None) => {
                 let root = self.root.clone();
-                let canvas = Self::canvas(root, folder.clone(), cards, &self.saver, window, cx);
+                let shared = (&self.saver, &self.images);
+                let canvas = Self::canvas(root, folder.clone(), cards, shared, window, cx);
                 self.visited.insert(folder, canvas.clone());
                 self.look(PAUSE, window, cx);
                 (canvas, self.unwatched.clone())
@@ -531,6 +538,8 @@ impl Render for Boards {
             }
             Page::Problem(problem) => {
                 let page = self.render_problem(problem.clone(), cx);
+                self.images
+                    .update(cx, |images, cx| images.show(Vec::new(), cx));
                 (page.into_any_element(), None, None)
             }
         };

@@ -12,6 +12,7 @@ use image::{ImageFormat, RgbaImage, imageops};
 use crate::boards::{is_missing, read_patiently};
 use crate::canvas::Canvas;
 use crate::geometry::{Area, Spot, View};
+use crate::images::Images;
 use crate::saver::Saver;
 use crate::{icons, theme};
 
@@ -278,7 +279,8 @@ fn open_hidden(
     gpui_kit::open_window(options, cx, move |window, cx| {
         theme::follow_system(window, cx);
         let saver = cx.new(|_| Saver::default());
-        cx.new(|cx| Canvas::new(folder.clone(), folder, cards, saver, window, cx))
+        let images = cx.new(|_| Images::default());
+        cx.new(|cx| Canvas::new(folder.clone(), folder, cards, saver, images, window, cx))
     })
 }
 

@@ -25,6 +25,12 @@ pub struct Trashed {
     pub content: Content,
 }
 
+impl Trashed {
+    pub fn file(&self, root: &Path) -> PathBuf {
+        root.join(TRASH).join(&self.id).join(&self.name)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Restored {
     pub path: Vec<String>,

@@ -9,6 +9,7 @@ use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 
 use crate::canvas::Preview;
+use crate::images::Images;
 use crate::saver::Saver;
 use crate::theme::palette;
 use crate::toolbar;
@@ -21,6 +22,7 @@ pub enum TrashEvent {
 pub struct TrashPanel {
     root: PathBuf,
     saver: Entity<Saver>,
+    images: Entity<Images>,
     focus: FocusHandle,
     cards: Option<Vec<(Trashed, Preview)>>,
     notice: Option<SharedString>,
@@ -39,9 +41,12 @@ impl TrashPanel {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let images = cx.new(|_| Images::default());
+        cx.observe(&images, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             root,
             saver,
+            images,
             focus,
             cards: None,
             notice: None,
@@ -211,7 +216,7 @@ impl TrashPanel {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(preview.draw(cx))
+            .child(preview.draw(self.images.read(cx).picture(&card.file(&self.root)), cx))
             .child(
                 div()
                     .text_size(px(11.))
@@ -290,7 +295,12 @@ fn day(card: &Trashed) -> String {
 }
 
 impl Render for TrashPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scale = window.scale_factor().into();
+        let cards = self.cards.iter().flatten();
+        let wants = cards.filter_map(|(card, preview)| preview.want(card.file(&self.root), scale));
+        let wants = wants.collect();
+        self.images.update(cx, |images, cx| images.show(wants, cx));
         let colors = palette(cx);
         let is_empty = self.cards.as_ref().is_some_and(Vec::is_empty);
         let message = |text: SharedString, color| {
