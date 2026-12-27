@@ -5,6 +5,7 @@ use std::io;
 use std::io::Write;
 use std::path::Path;
 use std::process;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 const LAYOUT_FILE: &str = "board.json";
+const BYTE_ORDER_MARK: char = '\u{feff}';
 const IGNORED: [&str; 3] = [LAYOUT_FILE, "CLAUDE.md", "CLAUDE.local.md"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,10 +38,46 @@ pub struct Move {
     pub y: i64,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    text: String,
+    on_disk: String,
+}
+
+impl Note {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn new(on_disk: String) -> Self {
+        let text = on_disk.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&on_disk);
+        Self {
+            text: text.replace("\r\n", "\n"),
+            on_disk,
+        }
+    }
+
+    fn with_text(&self, text: &str) -> String {
+        let mut written = String::new();
+        if self.on_disk.starts_with(BYTE_ORDER_MARK) {
+            written.push(BYTE_ORDER_MARK);
+        }
+        let first_line = self.on_disk.split_inclusive('\n').next();
+        if first_line.is_some_and(|line| line.ends_with("\r\n")) {
+            written.push_str(&text.replace('\n', "\r\n"));
+        } else {
+            written.push_str(text);
+        }
+        written
+    }
+}
+
 #[derive(Debug)]
 pub enum Error {
     Io(io::Error),
     Damaged(String),
+    Changed,
+    NotText,
 }
 
 impl fmt::Display for Error {
@@ -47,6 +85,8 @@ impl fmt::Display for Error {
         match self {
             Error::Io(error) => write!(f, "{error}"),
             Error::Damaged(reason) => write!(f, "{LAYOUT_FILE} is damaged: {reason}"),
+            Error::Changed => write!(f, "the file was changed by another program"),
+            Error::NotText => write!(f, "the file is not UTF-8 text"),
         }
     }
 }
@@ -99,6 +139,32 @@ pub fn save_moves(dir: &Path, moves: &[Move]) -> Result<(), Error> {
         layout.place(dir, moved);
     }
     layout.write(dir)
+}
+
+pub fn read_note(dir: &Path, name: &str) -> Result<Note, Error> {
+    let bytes = fs::read(dir.join(name))?;
+    let on_disk = String::from_utf8(bytes).map_err(|_| Error::NotText)?;
+    Ok(Note::new(on_disk))
+}
+
+pub fn save_note(dir: &Path, name: &str, before: &Note, text: &str) -> Result<Note, Error> {
+    let text = text.replace("\r\n", "\n");
+    if text == before.text {
+        return Ok(before.clone());
+    }
+    let written = before.with_text(&text);
+    let path = dir.join(name);
+    match fs::read(&path) {
+        Ok(bytes) if bytes == written.as_bytes() => {}
+        Ok(bytes) if bytes == before.on_disk.as_bytes() => write_file(&path, written.as_bytes())?,
+        Ok(_) => return Err(Error::Changed),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Error::Changed),
+        Err(error) => return Err(error.into()),
+    }
+    Ok(Note {
+        text,
+        on_disk: written,
+    })
 }
 
 fn read_content(path: &Path, name: &str) -> Content {
@@ -174,18 +240,24 @@ impl Layout {
         if self.ends_with_newline {
             bytes.push(b'\n');
         }
-        let temporary = dir.join(format!(".{LAYOUT_FILE}.{}.tmp", process::id()));
-        let written = fs::File::create(&temporary)
-            .and_then(|mut file| {
-                file.write_all(&bytes)?;
-                file.sync_all()
-            })
-            .and_then(|()| replace(&temporary, &dir.join(LAYOUT_FILE)));
-        if written.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        Ok(written?)
+        Ok(write_file(&dir.join(LAYOUT_FILE), &bytes)?)
     }
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let temporary = path.with_file_name(format!(".mosa.{}.{count}.tmp", process::id()));
+    let written = fs::File::create(&temporary)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| replace(&temporary, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
 }
 
 fn replace(from: &Path, to: &Path) -> io::Result<()> {
