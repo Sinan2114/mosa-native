@@ -2,19 +2,21 @@
 
 mod boards;
 mod canvas;
+mod create;
 mod editor;
 mod format;
 mod geometry;
 mod note;
+mod recent;
 mod saver;
 mod start;
+mod theme;
+mod windows;
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{PathBuf, absolute};
 
 use gpui_kit::*;
-
-use start::Start;
 
 fn main() {
     let folder = env::args_os().nth(1).map(PathBuf::from);
@@ -23,16 +25,17 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let options = WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Mosa Native".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
+            let recent_file = recent::default_file();
+            let Some(folder) = folder else {
+                windows::open_start(recent_file, None, cx);
+                return;
             };
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| Start::new(folder, window, cx))
+            let folder = absolute(&folder).unwrap_or(folder);
+            cx.spawn(async move |cx| {
+                if let Err(problem) = windows::open_folder(folder, recent_file.clone(), cx).await {
+                    cx.update(|cx| windows::open_start(recent_file, Some(problem), cx));
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
         });
 }

@@ -200,7 +200,7 @@ impl Boards {
     }
 }
 
-fn is_missing(error: &Error) -> bool {
+pub fn is_missing(error: &Error) -> bool {
     matches!(error, Error::Io(error) if error.kind() == ErrorKind::NotFound)
 }
 
