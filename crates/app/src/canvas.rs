@@ -20,7 +20,7 @@ use crate::icons::Glyph;
 use crate::images::{self, Images, Picture, Want};
 use crate::note::{LINE_HEIGHT, TEXT_SIZE, draw_line};
 use crate::saver::{File, Saver};
-use crate::theme::{self, ink_on, palette};
+use crate::theme::{self, Paper, ink_on, palette};
 use crate::toolbar::Kind;
 
 const CARD_WIDTH: f64 = 300.0;
@@ -152,6 +152,10 @@ impl Placed {
             self.width = seat.place.width.unwrap_or(CARD_WIDTH);
             self.height = seat.place.height.filter(|_| self.image.is_none());
         }
+    }
+
+    fn paper(&self) -> Option<Paper> {
+        self.place.color.map(Paper::new)
     }
 
     fn text_height(&self) -> Option<f64> {
@@ -404,6 +408,13 @@ impl Canvas {
     pub fn image(&self, name: &str) -> Option<(PathBuf, Image)> {
         let card = &self.cards[self.index_of(name)?];
         Some((self.folder.join(name), card.image.clone()?))
+    }
+
+    pub fn image_background(&self, name: &str, cx: &App) -> Hsla {
+        let paper = self
+            .index_of(name)
+            .and_then(|index| self.cards[index].paper());
+        paper.map_or(cx.theme().muted, |paper| paper.color)
     }
 
     pub fn picture(&self, path: &Path, cx: &App) -> Picture {
@@ -1341,7 +1352,17 @@ impl Canvas {
         let card = &self.cards[index];
         let (file, fixed_height) = (self.file(index), card.height.is_some());
         let saver = self.saver.clone();
-        let editor = cx.new(|cx| Editor::new(file, &card.text, fixed_height, saver, window, cx));
+        let editor = cx.new(|cx| {
+            Editor::new(
+                file,
+                &card.text,
+                fixed_height,
+                card.paper(),
+                saver,
+                window,
+                cx,
+            )
+        });
         let field = editor.read(cx).field().clone();
         let moves = cx.observe_in(&field, window, |this, field, window, cx| {
             let caret = field.read(cx).cursor();
@@ -1955,6 +1976,7 @@ fn adds_to_selection(event: &MouseDownEvent) -> bool {
 fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div {
     let scaled = |length: f64| px((length * zoom) as f32);
     let padding = scaled(PADDING) - BORDER;
+    let paper = card.paper();
     let side_padding = if editor.is_some() {
         (padding - Editor::side_padding()).max(px(0.))
     } else {
@@ -1973,21 +1995,26 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         .line_height(scaled(LINE_HEIGHT))
         .rounded(scaled(4.0))
         .border(BORDER)
-        .border_color(if editor.is_some() {
-            cx.theme().ring
-        } else {
-            cx.theme().border
+        .border_color(match paper {
+            _ if editor.is_some() => cx.theme().ring,
+            Some(paper) => paper.color,
+            None => cx.theme().border,
         })
-        .bg(if card.is_note {
-            cx.theme().background
-        } else {
-            cx.theme().secondary
+        .bg(match paper {
+            Some(paper) => paper.color,
+            None if card.is_note => cx.theme().background,
+            None => cx.theme().secondary,
         })
+        .when_some(paper, |card_box, paper| card_box.text_color(paper.ink))
         .map(|card_box| {
             if let Some(editor) = editor {
                 card_box.child(editor.draw(card.text_height(), zoom))
             } else if card.is_note {
-                card_box.children(card.lines.iter().map(|line| draw_line(line, zoom, cx)))
+                card_box.children(
+                    card.lines
+                        .iter()
+                        .map(|line| draw_line(line, paper, zoom, cx)),
+                )
             } else {
                 card_box.child(card.text.clone())
             }
@@ -2016,7 +2043,9 @@ fn draw_picture(card: &Placed, picture: Picture, is_selected: bool, zoom: f64, c
             return card_box(card, None, zoom, cx).relative().children(ring);
         }
         Picture::Loading => size(div()).bg(cx.theme().secondary),
-        Picture::Ready(data) => size(div()).child(images::draw(data, &image.edit)),
+        Picture::Ready(data) => size(div())
+            .when_some(card.paper(), |shown, paper| shown.bg(paper.color))
+            .child(images::draw(data, &image.edit)),
     };
     let caption = image.title.clone().map(|title| {
         div()

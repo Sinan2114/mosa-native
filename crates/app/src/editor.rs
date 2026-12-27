@@ -1,14 +1,15 @@
 use std::time::Duration;
 
-use gpui_kit::base::input::TextDecoration;
+use gpui_kit::base::input::{InputEditorStyle, TextDecoration};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{Sizable, Size};
+use gpui_kit::component::{ActiveTheme, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::format::{Format, Look};
 use crate::note::{LINE_HEIGHT, TEXT_SIZE, style};
 use crate::saver::{File, Saver};
+use crate::theme::Paper;
 
 const PAUSE: Duration = Duration::from_millis(500);
 const NO_LIMIT: usize = 1_000_000;
@@ -17,6 +18,7 @@ const FIELD_SIZE: Size = Size::XSmall;
 pub struct Editor {
     file: File,
     field: Entity<TextareaState>,
+    paper: Option<Paper>,
     saver: Entity<Saver>,
     pause: Option<Task<()>>,
     _changes: Subscription,
@@ -27,6 +29,7 @@ impl Editor {
         file: File,
         text: &str,
         fixed_height: bool,
+        paper: Option<Paper>,
         saver: Entity<Saver>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -48,6 +51,7 @@ impl Editor {
         let this = Self {
             file,
             field,
+            paper,
             saver,
             pause: None,
             _changes: changes,
@@ -87,13 +91,22 @@ impl Editor {
 
     pub fn draw(&self, height: Option<f64>, zoom: f64) -> impl IntoElement + use<> {
         let scaled = |length: f64| px((length * zoom) as f32);
-        Textarea::new(&self.field)
+        let ink = self.paper.map(|paper| {
+            let field = self.field.clone();
+            canvas(
+                move |_, _, cx| set_ink(&field, paper.ink, cx),
+                |_, _, _, _| {},
+            )
+            .absolute()
+        });
+        let field = Textarea::new(&self.field)
             .appearance(false)
             .with_size(FIELD_SIZE)
             .p_0()
             .text_size(scaled(TEXT_SIZE))
             .line_height(scaled(LINE_HEIGHT))
-            .when_some(height, |field, height| field.h(scaled(height)))
+            .when_some(height, |field, height| field.h(scaled(height)));
+        div().children(ink).child(field)
     }
 
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -110,9 +123,23 @@ impl Editor {
             .runs(0..text.len())
             .into_iter()
             .filter(|(_, look)| *look != Look::default())
-            .map(|(range, look)| TextDecoration::new(range, style(look, cx)))
+            .map(|(range, look)| TextDecoration::new(range, style(look, self.paper, cx)))
             .collect();
         self.field
             .update(cx, |field, cx| field.set_decorations(decorations, cx));
     }
+}
+
+fn set_ink(field: &Entity<TextareaState>, ink: Hsla, cx: &mut App) {
+    let theme = cx.theme();
+    let style = InputEditorStyle {
+        foreground: ink,
+        muted_foreground: ink,
+        background: theme.background,
+        border: theme.border,
+        selection: ink.opacity(0.25),
+        caret: ink,
+        ..Default::default()
+    };
+    field.update(cx, |field, _| field.set_editor_style(style));
 }

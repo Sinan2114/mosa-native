@@ -290,7 +290,7 @@ impl ImageEditor {
             .top(px(area.y as f32))
             .w(px(area.w as f32))
             .h(px(area.h as f32))
-            .bg(cx.theme().muted)
+            .bg(self.canvas.read(cx).image_background(&self.name, cx))
             .children(shown)
             .when(self.is_cropping, |image| {
                 image

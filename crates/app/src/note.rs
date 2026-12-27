@@ -3,16 +3,19 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::format::{Line, Look, Marker};
+use crate::theme::Paper;
 
 pub const TEXT_SIZE: f64 = 14.0;
 pub const LINE_HEIGHT: f64 = 20.0;
 const INDENT: f64 = 20.0;
 const CHECKBOX: f64 = 13.0;
 
-pub fn style(look: Look, cx: &App) -> HighlightStyle {
+pub fn style(look: Look, paper: Option<Paper>, cx: &App) -> HighlightStyle {
     let theme = cx.theme();
     HighlightStyle {
-        color: if look.symbol {
+        color: if paper.is_some() {
+            None
+        } else if look.symbol {
             Some(theme.background.blend(theme.muted_foreground.opacity(0.6)))
         } else {
             look.link.then_some(theme.link)
@@ -31,7 +34,12 @@ pub fn style(look: Look, cx: &App) -> HighlightStyle {
     }
 }
 
-pub fn draw_line(line: &Line, zoom: f64, cx: &App) -> impl IntoElement + use<> {
+pub fn draw_line(
+    line: &Line,
+    paper: Option<Paper>,
+    zoom: f64,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let scaled = |length: f64| px((length * zoom) as f32);
     let (text_size, line_height) = match line.heading {
         1 => (20.0, 28.0),
@@ -41,7 +49,7 @@ pub fn draw_line(line: &Line, zoom: f64, cx: &App) -> impl IntoElement + use<> {
     let looks: Vec<_> = line
         .runs
         .iter()
-        .map(|(range, look)| (range.clone(), style(*look, cx)))
+        .map(|(range, look)| (range.clone(), style(*look, paper, cx)))
         .collect();
     let marker = line.marker.map(|marker| match marker {
         Marker::Bullet => div().child("\u{2022}"),
@@ -50,7 +58,7 @@ pub fn draw_line(line: &Line, zoom: f64, cx: &App) -> impl IntoElement + use<> {
             .h(scaled(line_height))
             .flex()
             .items_center()
-            .child(draw_checkbox(done, zoom, cx)),
+            .child(draw_checkbox(done, paper, zoom, cx)),
     });
     div()
         .flex()
@@ -69,9 +77,22 @@ pub fn draw_line(line: &Line, zoom: f64, cx: &App) -> impl IntoElement + use<> {
         )
 }
 
-fn draw_checkbox(done: bool, zoom: f64, cx: &App) -> impl IntoElement + use<> {
+fn draw_checkbox(
+    done: bool,
+    paper: Option<Paper>,
+    zoom: f64,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let scaled = |length: f64| px((length * zoom) as f32);
     let theme = cx.theme();
+    let (edge, fill, check) = match paper {
+        Some(Paper { color, ink }) => (ink, ink, color),
+        None => (
+            theme.muted_foreground,
+            theme.primary,
+            theme.primary_foreground,
+        ),
+    };
     div()
         .flex()
         .items_center()
@@ -79,12 +100,12 @@ fn draw_checkbox(done: bool, zoom: f64, cx: &App) -> impl IntoElement + use<> {
         .size(scaled(CHECKBOX))
         .rounded(scaled(3.0))
         .border_1()
-        .border_color(theme.muted_foreground)
+        .border_color(edge)
         .when(done, |checkbox| {
-            checkbox.bg(theme.primary).child(
+            checkbox.bg(fill).child(
                 Icon::new(IconName::Check)
                     .size(scaled(CHECKBOX - 3.0))
-                    .text_color(theme.primary_foreground),
+                    .text_color(check),
             )
         })
 }

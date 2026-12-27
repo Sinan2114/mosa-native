@@ -255,7 +255,7 @@ impl Viewer {
             .top(px(area.y as f32))
             .w(px(area.w as f32))
             .h(px(area.h as f32))
-            .bg(cx.theme().muted)
+            .bg(self.canvas.read(cx).image_background(&self.name, cx))
             .map(|image| match (self.zoomed, self.held) {
                 (None, _) => image,
                 (_, None) => image.cursor_grab(),

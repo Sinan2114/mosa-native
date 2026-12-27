@@ -8,7 +8,7 @@ Mosa Native rewrites this file: do not edit it. The user's own rules go in `.cla
 ## If `mosa.md` is next to this file
 
 It belongs to Mosa, another app that opens the same folders and can show more than this one:
-columns, lines, tags, colored notes. Its rules about files are valid too. When both files
+columns, lines, tags. Its rules about files are valid too. When both files
 are here, create only what both apps show, which is what this file describes, and use the rest
 only if the user asks for it. Take pictures of the board as explained here.
 
@@ -67,9 +67,11 @@ Each folder has its own, with the position of **its** cards:
   top to bottom, use `flip` and add 180 degrees.
 - `h`: a fixed height for a note, which cuts the text that does not fit. Leave it out, and the
   note is as tall as its text. An image does not use it: its height follows its proportions.
-- `icon` and `color`, only for boards. Give every new board both. The icon is a name from Phosphor
-  Icons (`sword`, `crown`, `map-trifold`, `book-open`) or up to four capital letters or digits:
-  `text:REC`. The color is always `#rrggbb`.
+- `color`: the background of a note, a file or a board, always `#rrggbb`. In an image it shows
+  through the transparent parts. Use it with a meaning, such as a topic or a character, not as
+  decoration. The app picks a text color that can be read on it.
+- `icon`, only for boards: a name from Phosphor Icons (`sword`, `crown`, `map-trifold`, `book-open`)
+  or up to four capital letters or digits: `text:REC`. Give every new board an icon and a color.
 
 The order of `cards` is the order of the layers: the last one is on top.
 
