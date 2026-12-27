@@ -1,0 +1,77 @@
+{
+  "cards": [
+    {
+      "name": "Welcome.md",
+      "x": 80,
+      "y": 60,
+      "w": 340,
+      "color": "#ffe08a"
+    },
+    {
+      "name": "Guest list.md",
+      "x": 480,
+      "y": 60,
+      "w": 300,
+      "tags": [
+        "People"
+      ]
+    },
+    {
+      "name": "Piñata.md",
+      "x": 840,
+      "y": 100
+    },
+    {
+      "name": "Café corner.md",
+      "x": 80,
+      "y": 300,
+      "w": 300,
+      "h": 200
+    },
+    {
+      "name": "Menu",
+      "x": 480,
+      "y": 320,
+      "color": "#7fc8a9",
+      "icon": "cooking-pot"
+    },
+    {
+      "name": "Lantern.svg",
+      "x": 840,
+      "y": 300,
+      "w": 240,
+      "title": "Paper lantern"
+    },
+    {
+      "name": "Rain plan.md",
+      "x": 480,
+      "y": 480,
+      "comment": "Ask who has the key"
+    }
+  ],
+  "lines": [
+    {
+      "id": "line-1",
+      "from": "Welcome.md",
+      "to": "Guest list.md",
+      "arrow": "end",
+      "color": "#4c9ff0"
+    },
+    {
+      "id": "line-2",
+      "from": {
+        "card": "Café corner.md",
+        "x": 1,
+        "y": 0.187
+      },
+      "to": "Menu",
+      "arrow": "both",
+      "bend": {
+        "along": 0.5,
+        "off": -24.5
+      },
+      "dashed": true,
+      "label": "Same table?"
+    }
+  ]
+}

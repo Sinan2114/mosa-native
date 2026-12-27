@@ -1,0 +1,148 @@
+const MARGIN: f64 = 40.0;
+const GAP: f64 = 20.0;
+const MIN_ZOOM: f64 = 0.25;
+const MAX_ZOOM: f64 = 2.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spot {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Area {
+    fn touches(&self, other: &Area) -> bool {
+        self.x < other.x + other.w + GAP
+            && other.x < self.x + self.w + GAP
+            && self.y < other.y + other.h + GAP
+            && other.y < self.y + self.h + GAP
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub corner: Spot,
+    pub zoom: f64,
+}
+
+impl View {
+    pub fn around(spots: impl IntoIterator<Item = Spot>) -> Self {
+        let corner = spots
+            .into_iter()
+            .reduce(|a, b| Spot {
+                x: a.x.min(b.x),
+                y: a.y.min(b.y),
+            })
+            .unwrap_or_default();
+        Self {
+            corner: Spot {
+                x: corner.x - MARGIN,
+                y: corner.y - MARGIN,
+            },
+            zoom: 1.0,
+        }
+    }
+
+    pub fn to_canvas(self, screen: Spot) -> Spot {
+        Spot {
+            x: self.corner.x + screen.x / self.zoom,
+            y: self.corner.y + screen.y / self.zoom,
+        }
+    }
+
+    pub fn to_screen(self, canvas: Spot) -> Spot {
+        Spot {
+            x: (canvas.x - self.corner.x) * self.zoom,
+            y: (canvas.y - self.corner.y) * self.zoom,
+        }
+    }
+
+    pub fn pan(&mut self, dx: f64, dy: f64) {
+        self.corner.x -= dx / self.zoom;
+        self.corner.y -= dy / self.zoom;
+    }
+
+    pub fn zoom_at(&mut self, cursor: Spot, factor: f64) {
+        let fixed = self.to_canvas(cursor);
+        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.corner = Spot {
+            x: fixed.x - cursor.x / self.zoom,
+            y: fixed.y - cursor.y / self.zoom,
+        };
+    }
+}
+
+pub fn free_spot(taken: &[Area], visible: Area, w: f64, h: f64) -> Spot {
+    let columns = ((visible.w - 2.0 * MARGIN - w) / GAP).max(0.0) as usize;
+    (0..)
+        .flat_map(|row| (0..=columns).map(move |column| (row, column)))
+        .map(|(row, column)| Spot {
+            x: (visible.x + MARGIN + column as f64 * GAP).round(),
+            y: (visible.y + MARGIN + row as f64 * GAP).round(),
+        })
+        .find(|spot| {
+            let area = Area {
+                x: spot.x,
+                y: spot.y,
+                w,
+                h,
+            };
+            !taken.iter().any(|other| area.touches(other))
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_keeps_the_point_under_the_cursor() {
+        let cursor = Spot { x: 310.0, y: 95.0 };
+        let mut view = View::around([Spot { x: 80.0, y: 60.0 }, Spot { x: -30.0, y: 900.0 }]);
+        view.pan(-55.0, 120.0);
+        let before = view.to_canvas(cursor);
+
+        for factor in [1.3, 1.3, 9.0, 0.7, 0.01] {
+            view.zoom_at(cursor, factor);
+            let after = view.to_canvas(cursor);
+            assert!((before.x - after.x).abs() < 1e-9 && (before.y - after.y).abs() < 1e-9);
+            assert!((MIN_ZOOM..=MAX_ZOOM).contains(&view.zoom));
+        }
+    }
+
+    #[test]
+    fn free_spots_never_overlap() {
+        let visible = Area {
+            x: -40.0,
+            y: 20.0,
+            w: 800.0,
+            h: 600.0,
+        };
+        let mut taken = vec![Area {
+            x: 0.0,
+            y: 60.0,
+            w: 300.0,
+            h: 200.0,
+        }];
+        for _ in 0..12 {
+            let spot = free_spot(&taken, visible, 300.0, 100.0);
+            let area = Area {
+                x: spot.x,
+                y: spot.y,
+                w: 300.0,
+                h: 100.0,
+            };
+            assert!(!taken.iter().any(|other| area.touches(other)));
+            taken.push(area);
+        }
+        assert_eq!((taken[1].x, taken[1].y), (320.0, 60.0));
+    }
+}

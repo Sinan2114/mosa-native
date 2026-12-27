@@ -1,0 +1,109 @@
+use std::time::Duration;
+
+use gpui_kit::base::input::TextDecoration;
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::{Sizable, Size};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::format::{Format, Look};
+use crate::note::{LINE_HEIGHT, TEXT_SIZE, style};
+use crate::saver::Saver;
+
+const PAUSE: Duration = Duration::from_millis(500);
+const NO_LIMIT: usize = 1_000_000;
+const FIELD_SIZE: Size = Size::XSmall;
+
+pub struct Editor {
+    name: String,
+    field: Entity<TextareaState>,
+    saver: Entity<Saver>,
+    pause: Option<Task<()>>,
+    _changes: Subscription,
+}
+
+impl Editor {
+    pub fn new(
+        name: String,
+        text: &str,
+        fixed_height: bool,
+        saver: Entity<Saver>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let field = cx.new(|cx| {
+            let mut field = TextareaState::new(window, cx);
+            if !fixed_height {
+                field = field.auto_grow(1, NO_LIMIT);
+            }
+            field.set_value(text.to_string(), window, cx);
+            field.focus(window, cx);
+            field
+        });
+        let changes = cx.subscribe_in(&field, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.changed(window, cx);
+            }
+        });
+        let this = Self {
+            name,
+            field,
+            saver,
+            pause: None,
+            _changes: changes,
+        };
+        this.decorate(cx);
+        this
+    }
+
+    pub fn field(&self) -> &Entity<TextareaState> {
+        &self.field
+    }
+
+    pub fn text(&self, cx: &App) -> String {
+        self.field.read(cx).value().replace("\r\n", "\n")
+    }
+
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pause = None;
+        let text = self.text(cx);
+        self.saver.update(cx, |saver, cx| {
+            saver.save_text(&self.name, text, window, cx);
+        });
+    }
+
+    pub fn side_padding() -> Pixels {
+        FIELD_SIZE.input_px()
+    }
+
+    pub fn draw(&self, height: Option<f64>, zoom: f64) -> impl IntoElement + use<> {
+        let scaled = |length: f64| px((length * zoom) as f32);
+        Textarea::new(&self.field)
+            .appearance(false)
+            .with_size(FIELD_SIZE)
+            .p_0()
+            .text_size(scaled(TEXT_SIZE))
+            .line_height(scaled(LINE_HEIGHT))
+            .when_some(height, |field, height| field.h(scaled(height)))
+    }
+
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.decorate(cx);
+        self.pause = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(PAUSE).await;
+            let _ = this.update_in(cx, |this, window, cx| this.save(window, cx));
+        }));
+    }
+
+    fn decorate(&self, cx: &mut Context<Self>) {
+        let text = self.field.read(cx).value();
+        let decorations = Format::new(&text)
+            .runs(0..text.len())
+            .into_iter()
+            .filter(|(_, look)| *look != Look::default())
+            .map(|(range, look)| TextDecoration::new(range, style(look, cx)))
+            .collect();
+        self.field
+            .update(cx, |field, cx| field.set_decorations(decorations, cx));
+    }
+}
