@@ -8,7 +8,7 @@ Mosa Native rewrites this file: do not edit it. The user's own rules go in `.cla
 ## If `mosa.md` is next to this file
 
 It belongs to Mosa, another app that opens the same folders and can show more than this one:
-columns, lines, tags, images, colored notes. Its rules about files are valid too. When both files
+columns, lines, tags, colored notes. Its rules about files are valid too. When both files
 are here, create only what both apps show, which is what this file describes, and use the rest
 only if the user asks for it. Take pictures of the board as explained here.
 
@@ -32,7 +32,9 @@ The user thinks out loud. Turn it into cards on a board, not into a long answer 
 - **Board:** a folder. Its name is the name of the board. This folder is the first board, "Home".
 - **Note:** a `.md` file. The name of the file is not shown on the card, so the text must make
   sense without it.
-- Any other file is a card that shows only its name, images included.
+- **Image:** a `.png`, `.jpg`, `.jpeg`, `.webp`, `.svg` or `.gif` file. To add one, copy it into the
+  folder of the board and leave the original where it was. If the name is taken, use `photo 2.png`.
+- Any other file is a card that shows only its name.
 - Not shown: names that start with `.`, `board.json`, `CLAUDE.md` and `CLAUDE.local.md`. Any other
   file you leave here becomes a card, so keep your working files out of this folder.
 - Names can have spaces and accents, but not `\ / : * ? " < > |`.
@@ -57,9 +59,10 @@ Each folder has its own, with the position of **its** cards:
 - `name`: the exact name of the file, with its extension, or of the folder.
 - `x`, `y`: the top left corner, in whole numbers. `x` grows to the right and `y` grows down. They
   can be negative. A card without them is drawn in any free spot, so always write them.
-- `w`: the width of a note. Without it, 300. The least is 160.
+- `w`: the width of a note or an image. Without it, 300. The least is 160, and 80 for an image.
+- `title`, only for images: an optional caption under the image.
 - `h`: a fixed height for a note, which cuts the text that does not fit. Leave it out, and the
-  note is as tall as its text.
+  note is as tall as its text. An image does not use it: its height follows its proportions.
 - `icon` and `color`, only for boards. Give every new board both. The icon is a name from Phosphor
   Icons (`sword`, `crown`, `map-trifold`, `book-open`) or up to four capital letters or digits:
   `text:REC`. The color is always `#rrggbb`.
@@ -77,6 +80,8 @@ Work out the sizes before you write the positions:
   Blank lines count too. With a width of 300 a line fits about 36 letters, and a longer one takes
   two or more: `ceil(letters / 36)`. For other widths, `(w - 24) / 7.5` letters.
 - **Board:** 144 × 124, always.
+- **Image:** `w × pixels high / pixels wide`. With a `title`, add 36 plus 20 for each line of
+  `(w - 48) / 7.5` letters.
 - **Any other file:** `w` or 300 of width, 44 of height.
 
 Then:
