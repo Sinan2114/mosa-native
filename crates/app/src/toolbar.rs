@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use gpui_kit::base::motion::{Easing, Transition, transition};
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -17,6 +18,9 @@ const SLIDE_EASING: Easing = Easing::CubicBezier {
     x2: 0.3,
     y2: 1.0,
 };
+const STRIKE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 28" fill="none" stroke="#000" stroke-width="1.8"><path d="M6.5 21.5 25.5 6.5"/></svg>"##;
+const NO_COLOR: u32 = 0xc8161d;
+const ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 16"><path d="M8 0 0 8l8 8z"/></svg>"##;
 const BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8h-9M6 5.5 3.5 8 6 10.5"/></svg>"##;
 const NOTE_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"><path d="M5.75 5.75h20.5M5.75 10.75h20.5M5.75 15.75h18.1"/></svg>"##;
 
@@ -52,31 +56,58 @@ pub struct Tool {
     pub is_dragged: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CardTools {
+    pub color: Option<u32>,
+    pub has_only_images: bool,
+    pub can_edit_image: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Menu {
+    Color,
+}
+
+pub struct Bar {
+    pub cards: Option<CardTools>,
+    pub last_cards: CardTools,
+    pub hovered: Option<Kind>,
+    pub open: Option<(Menu, AnyElement)>,
+}
+
+impl Bar {
+    fn popover(&mut self, menu: Menu) -> Option<Deferred> {
+        let (_, content) = self.open.take_if(|(open, _)| *open == menu)?;
+        Some(deferred(content))
+    }
+}
+
 pub enum ToolEvent {
     Hover(Kind, bool),
     Press(Kind, Point<Pixels>),
     Create(Kind),
     AddImages,
+    Color,
     EditImage,
     Back,
     Trash,
 }
 
 pub fn draw(
-    has_image: bool,
-    hovered: Option<Kind>,
+    mut bar: Bar,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let colors = palette(cx);
     let slide = Transition::new(SLIDE_TIME).easing(SLIDE_EASING);
-    let target = if has_image { 1.0 } else { 0.0 };
+    let target = if bar.cards.is_some() { 1.0 } else { 0.0 };
     let slide = transition("slide", target, slide, window, cx);
-    let create = (slide < 1.0)
-        .then(|| create_tools(hovered, &colors, on_event.clone(), window, cx).left(-WIDTH * slide));
-    let image =
-        (slide > 0.0).then(|| image_tools(&colors, on_event.clone()).left(WIDTH * (1.0 - slide)));
+    let create = (slide < 1.0).then(|| {
+        create_tools(bar.hovered, &colors, on_event.clone(), window, cx).left(-WIDTH * slide)
+    });
+    let cards = (slide > 0.0)
+        .then(|| card_tools(&mut bar, &colors, on_event.clone()).left(WIDTH * (1.0 - slide)));
     div()
         .flex_none()
         .w(WIDTH)
@@ -93,7 +124,7 @@ pub fn draw(
                 .flex_1()
                 .when(slide > 0.0 && slide < 1.0, |tools| tools.overflow_hidden())
                 .children(create)
-                .children(image),
+                .children(cards),
         )
         .child(
             button("Trash", &colors)
@@ -108,6 +139,27 @@ pub fn draw(
                         .child(name("Trash", &colors)),
                 ),
         )
+}
+
+pub fn popover(has_arrow: bool, cx: &App) -> Div {
+    let color = cx.theme().popover;
+    let arrow = svg()
+        .data(ARROW)
+        .absolute()
+        .left(px(-8.))
+        .top(px(18.))
+        .w(px(8.))
+        .h(px(16.))
+        .text_color(color);
+    div()
+        .relative()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .rounded(px(8.))
+        .bg(color)
+        .text_color(cx.theme().popover_foreground)
+        .shadow_lg()
+        .children(has_arrow.then_some(arrow))
 }
 
 fn create_tools(
@@ -159,10 +211,28 @@ fn create_tools(
         )
 }
 
-fn image_tools(
+fn card_tools(
+    bar: &mut Bar,
     colors: &Palette,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
+    let tools = bar.cards.unwrap_or(bar.last_cards);
+    let color = on_event.clone();
+    let popover = bar.popover(Menu::Color);
+    let is_open = popover.is_some();
+    let color = button("Color", colors)
+        .test_support()
+        .aria_expanded(is_open)
+        .tooltip(|window, cx| Tooltip::new("Color").build(window, cx))
+        .on_click(move |_, window, cx| color(ToolEvent::Color, window, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(color_icon(&tools, is_open, colors))
+                .child(name("Color", colors)),
+        );
     let edit = on_event.clone();
     let edit = button("Edit", colors)
         .test_support()
@@ -208,7 +278,8 @@ fn image_tools(
                         .group_hover("back", move |icon| icon.text_color(text)),
                 ),
         )
-        .child(edit)
+        .child(div().relative().child(color).children(popover))
+        .children(tools.can_edit_image.then_some(edit))
 }
 
 fn draw_tool(
@@ -327,6 +398,35 @@ fn tile(icon: &'static [u8], colors: &Palette) -> impl IntoElement + use<> {
         .rounded(px(4.))
         .bg(colors.tool_tile)
         .child(svg().data(icon).size_full().text_color(colors.text))
+}
+
+fn color_icon(tools: &CardTools, is_open: bool, colors: &Palette) -> impl IntoElement + use<> {
+    let has_none = tools.color.is_none() && tools.has_only_images;
+    let color = tools.color.map(|color| rgb(color).into());
+    div()
+        .relative()
+        .w(px(32.))
+        .h(px(28.))
+        .rounded(px(4.))
+        .bg(if is_open {
+            colors.tool_tile_open
+        } else {
+            colors.tool_tile
+        })
+        .child(
+            div()
+                .absolute()
+                .left(px(6.))
+                .top(px(6.))
+                .w(px(20.))
+                .h(px(16.))
+                .rounded(px(1.5))
+                .bg(color.unwrap_or(colors.tool_paper)),
+        )
+        .when(has_none, |icon| {
+            let strike = svg().data(STRIKE).absolute().inset_0().size_full();
+            icon.child(strike.text_color(rgb(NO_COLOR)))
+        })
 }
 
 fn trash_icon(colors: &Palette) -> impl IntoElement + use<> {

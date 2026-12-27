@@ -23,7 +23,7 @@ use crate::images::{self, Images, Picture, Want};
 use crate::note::{HEADING_SIZE, LINE_HEIGHT, Print, TEXT_SIZE, draw_line};
 use crate::saver::{File, Saver};
 use crate::theme::{self, HEADING_FONT, Paper, ink_on, palette};
-use crate::toolbar::Kind;
+use crate::toolbar::{CardTools, Kind};
 
 const CARD_WIDTH: f64 = 300.0;
 const BOARD_WIDTH: f64 = 144.0;
@@ -176,9 +176,13 @@ impl Placed {
         self.style() == Some(Style::Swatch)
     }
 
+    fn takes_color(&self) -> bool {
+        self.look.is_none() && !self.is_heading() && !self.is_swatch()
+    }
+
     fn paper(&self) -> Option<Paper> {
-        let color = self.place.color?;
-        (!self.is_heading() && !self.is_swatch()).then(|| Paper::new(color))
+        let color = self.place.color.filter(|_| self.takes_color());
+        color.map(Paper::new)
     }
 
     fn print(&self) -> Print {
@@ -412,6 +416,11 @@ impl Canvas {
         self.selected.clear();
     }
 
+    pub fn finish_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_drag(window, cx);
+        self.stop_editing(window, cx);
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
     }
@@ -477,6 +486,58 @@ impl Canvas {
         card.image.is_some() && !matches!(picture, Picture::Failed)
     }
 
+    fn selected_cards(&self) -> impl Iterator<Item = &Placed> {
+        let is_selected = |card: &&Placed| self.selected.contains(&card.name);
+        self.cards.iter().filter(is_selected)
+    }
+
+    pub fn card_tools(&self, cx: &App) -> Option<CardTools> {
+        let mut colored = self.selected_cards().filter(|card| card.takes_color());
+        let first = colored.next()?;
+        let color = first.place.color;
+        let is_same = colored.all(|card| card.place.color == color);
+        Some(CardTools {
+            color: color.filter(|_| is_same),
+            has_only_images: self.selected_cards().all(|card| card.image.is_some()),
+            can_edit_image: self.selected_image(cx).is_some(),
+        })
+    }
+
+    pub fn recolor(&mut self, color: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        let takes_it = |card: &&Placed| card.takes_color();
+        let names = self.selected_cards().filter(takes_it);
+        let names = names.map(|card| card.name.clone()).collect();
+        self.change(names, |place| place.color = color, window, cx);
+    }
+
+    fn change(
+        &mut self,
+        names: Vec<String>,
+        change: impl Fn(&mut Place),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_drag(window, cx);
+        self.stop_editing(window, cx);
+        self.focus(window, cx);
+        let mut moved = Vec::new();
+        for name in names {
+            let Some(index) = self.index_of(&name) else {
+                continue;
+            };
+            let from = self.cards[index].seat();
+            let mut to = from;
+            change(&mut to.place);
+            if to != from {
+                moved.push(Moved { name, from, to });
+            }
+        }
+        if !moved.is_empty() {
+            self.put_back(moved, None, window, cx);
+        }
+        cx.notify();
+    }
+
     pub fn selected_image(&self, cx: &App) -> Option<String> {
         let mut names = self.selected.iter();
         let (Some(name), None) = (names.next(), names.next()) else {
@@ -493,24 +554,7 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.drop_drag(window, cx);
-        self.stop_editing(window, cx);
-        self.focus(window, cx);
-        let Some(index) = self.index_of(name) else {
-            return;
-        };
-        let from = self.cards[index].seat();
-        if from.place.edit == edit {
-            return;
-        }
-        let place = Place { edit, ..from.place };
-        let moved = Moved {
-            name: name.into(),
-            from,
-            to: Seat { place, ..from },
-        };
-        self.put_back(vec![moved], None, window, cx);
-        cx.notify();
+        self.change(vec![name.into()], |place| place.edit = edit, window, cx);
     }
 
     pub fn center(&self) -> Point<Pixels> {
@@ -1032,7 +1076,7 @@ impl Canvas {
                         let verb = match way {
                             Some(Way::Undo) => "undo",
                             Some(Way::Redo) => "redo",
-                            None => "change the image",
+                            None => "change the card",
                         };
                         this.warn(format!("Couldn't {verb}: {error}"), cx);
                         None

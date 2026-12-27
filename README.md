@@ -117,6 +117,7 @@ On a board:
 | Double click a note              | Edits its text                              |
 | Double click a board             | Opens it                                    |
 | Double click an image            | Shows it large                              |
+| Select cards, click **Color**    | Changes their color, or takes it off        |
 | Select an image, click **Edit**  | Opens it to crop, rotate or flip it         |
 | Click a name in the path         | Goes back to that board                     |
 | `Ctrl` + `O`, or the folder icon | Opens another project                       |
@@ -156,9 +157,8 @@ The trash, at the bottom left, lists what was deleted. **Restore** returns a car
 position, or to Home if that board no longer exists. **Delete forever** and **Empty trash** ask
 first. Deleted cards are kept in the `.trash` folder of the project.
 
-Undo and redo cover creating, deleting, moving, resizing, renaming and editing images, and change the
-files back too.
-They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
+Undo and redo cover creating, deleting, moving, resizing, renaming, changing colors and editing
+images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
 program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
 the board is open. While you edit a note, the shortcuts act on its text.
 
@@ -166,6 +166,10 @@ Changes made by another program, such as an AI working in the same folder, show 
 Zoom, position and selection stay as they are, and a card that you are dragging, resizing or editing
 is left alone until you finish. If the folder of the open board is renamed or deleted, the app says so.
 While a project is open, Windows does not let you rename the folders above it.
+
+Notes, images and other files can have a color, from the palette or written as a hex code. It is saved
+as `color` in `board.json`, and the text on it changes to one that can be read. The color of an image
+shows through its transparent parts.
 
 A note is saved when you pause typing and when you stop editing. If another program changed
 its file in the meantime, the app asks which version to keep.

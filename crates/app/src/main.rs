@@ -2,6 +2,7 @@
 
 mod boards;
 mod canvas;
+mod colors;
 mod create;
 mod editor;
 mod format;

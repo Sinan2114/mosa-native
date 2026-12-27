@@ -14,11 +14,12 @@ use gpui_kit::*;
 use crate::canvas::{
     Canvas, OpenBoard, OpenImage, Released, RenamedBoard, TrashedCard, draw_draft,
 };
+use crate::colors::{ColorEvent, ColorPanel};
 use crate::history::Way;
 use crate::image_editor::{CloseImageEditor, ImageEditor};
 use crate::images::Images;
 use crate::saver::{Saver, moved_path};
-use crate::toolbar::{self, Kind, Tool, ToolEvent};
+use crate::toolbar::{self, Bar, CardTools, Kind, Menu, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
 use crate::viewer::{CloseViewer, EditShown, Viewer};
 use crate::watcher::{self, Change};
@@ -56,6 +57,8 @@ pub struct Boards {
     images: Entity<Images>,
     tool: Option<Tool>,
     hovered: Option<Kind>,
+    card_tools: CardTools,
+    colors: Option<Entity<ColorPanel>>,
     trash: Option<Entity<TrashPanel>>,
     viewer: Option<Entity<Viewer>>,
     image_editor: Option<Entity<ImageEditor>>,
@@ -91,6 +94,8 @@ impl Boards {
             images,
             tool: None,
             hovered: None,
+            card_tools: CardTools::default(),
+            colors: None,
             trash: None,
             viewer: None,
             image_editor: None,
@@ -170,6 +175,7 @@ impl Boards {
         }
         self.path = path;
         self.page = page;
+        self.colors = None;
         if self.viewer.take().is_some() | self.image_editor.take().is_some() {
             self.focus_page(window, cx);
         }
@@ -308,7 +314,10 @@ impl Boards {
     }
 
     fn on_tool(&mut self, event: ToolEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let had_colors = !matches!(event, ToolEvent::Hover(..)) && self.colors.take().is_some();
         match event {
+            ToolEvent::Color if had_colors => self.focus_page(window, cx),
+            ToolEvent::Color => self.open_colors(window, cx),
             ToolEvent::Hover(kind, true) => self.hovered = Some(kind),
             ToolEvent::Hover(kind, false) if self.hovered == Some(kind) => self.hovered = None,
             ToolEvent::Hover(..) => {}
@@ -341,6 +350,60 @@ impl Boards {
             ToolEvent::Trash => self.toggle_trash(window, cx),
         }
         cx.notify();
+    }
+
+    fn open_colors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let canvas = canvas.clone();
+        canvas.update(cx, |canvas, cx| canvas.finish_editing(window, cx));
+        let Some(tools) = canvas.read(cx).card_tools(cx) else {
+            return;
+        };
+        let panel = cx.new(|cx| ColorPanel::new(tools.color, window, cx));
+        cx.subscribe_in(&panel, window, move |this, panel, event, window, cx| {
+            match event {
+                ColorEvent::Pick(color) => {
+                    canvas.update(cx, |canvas, cx| canvas.recolor(*color, window, cx));
+                    panel.update(cx, |panel, cx| panel.show(*color, window, cx));
+                }
+                ColorEvent::Close => {
+                    this.colors = None;
+                    this.focus_page(window, cx);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.colors = Some(panel);
+    }
+
+    fn close_colors(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.colors.take().is_some() {
+            cx.stop_propagation();
+            self.focus_page(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn render_menu(&self, cx: &Context<Self>) -> Option<(Menu, AnyElement)> {
+        let panel = self.colors.clone()?;
+        Some((
+            Menu::Color,
+            div()
+                .absolute()
+                .left(toolbar::WIDTH - px(5.))
+                .top_0()
+                .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if event.position.x > toolbar::WIDTH {
+                        this.colors = None;
+                        cx.notify();
+                    }
+                }))
+                .child(toolbar::popover(true, cx).child(panel))
+                .into_any_element(),
+        ))
     }
 
     fn edit_image(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -632,8 +695,18 @@ impl Render for Boards {
                 };
                 let draft = self.render_draft(canvas, cx);
                 let page = canvas.clone().into_any_element();
-                let has_image = canvas.read(cx).selected_image(cx).is_some();
-                let toolbar = toolbar::draw(has_image, self.hovered, on_event, window, cx);
+                let cards = canvas.read(cx).card_tools(cx);
+                match cards {
+                    Some(cards) => self.card_tools = cards,
+                    None => self.colors = None,
+                }
+                let bar = Bar {
+                    cards,
+                    last_cards: self.card_tools,
+                    hovered: self.hovered,
+                    open: self.render_menu(cx),
+                };
+                let toolbar = toolbar::draw(bar, on_event, window, cx);
                 (page, Some(toolbar), draft)
             }
             Page::Problem(problem) => {
@@ -654,17 +727,24 @@ impl Render for Boards {
             .overflow_hidden()
             .flex()
             .flex_col()
+            .capture_key_down(cx.listener(Self::close_colors))
             .child(listener.absolute().size_full())
             .child(self.render_path(cx))
             .child(
-                div().flex_1().min_h_0().flex().children(toolbar).child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .child(page)
-                        .children(self.trash.clone()),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .children(toolbar)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(page)
+                            .children(self.trash.clone()),
+                    ),
             )
             .children(draft)
             .children(self.viewer.clone().filter(|_| self.image_editor.is_none()))
@@ -1488,7 +1568,7 @@ mod tests {
         assert!(!has_tool("Edit", cx));
         let at = grip(&boards, "Welcome.md", cx);
         cx.simulate_click(at, Modifiers::default());
-        assert!(!has_tool("Edit", cx) && has_tool("Note", cx));
+        assert!(!has_tool("Edit", cx) && has_tool("Color", cx));
         let at = grip(&boards, "Lantern.svg", cx);
         cx.simulate_click(at, Modifiers::default());
         assert!(has_tool("Edit", cx) && !has_tool("Note", cx));
@@ -1496,6 +1576,91 @@ mod tests {
         assert!(!has_tool("Edit", cx) && has_tool("Note", cx));
         cx.simulate_keystrokes("secondary-a");
         assert!(!has_tool("Edit", cx));
+    }
+
+    fn colors(dir: &TempDir) -> Vec<Option<u32>> {
+        let cards = board::read(dir.path()).unwrap();
+        let color = |name| cards.iter().find(|card| card.name == name).unwrap().color;
+        ["Welcome.md", "Guest list.md", "Lantern.svg", "Menu"]
+            .map(color)
+            .to_vec()
+    }
+
+    fn select(boards: &Entity<Boards>, names: &[&str], cx: &mut VisualTestContext) {
+        for (index, name) in names.iter().enumerate() {
+            let at = grip(boards, name, cx);
+            let modifiers = Modifiers {
+                shift: index > 0,
+                ..Modifiers::default()
+            };
+            cx.simulate_click(at, modifiers);
+        }
+        slide(cx);
+    }
+
+    #[gpui_kit::test]
+    fn the_selected_cards_change_color_together(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let (before, first) = (layout(&dir), colors(&dir));
+        select(
+            &boards,
+            &["Welcome.md", "Guest list.md", "Lantern.svg", "Menu"],
+            cx,
+        );
+        use_tool("Color", cx);
+        press("Teal", cx);
+        let teal = Some(0x62dbc8);
+        assert_eq!(colors(&dir), [teal, teal, teal, first[3]]);
+        assert!(has_tool("Teal", cx));
+
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        keys("secondary-y", cx);
+        assert_eq!(colors(&dir), [teal, teal, teal, first[3]]);
+        press("No color", cx);
+        assert_eq!(colors(&dir), [None, None, None, first[3]]);
+
+        keys("escape", cx);
+        assert!(!has_tool("Teal", cx) && has_tool("Color", cx));
+        keys("escape", cx);
+        assert!(!has_tool("Color", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_color_is_written_as_a_hex_code(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        select(&boards, &["Guest list.md"], cx);
+        use_tool("Color", cx);
+        cx.simulate_input("blue");
+        keys("enter", cx);
+        assert_eq!(colors(&dir)[1], None);
+        assert!(has_tool("Teal", cx));
+        keys("secondary-a", cx);
+        cx.simulate_input("A9CDF0");
+        keys("enter", cx);
+        assert_eq!(colors(&dir)[1], Some(0xa9cdf0));
+        assert!(!has_tool("Teal", cx) && has_tool("Color", cx));
+
+        use_tool("Color", cx);
+        assert!(has_tool("Teal", cx));
+        use_tool("Color", cx);
+        assert!(!has_tool("Teal", cx));
+        use_tool("Color", cx);
+        let at = grip(&boards, "Piñata.md", cx);
+        cx.simulate_click(at, Modifiers::default());
+        assert!(!has_tool("Teal", cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_text_being_written_is_saved_before_changing_color(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        double_click(&boards, "Guest list.md", cx);
+        cx.simulate_input("New ");
+        use_tool("Color", cx);
+        press("Red", cx);
+        assert_eq!(colors(&dir)[1], Some(0xff5757));
+        let text = fs::read_to_string(dir.path().join("Guest list.md")).unwrap();
+        assert!(text.contains("New "), "{text}");
     }
 
     #[gpui_kit::test]
