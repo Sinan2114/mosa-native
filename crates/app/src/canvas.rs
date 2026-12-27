@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::mem;
 use std::path::PathBuf;
 
-use board::{Card, Content, Move};
+use board::{Card, Content, Error, Move};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
@@ -13,8 +14,11 @@ use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot};
 use crate::note::{LINE_HEIGHT, TEXT_SIZE, draw_line};
 use crate::saver::{File, Saver};
+use crate::theme::palette;
+use crate::toolbar::Kind;
 
 const CARD_WIDTH: f64 = 300.0;
+const DROP_OFFSET: (f64, f64) = (150.0, 30.0);
 const PADDING: f64 = 12.0;
 const BORDER: Pixels = px(1.);
 const LETTER_WIDTH: f64 = 7.0;
@@ -114,6 +118,7 @@ pub struct Canvas {
     editing: Option<Editing>,
     opening: Option<Task<()>>,
     notice: Option<SharedString>,
+    waits_for_new: bool,
     saver: Entity<Saver>,
 }
 
@@ -142,13 +147,67 @@ impl Canvas {
             editing: None,
             opening: None,
             notice: None,
+            waits_for_new: false,
             saver,
         }
     }
 
     pub fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.waits_for_new = false;
         self.drop_card(window, cx);
         self.stop_editing(window, cx);
+    }
+
+    pub fn zoom(&self) -> f64 {
+        self.view.zoom
+    }
+
+    pub fn center(&self) -> Point<Pixels> {
+        self.bounds.center()
+    }
+
+    pub fn create(
+        &mut self,
+        kind: Kind,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.bounds.contains(&at) {
+            return;
+        }
+        self.leave(window, cx);
+        self.waits_for_new = true;
+        let spot = self.view.to_canvas(self.on_canvas(at));
+        let x = (spot.x - DROP_OFFSET.0).round() as i64;
+        let y = (spot.y - DROP_OFFSET.1).round() as i64;
+        let (folder, this) = (self.folder.clone(), cx.weak_entity());
+        let work = move || match kind {
+            Kind::Note => board::create_note(&folder, x, y),
+            Kind::Board => board::create_board(&folder, x, y),
+        };
+        let done = move |created: Result<String, Error>, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| match created {
+                Ok(name) => this.created(new_card(kind, name, x, y), window, cx),
+                Err(error) => this.warn(format!("The card could not be created: {error}"), cx),
+            });
+        };
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+    }
+
+    fn created(&mut self, card: Card, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.cards.len();
+        self.cards.push(Placed::new(card));
+        if mem::take(&mut self.waits_for_new) && self.cards[index].is_note {
+            self.open_note(index, Point::default(), window, cx);
+        }
+        cx.notify();
+    }
+
+    fn warn(&mut self, notice: String, cx: &mut Context<Self>) {
+        self.notice = Some(notice.into());
+        cx.notify();
     }
 
     pub fn refresh(&mut self, mut cards: Vec<Card>, window: &Window, cx: &mut Context<Self>) {
@@ -296,6 +355,7 @@ impl Canvas {
     fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.opening = None;
         self.notice = None;
+        self.waits_for_new = false;
         if let Some(Editing { index, editor, .. }) = self.editing.take() {
             editor.update(cx, |editor, cx| editor.save(window, cx));
             self.cards[index].set_text(editor.read(cx).text(cx));
@@ -502,75 +562,109 @@ impl Canvas {
 
     fn render_card(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let card = &self.cards[index];
-        let zoom = self.view.zoom;
-        let scaled = |length: f64| px((length * zoom) as f32);
         let at = self.view.to_screen(card.spot);
         let editor = self
             .editing
             .as_ref()
             .filter(|editing| editing.index == index)
             .map(|editing| editing.editor.read(cx));
-        let padding = scaled(PADDING) - BORDER;
-        let side_padding = if editor.is_some() {
-            (padding - Editor::side_padding()).max(px(0.))
-        } else {
-            padding
-        };
-        div()
+        card_box(card, editor, self.view.zoom, cx)
             .id(index)
             .absolute()
             .left(px(at.x as f32))
             .top(px(at.y as f32))
-            .w(scaled(card.width))
-            .map(|card_box| match card.height {
-                Some(height) if card.is_note => card_box.h(scaled(height)).overflow_hidden(),
-                Some(height) => card_box.min_h(scaled(height)),
-                None => card_box,
-            })
-            .py(padding)
-            .px(side_padding)
-            .text_size(scaled(TEXT_SIZE))
-            .line_height(scaled(LINE_HEIGHT))
-            .rounded(scaled(4.0))
-            .border(BORDER)
-            .border_color(if editor.is_some() {
-                cx.theme().ring
-            } else {
-                cx.theme().border
-            })
-            .bg(if card.is_note {
-                cx.theme().background
-            } else {
-                cx.theme().secondary
-            })
-            .map(|card_box| {
-                if let Some(editor) = editor {
-                    let height = card
-                        .height
-                        .map(|height| (height - 2.0 * PADDING).max(LINE_HEIGHT));
-                    card_box.child(editor.draw(height, zoom))
-                } else if card.is_note {
-                    card_box.children(card.lines.iter().map(|line| draw_line(line, zoom, cx)))
-                } else if let Some(inside) = &card.inside {
-                    card_box
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(card.text.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(inside.clone()),
-                        )
-                } else {
-                    card_box.child(card.text.clone())
-                }
-            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event, window, cx| this.press(index, event, window, cx)),
             )
+    }
+}
+
+fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div {
+    let scaled = |length: f64| px((length * zoom) as f32);
+    let padding = scaled(PADDING) - BORDER;
+    let side_padding = if editor.is_some() {
+        (padding - Editor::side_padding()).max(px(0.))
+    } else {
+        padding
+    };
+    div()
+        .w(scaled(card.width))
+        .map(|card_box| match card.height {
+            Some(height) if card.is_note => card_box.h(scaled(height)).overflow_hidden(),
+            Some(height) => card_box.min_h(scaled(height)),
+            None => card_box,
+        })
+        .py(padding)
+        .px(side_padding)
+        .text_size(scaled(TEXT_SIZE))
+        .line_height(scaled(LINE_HEIGHT))
+        .rounded(scaled(4.0))
+        .border(BORDER)
+        .border_color(if editor.is_some() {
+            cx.theme().ring
+        } else {
+            cx.theme().border
+        })
+        .bg(if card.is_note {
+            cx.theme().background
+        } else {
+            cx.theme().secondary
+        })
+        .map(|card_box| {
+            if let Some(editor) = editor {
+                let height = card
+                    .height
+                    .map(|height| (height - 2.0 * PADDING).max(LINE_HEIGHT));
+                card_box.child(editor.draw(height, zoom))
+            } else if card.is_note {
+                card_box.children(card.lines.iter().map(|line| draw_line(line, zoom, cx)))
+            } else if let Some(inside) = &card.inside {
+                card_box
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(card.text.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(inside.clone()),
+                    )
+            } else {
+                card_box.child(card.text.clone())
+            }
+        })
+}
+
+pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
+    let card = Placed::new(new_card(kind, String::new(), 0, 0));
+    let scaled = |length: f32| px(length * zoom as f32);
+    let shade = palette(cx).shade;
+    card_box(&card, None, zoom, cx)
+        .absolute()
+        .left(scaled(-DROP_OFFSET.0 as f32))
+        .top(scaled(-DROP_OFFSET.1 as f32))
+        .shadow(vec![
+            BoxShadow::new(px(0.), scaled(12.), shade.opacity(0.22)).blur_radius(scaled(28.)),
+        ])
+}
+
+fn new_card(kind: Kind, name: String, x: i64, y: i64) -> Card {
+    let (content, default) = match kind {
+        Kind::Note => (Content::Note(String::new()), "Note.md"),
+        Kind::Board => (Content::Board(0), "Untitled"),
+    };
+    Card {
+        name: if name.is_empty() {
+            default.into()
+        } else {
+            name
+        },
+        content,
+        position: Some((x as f64, y as f64)),
+        width: None,
+        height: None,
     }
 }
 

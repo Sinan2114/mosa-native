@@ -12,6 +12,15 @@ pub struct Palette {
     pub button_edge: Hsla,
     pub hover: Hsla,
     pub error: Hsla,
+    pub canvas: Hsla,
+    pub focus: Hsla,
+    pub shade: Hsla,
+    pub tool_paper: Hsla,
+    pub tool_mark: Hsla,
+    pub tool_name: Hsla,
+    pub tool_rule: Hsla,
+    pub tool_shadow: Hsla,
+    pub tool_lift: Hsla,
 }
 
 pub const LOGO: u32 = 0x5882f8;
@@ -34,6 +43,15 @@ pub fn palette(cx: &App) -> Palette {
             button_edge: rgb(0x4e4e4e).into(),
             hover: rgba(0xffffff14).into(),
             error: rgb(0xfb7051).into(),
+            canvas: rgb(0x1d1d1d).into(),
+            focus: rgb(FOCUS).into(),
+            shade: black(),
+            tool_paper: rgb(0x3d3d3d).into(),
+            tool_mark: rgb(0xe6e6e6).into(),
+            tool_name: rgba(0xffffff80).into(),
+            tool_rule: rgba(0xffffff14).into(),
+            tool_shadow: rgba(0x00000040).into(),
+            tool_lift: rgba(0x00000033).into(),
         }
     } else {
         Palette {
@@ -47,6 +65,15 @@ pub fn palette(cx: &App) -> Palette {
             button_edge: rgb(0xd5d9de).into(),
             hover: rgba(0x0000000f).into(),
             error: rgb(0xc2410c).into(),
+            canvas: rgb(0xebedee).into(),
+            focus: rgb(FOCUS).into(),
+            shade: rgb(0x1b2536).into(),
+            tool_paper: white(),
+            tool_mark: rgb(0x48505e).into(),
+            tool_name: rgba(0x00000099).into(),
+            tool_rule: rgba(0x00000014).into(),
+            tool_shadow: rgba(0x333d4e4d).into(),
+            tool_lift: rgba(0x333d4e33).into(),
         }
     }
 }

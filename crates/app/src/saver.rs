@@ -191,7 +191,6 @@ impl Saver {
         self.start(window, cx);
     }
 
-    #[allow(dead_code)]
     pub fn run<T: Send + 'static>(
         &mut self,
         work: impl FnOnce() -> T + Send + 'static,

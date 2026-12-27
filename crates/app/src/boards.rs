@@ -9,11 +9,13 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::canvas::{Canvas, OpenBoard};
+use crate::canvas::{Canvas, OpenBoard, draw_draft};
 use crate::saver::Saver;
+use crate::toolbar::{self, Kind, Tool, ToolEvent};
 use crate::windows;
 
 const HOME: &str = "Home";
+const DRAG_START: f64 = 3.0;
 
 enum Page {
     Board(Entity<Canvas>),
@@ -33,6 +35,8 @@ pub struct Boards {
     visited: HashMap<PathBuf, Entity<Canvas>>,
     reading: Option<Task<()>>,
     saver: Entity<Saver>,
+    tool: Option<Tool>,
+    hovered: Option<Kind>,
 }
 
 impl Boards {
@@ -56,6 +60,8 @@ impl Boards {
             page: Page::Board(home),
             reading: None,
             saver,
+            tool: None,
+            hovered: None,
         }
     }
 
@@ -147,6 +153,84 @@ impl Boards {
         }
     }
 
+    fn on_tool(&mut self, event: ToolEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ToolEvent::Hover(kind, true) => self.hovered = Some(kind),
+            ToolEvent::Hover(kind, false) if self.hovered == Some(kind) => self.hovered = None,
+            ToolEvent::Hover(..) => {}
+            ToolEvent::Press(kind, at) => {
+                self.leave(window, cx);
+                self.tool = Some(Tool {
+                    kind,
+                    pressed_at: at,
+                    cursor: at,
+                    is_dragged: false,
+                });
+            }
+            ToolEvent::Create(kind) => self.create(kind, None, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn create(
+        &mut self,
+        kind: Kind,
+        at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Page::Board(canvas) = &self.page {
+            canvas.update(cx, |canvas, cx| {
+                let at = at.unwrap_or_else(|| canvas.center());
+                canvas.create(kind, at, window, cx);
+            });
+        }
+    }
+
+    fn drag_tool(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(tool) = &mut self.tool {
+            tool.cursor = at;
+            tool.is_dragged |= (at - tool.pressed_at).magnitude() > DRAG_START;
+            cx.notify();
+        }
+    }
+
+    fn drop_tool(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.drag_tool(at, cx);
+        if let Some(tool) = self.tool.take() {
+            let at = tool.is_dragged.then_some(at);
+            self.create(tool.kind, at, window, cx);
+        }
+    }
+
+    fn listen_to_mouse(this: &Entity<Self>, window: &mut Window) {
+        let entity = this.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                entity.update(cx, |this, cx| {
+                    if event.dragging() {
+                        this.drag_tool(event.position, cx);
+                    } else if this.tool.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            }
+        });
+        let entity = this.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                entity.update(cx, |this, cx| this.drop_tool(event.position, window, cx));
+            }
+        });
+    }
+
+    fn render_draft(&self, canvas: &Entity<Canvas>, cx: &App) -> Option<impl IntoElement + use<>> {
+        let tool = self.tool.as_ref().filter(|tool| tool.is_dragged)?;
+        let draft = draw_draft(tool.kind, canvas.read(cx).zoom(), cx);
+        let place = div().absolute().left(tool.cursor.x).top(tool.cursor.y);
+        Some(place.child(draft))
+    }
+
     fn render_path(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let names = [HOME]
             .into_iter()
@@ -227,17 +311,45 @@ fn describe(folder: &Path, error: &Error) -> SharedString {
 }
 
 impl Render for Boards {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = match &self.page {
-            Page::Board(canvas) => canvas.clone().into_any_element(),
-            Page::Problem(problem) => self.render_problem(problem.clone(), cx).into_any_element(),
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (page, toolbar, draft) = match &self.page {
+            Page::Board(canvas) => {
+                let this = cx.weak_entity();
+                let on_event = move |event, window: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |this, cx| this.on_tool(event, window, cx));
+                };
+                let draft = self.render_draft(canvas, cx);
+                let page = canvas.clone().into_any_element();
+                let toolbar = toolbar::draw(self.hovered, on_event, window, cx);
+                (page, Some(toolbar), draft)
+            }
+            Page::Problem(problem) => {
+                let page = self.render_problem(problem.clone(), cx);
+                (page.into_any_element(), None, None)
+            }
         };
+        let listening = cx.entity();
+        let listener = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| Self::listen_to_mouse(&listening, window),
+        );
         div()
             .size_full()
+            .relative()
+            .overflow_hidden()
             .flex()
             .flex_col()
+            .child(listener.absolute().size_full())
             .child(self.render_path(cx))
-            .child(div().flex_1().min_h_0().child(page))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .children(toolbar)
+                    .child(div().flex_1().min_w_0().child(page)),
+            )
+            .children(draft)
     }
 }
 
@@ -593,5 +705,89 @@ mod tests {
         cx.update(|window, cx| window.click("open-another", cx));
         settle(cx);
         assert_eq!(cx.windows().len(), 2);
+    }
+
+    fn tool(label: &'static str, cx: &mut VisualTestContext) -> Point<Pixels> {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(label).bounds().center()
+        })
+    }
+
+    fn drag_tool(label: &'static str, to: Point<Pixels>, cx: &mut VisualTestContext) {
+        let from = tool(label, cx);
+        cx.update(|window, cx| window.drag(from, to, cx));
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_note_is_dropped_where_it_is_seen_and_ready_to_write(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = shown(&boards, cx);
+        let at = point(px(700.), px(620.));
+        drag_tool("Note", at, cx);
+        cx.simulate_input("Buy ñ");
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        settle(cx);
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Note.md")).unwrap(),
+            "Buy ñ"
+        );
+        let corner = before.0.corner;
+        let expected = (corner.x + 700. - 73. - 150., corner.y + 620. - 44. - 30.);
+        assert_eq!(spot(&boards, "Note.md", cx), expected);
+        let cards = board::read(dir.path()).unwrap();
+        let note = cards.iter().find(|card| card.name == "Note.md").unwrap();
+        assert_eq!((note.position, note.width), (Some(expected), Some(300.)));
+
+        drag(&boards, "Note.md", (10., 5.), cx);
+        settle(cx);
+        assert_eq!(
+            spot(&boards, "Note.md", cx),
+            (expected.0 + 10., expected.1 + 5.)
+        );
+        assert_eq!(shown(&boards, cx).1.len(), before.1.len() + 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_click_creates_in_the_middle_and_a_drop_outside_does_nothing(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let count = names(&boards, cx).len();
+        let at = tool("Board", cx);
+        drag_tool("Board", at + point(px(0.), px(200.)), cx);
+        drag_tool("Note", point(px(500.), px(20.)), cx);
+        assert_eq!(names(&boards, cx).len(), count);
+
+        for _ in 0..2 {
+            cx.simulate_click(at, Modifiers::default());
+            settle(cx);
+        }
+        assert_eq!(names(&boards, cx)[count..], ["Untitled", "Untitled 2"]);
+        assert!(dir.path().join("Untitled 2").is_dir());
+        enter(&boards, "Untitled 2", cx);
+        assert_eq!(path(&boards, cx), "Untitled 2");
+    }
+
+    #[gpui_kit::test]
+    fn leaving_at_once_does_not_lose_a_new_note(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let from = tool("Note", cx);
+        cx.update(|window, cx| window.drag(from, point(px(700.), px(620.)), cx));
+        double_click(&boards, "Menu", cx);
+        settle(cx);
+        assert_eq!(path(&boards, cx), "Menu");
+        cx.simulate_input("lost?");
+        settle(cx);
+        assert_eq!(fs::read_to_string(dir.path().join("Note.md")).unwrap(), "");
+        go_home(cx);
+        settle(cx);
+        assert_eq!(
+            names(&boards, cx)
+                .iter()
+                .filter(|name| *name == "Note.md")
+                .count(),
+            1
+        );
     }
 }

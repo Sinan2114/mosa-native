@@ -11,6 +11,7 @@ mod recent;
 mod saver;
 mod start;
 mod theme;
+mod toolbar;
 mod windows;
 
 use std::env;
