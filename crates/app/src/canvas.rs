@@ -87,7 +87,7 @@ impl Placed {
                 });
                 (card.name.clone(), false)
             }
-            Content::Other => (card.name.clone(), false),
+            Content::Image(_) | Content::Other => (card.name.clone(), false),
         };
         let (x, y) = card.position.unwrap_or_default();
         let width = match look {

@@ -1,4 +1,5 @@
 mod create;
+mod image;
 mod trash;
 
 use std::collections::HashMap;
@@ -16,6 +17,7 @@ use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 pub use create::{clean_name, create_board, create_note, rename_board};
+pub use image::{Image, Stamp};
 pub use trash::{
     Removed, Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash, undo_trash,
 };
@@ -37,6 +39,7 @@ pub struct Card {
 pub enum Content {
     Note(String),
     Board(Board),
+    Image(Image),
     Other,
 }
 
@@ -284,8 +287,8 @@ fn parse_color(hex: &str) -> Option<u32> {
 }
 
 fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
+    let text = |key| entry.and_then(|entry| entry.get(key)?.as_str());
     if path.is_dir() {
-        let text = |key| entry.and_then(|entry| entry.get(key)?.as_str());
         let (boards, cards) = count_inside(path);
         return Content::Board(Board {
             boards,
@@ -294,7 +297,13 @@ fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
             color: text("color").and_then(parse_color),
         });
     }
-    if !path.is_file() || !name.to_lowercase().ends_with(".md") {
+    if !path.is_file() {
+        return Content::Other;
+    }
+    if image::is_image(name) {
+        return image::read(path, text("title")).map_or(Content::Other, Content::Image);
+    }
+    if !name.to_lowercase().ends_with(".md") {
         return Content::Other;
     }
     match fs::read(path) {
