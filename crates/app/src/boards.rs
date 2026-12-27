@@ -1126,4 +1126,38 @@ mod tests {
         let line = 20. * view.zoom as f32;
         assert!((f32::from(height) - line).abs() < 1., "{height:?} {line}");
     }
+
+    #[gpui_kit::test]
+    fn a_long_name_is_shown_and_edited_whole(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let long = "Menu for the summer garden party";
+        let start = |boards: &Entity<Boards>, name: &str, x: f32, cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                let at = grip(boards, name, cx) + point(px(x), px(84.));
+                cx.simulate_click(at, Modifiers::default());
+                settle(cx);
+                wait_for_double_click(cx);
+            }
+        };
+        let field = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.find("board-name").bounds()
+            })
+        };
+        start(&boards, "Menu", 62., cx);
+        let short = field(cx);
+        cx.simulate_input(long);
+        let whole = field(cx);
+        assert!(short.size.width < px(144.) && whole.size.width > px(144.));
+        assert!((whole.center().x - short.center().x).abs() < px(1.));
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert!(dir.path().join(long).is_dir());
+
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        settle(cx);
+        start(&boards, long, 144., cx);
+        assert_eq!(field(cx).size.width, whole.size.width);
+    }
 }

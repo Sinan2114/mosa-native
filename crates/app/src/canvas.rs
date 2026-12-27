@@ -31,6 +31,7 @@ const PADDING: f64 = 12.0;
 const BORDER: Pixels = px(1.);
 const LETTER_WIDTH: f64 = 7.0;
 const WHEEL_LINE: Pixels = px(20.);
+const CARET_WIDTH: Pixels = px(2.);
 const CARET_MARGIN: Pixels = px(24.);
 const ZOOM_SPEED: f64 = 0.003;
 const SELECTION_WIDTH: Pixels = px(2.);
@@ -403,10 +404,10 @@ impl Canvas {
             field.select_all(window, cx);
             field
         });
-        let enter = cx.subscribe_in(&field, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.stop_editing(window, cx);
-            }
+        let enter = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.stop_editing(window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
         });
         self.naming = Some(Naming {
             index,
@@ -847,26 +848,45 @@ impl Canvas {
     fn render_name(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let scaled = |length: f64| px((length * self.view.zoom) as f32);
         let naming = self.naming.as_ref().filter(|naming| naming.index == index);
-        if let Some(naming) = naming {
-            let field = Input::new(&naming.field)
-                .id("board-name")
-                .aria_label("Board name")
-                .appearance(false)
-                .p_0()
-                .bg(cx.theme().background)
-                .text_center()
-                .text_size(scaled(BOARD_NAME_SIZE))
-                .line_height(scaled(LINE_HEIGHT));
-            return Styled::h(field, scaled(LINE_HEIGHT)).into_any_element();
-        }
-        div()
+        let name = div()
             .id("name")
-            .max_w_full()
-            .truncate()
-            .child(self.cards[index].text.clone())
-            .on_click(cx.listener(move |this, event, window, cx| {
-                this.click_name(index, event, window, cx);
-            }))
+            .flex_none()
+            .whitespace_nowrap()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, window, cx| this.press(index, event, window, cx)),
+            );
+        let Some(naming) = naming else {
+            return name
+                .child(self.cards[index].text.clone())
+                .on_click(cx.listener(move |this, event, window, cx| {
+                    this.click_name(index, event, window, cx);
+                }))
+                .into_any_element();
+        };
+        let paper = cx.theme().background;
+        let edge = BoxShadow::new(px(0.), px(0.), paper).spread_radius(scaled(3.0));
+        let field = Input::new(&naming.field)
+            .id("board-name")
+            .aria_label("Board name")
+            .appearance(false)
+            .p_0()
+            .text_center()
+            .text_size(scaled(BOARD_NAME_SIZE))
+            .line_height(scaled(LINE_HEIGHT));
+        name.relative()
+            .h(scaled(LINE_HEIGHT))
+            .min_w(scaled(LINE_HEIGHT))
+            .px(CARET_WIDTH)
+            .bg(paper)
+            .shadow(vec![edge])
+            .child(div().invisible().child(naming.field.read(cx).value()))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(Styled::h(field, scaled(LINE_HEIGHT))),
+            )
             .into_any_element()
     }
 }
