@@ -272,6 +272,19 @@ impl Images {
     }
 }
 
+pub fn pasted(image: gpui_kit::Image) -> Option<(String, Vec<u8>)> {
+    let extension = image.format.extension();
+    let (extension, bytes) = if board::is_image(&format!("image.{extension}")) {
+        (extension, image.bytes)
+    } else {
+        let mut png = Cursor::new(Vec::new());
+        let picture = image::load_from_memory(&image.bytes).ok()?;
+        picture.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        ("png", png.into_inner())
+    };
+    Some((format!("Pasted image.{extension}"), bytes))
+}
+
 fn is_gif(path: &Path) -> bool {
     path.extension()
         .is_some_and(|end| end.eq_ignore_ascii_case("gif"))

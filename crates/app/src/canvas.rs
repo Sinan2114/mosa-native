@@ -17,7 +17,7 @@ use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot};
 use crate::history::{Gone, History, Moved, Seat, Step, Way};
 use crate::icons::Glyph;
-use crate::images::{Images, Picture, Want};
+use crate::images::{self, Images, Picture, Want};
 use crate::note::{LINE_HEIGHT, TEXT_SIZE, draw_line};
 use crate::saver::{File, Saver};
 use crate::theme::{self, ink_on, palette};
@@ -29,6 +29,8 @@ const BOARD_HEIGHT: f64 = 124.0;
 const BOARD_NAME_SIZE: f64 = 15.0;
 const NOTE_DROP_OFFSET: (f64, f64) = (150.0, 30.0);
 const BOARD_DROP_OFFSET: (f64, f64) = (72.0, 40.0);
+const IMAGE_DROP_OFFSET: (f64, f64) = (150.0, 40.0);
+const IMAGE_STEP: f64 = 320.0;
 const PREVIEW_WIDTH: f64 = 200.0;
 const PADDING: f64 = 12.0;
 const CAPTION_SIDE: f64 = 24.0;
@@ -212,6 +214,26 @@ pub struct RenamedBoard {
 }
 
 type Restoring = (Vec<(Gone, Result<String, Error>)>, Result<Vec<Card>, Error>);
+
+enum Source {
+    File(PathBuf),
+    Pasted(gpui_kit::Image),
+}
+
+impl Source {
+    fn add(self, folder: &Path, x: i64, y: i64) -> Result<Card, String> {
+        let (name, added) = match self {
+            Source::File(file) => (file_name(&file), board::copy_image(folder, &file, x, y)),
+            Source::Pasted(image) => {
+                let (name, bytes) =
+                    images::pasted(image).ok_or("The image could not be pasted.")?;
+                let added = board::save_image(folder, &name, &bytes, x, y);
+                (name, added)
+            }
+        };
+        added.map_err(|error| format!("{name} could not be added: {error}"))
+    }
+}
 
 struct Drag {
     from: Spot,
@@ -411,6 +433,102 @@ impl Canvas {
             .update(cx, |saver, cx| saver.run(work, done, window, cx));
     }
 
+    pub fn add_files(
+        &mut self,
+        files: Vec<PathBuf>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_image = |file: &PathBuf| board::is_image(&file_name(file));
+        let (images, others): (Vec<_>, Vec<_>) = files.into_iter().partition(is_image);
+        let others: Vec<_> = others.iter().map(|file| file_name(file)).collect();
+        let refused = (!others.is_empty())
+            .then(|| format!("Only images can be added. Left out: {}", others.join(", ")));
+        let images = images.into_iter().map(Source::File).collect();
+        self.add_images(images, refused, at, window, cx);
+    }
+
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let mouse = window.mouse_position();
+        let at = if self.bounds.contains(&mouse) {
+            mouse
+        } else {
+            self.center()
+        };
+        let mut image = None;
+        for entry in item.into_entries() {
+            match entry {
+                ClipboardEntry::ExternalPaths(files) => {
+                    return self.add_files(files.paths().to_vec(), at, window, cx);
+                }
+                ClipboardEntry::Image(pasted) => image = Some(pasted),
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        if let Some(image) = image {
+            self.add_images(vec![Source::Pasted(image)], None, at, window, cx);
+        }
+    }
+
+    fn add_images(
+        &mut self,
+        sources: Vec<Source>,
+        refused: Option<String>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave(window, cx);
+        self.focus(window, cx);
+        if sources.is_empty() {
+            if let Some(refused) = refused {
+                self.warn(refused, cx);
+            }
+            return;
+        }
+        self.waits_for_new = true;
+        let spot = self.view.to_canvas(self.on_canvas(at));
+        let (left, top) = IMAGE_DROP_OFFSET;
+        let (folder, this) = (self.folder.clone(), cx.weak_entity());
+        let work = move || {
+            let add = |(index, source): (usize, Source)| {
+                let x = spot.x - left + index as f64 * IMAGE_STEP;
+                source.add(&folder, x.round() as i64, (spot.y - top).round() as i64)
+            };
+            sources.into_iter().enumerate().map(add).collect::<Vec<_>>()
+        };
+        let done = move |added: Vec<Result<Card, String>>, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let mut problems = Vec::from_iter(refused);
+                let mut names = Vec::new();
+                for card in added {
+                    match card {
+                        Ok(card) => {
+                            names.push(card.name.clone());
+                            this.cards.push(Placed::new(card));
+                        }
+                        Err(problem) => problems.push(problem),
+                    }
+                }
+                if mem::take(&mut this.waits_for_new) {
+                    this.selected = names.iter().cloned().collect();
+                }
+                if !problems.is_empty() {
+                    this.warn(problems.join("\n"), cx);
+                }
+                let step = (!names.is_empty()).then_some(Step::Trash(names));
+                this.finish(None, step, window, cx);
+            });
+        };
+        self.history.start();
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+    }
+
     fn created(&mut self, card: Card, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.cards.len();
         self.cards.push(Placed::new(card));
@@ -429,7 +547,7 @@ impl Canvas {
         self.selected = HashSet::from([self.cards[index].name.clone()]);
     }
 
-    fn warn(&mut self, notice: String, cx: &mut Context<Self>) {
+    pub fn warn(&mut self, notice: String, cx: &mut Context<Self>) {
         self.notice = Some(notice.into());
         cx.notify();
     }
@@ -682,6 +800,7 @@ impl Canvas {
                 self.selected = self.cards.iter().map(|card| card.name.clone()).collect();
                 cx.notify();
             }
+            "v" if *modifiers == secondary => self.paste(window, cx),
             "z" if *modifiers == secondary => self.travel(Way::Undo, window, cx),
             "z" if *modifiers == shifted => self.travel(Way::Redo, window, cx),
             "y" if *modifiers == secondary => self.travel(Way::Redo, window, cx),
@@ -1739,6 +1858,11 @@ impl Canvas {
     }
 }
 
+fn file_name(file: &Path) -> String {
+    let name = file.file_name().unwrap_or(file.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
 fn adds_to_selection(event: &MouseDownEvent) -> bool {
     let Modifiers {
         shift,
@@ -2063,6 +2187,9 @@ impl Render for Canvas {
             .on_key_down(cx.listener(Self::press_key))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_empty))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.add_files(files.paths().to_vec(), window.mouse_position(), window, cx);
+            }))
             .child(
                 canvas(
                     move |bounds, window, cx| {
@@ -2139,6 +2266,86 @@ mod tests {
         cx.run_until_parked();
         settle(cx);
         (canvas, cx)
+    }
+
+    fn photo(dir: &tempfile::TempDir, name: &str) -> PathBuf {
+        let path = dir.path().join(name);
+        image::RgbImage::new(60, 40).save(&path).unwrap();
+        path
+    }
+
+    #[gpui_kit::test]
+    fn dropped_files_land_under_the_cursor_and_are_undone_together(cx: &mut TestAppContext) {
+        let outside = tempfile::tempdir().unwrap();
+        let (dir, canvas, cx) = open_file("one", None, cx);
+        std::fs::write(outside.path().join("Plan.pdf"), "text").unwrap();
+        let files = [photo(&outside, "a.png"), outside.path().join("Plan.pdf")];
+        let files = files.into_iter().chain([photo(&outside, "b.jpg")]);
+        let at = point(px(390.), px(280.));
+        cx.simulate_event(FileDropEvent::Entered {
+            position: at,
+            paths: ExternalPaths(files.collect()),
+        });
+        cx.simulate_event(FileDropEvent::Pending { position: at });
+        cx.simulate_event(FileDropEvent::Submit { position: at });
+        cx.run_until_parked();
+
+        assert_eq!(selected(&canvas, cx), ["a.png", "b.jpg"]);
+        let spots = |canvas: &Canvas| {
+            let spot = |name| canvas.cards[canvas.index_of(name).unwrap()].spot;
+            (spot("a.png"), spot("b.jpg"))
+        };
+        let (a, b) = (Spot { x: 200.0, y: 200.0 }, Spot { x: 520.0, y: 200.0 });
+        assert_eq!(canvas.read_with(cx, |canvas, _| spots(canvas)), (a, b));
+        let notice = canvas.read_with(cx, |canvas, _| canvas.notice()).unwrap();
+        assert!(notice.ends_with("Left out: Plan.pdf"), "{notice}");
+        assert_eq!(board::read(dir.path()).unwrap().len(), 3);
+        assert!(outside.path().join("a.png").exists());
+
+        keys("secondary-z", cx);
+        assert_eq!(board::read(dir.path()).unwrap().len(), 1);
+        keys("secondary-y", cx);
+        assert_eq!(board::read(dir.path()).unwrap().len(), 3);
+        assert_eq!(canvas.read_with(cx, |canvas, _| spots(canvas)), (a, b));
+    }
+
+    #[gpui_kit::test]
+    fn images_and_files_are_pasted_at_the_cursor(cx: &mut TestAppContext) {
+        let outside = tempfile::tempdir().unwrap();
+        let (dir, canvas, cx) = open_file("one", None, cx);
+        let bytes = |format| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            let picture = image::RgbImage::new(60, 40);
+            picture.write_to(&mut bytes, format).unwrap();
+            bytes.into_inner()
+        };
+        let png = gpui_kit::Image::from_bytes(ImageFormat::Png, bytes(image::ImageFormat::Png));
+        let bmp = gpui_kit::Image::from_bytes(ImageFormat::Bmp, bytes(image::ImageFormat::Bmp));
+        let files = ExternalPaths(vec![photo(&outside, "a.png")].into());
+        let copied = [
+            ClipboardEntry::Image(png),
+            ClipboardEntry::Image(bmp),
+            ClipboardEntry::ExternalPaths(files),
+        ];
+        cx.simulate_click(point(px(600.), px(400.)), Modifiers::default());
+        for entry in copied {
+            let entries = vec![entry];
+            cx.write_to_clipboard(ClipboardItem { entries });
+            keys("secondary-v", cx);
+        }
+        let cards = board::read(dir.path()).unwrap();
+        let names: Vec<_> = cards.iter().map(|card| card.name.as_str()).collect();
+        let pasted = ["Pasted image.png", "Pasted image 2.png", "a.png"];
+        assert_eq!(names[..3], pasted);
+        for card in &cards[..3] {
+            assert!(matches!(card.content, Content::Image(_)));
+            assert_eq!(card.position, Some((410.0, 320.0)));
+        }
+        assert_eq!(selected(&canvas, cx), ["a.png"]);
+
+        cx.write_to_clipboard(ClipboardItem::new_string("text".into()));
+        keys("secondary-v", cx);
+        assert_eq!(board::read(dir.path()).unwrap().len(), 4);
     }
 
     #[gpui_kit::test]
