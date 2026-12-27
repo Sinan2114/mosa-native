@@ -79,19 +79,20 @@ impl Saver {
         self.problem.clone().or_else(|| self.conflict_message())
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     pub fn is_busy_with(&self, name: &str) -> bool {
         self.waiting.texts.contains_key(name)
             || self.saving.contains(name)
             || self.conflicts.contains_key(name)
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn opened(&mut self, name: String, note: Note) {
         self.notes.insert(name, note);
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn save_text(
         &mut self,
         name: &str,
