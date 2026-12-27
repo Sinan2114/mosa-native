@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use board::{Content, Image, read};
+use board::{Content, Image, copy_image, read, save_image};
 use image::{DynamicImage, ImageFormat};
 
 fn write(dir: &Path, name: &str, format: ImageFormat) {
@@ -71,4 +71,46 @@ fn what_cannot_be_read_is_another_file() {
             .iter()
             .any(|card| matches!(card.content, Content::Board(_)))
     );
+}
+
+#[test]
+fn a_copied_image_keeps_its_name_and_replaces_nothing() {
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(from.path(), "Día 1.photo.PNG", ImageFormat::Png);
+    let original = from.path().join("Día 1.photo.PNG");
+    fs::write(to.path().join("día 1.photo.png"), "mine").unwrap();
+    let layout = r#"{ "cards": [], "tags": ["kept"] }"#;
+    fs::write(to.path().join("board.json"), layout).unwrap();
+
+    let first = copy_image(to.path(), &original, 5, -7).unwrap();
+    let second = copy_image(to.path(), &original, 325, -7).unwrap();
+    assert_eq!(first.name, "Día 1.photo 2.PNG");
+    assert_eq!(second.name, "Día 1.photo 3.PNG");
+    assert_eq!(
+        fs::read(to.path().join("día 1.photo.png")).unwrap(),
+        b"mine"
+    );
+    let bytes = fs::read(&original).unwrap();
+    assert_eq!(fs::read(to.path().join(&first.name)).unwrap(), bytes);
+    let cards = read(to.path()).unwrap();
+    assert_eq!(cards[..2], [first, second]);
+    assert_eq!(cards[0].position, Some((5.0, -7.0)));
+    assert!(matches!(cards[0].content, Content::Image(_)));
+
+    let pasted = save_image(to.path(), "Pasted image.png", &bytes, 0, 0).unwrap();
+    assert_eq!(pasted.name, "Pasted image.png");
+    let layout = fs::read_to_string(to.path().join("board.json")).unwrap();
+    assert!(layout.contains("kept"));
+    assert_eq!(fs::read_dir(to.path()).unwrap().count(), 5);
+}
+
+#[test]
+fn an_image_that_cannot_be_copied_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(copy_image(dir.path(), &dir.path().join("gone.png"), 0, 0).is_err());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    fs::write(dir.path().join("board.json"), "damaged").unwrap();
+    assert!(save_image(dir.path(), "a.png", b"", 0, 0).is_err());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

@@ -7,7 +7,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -16,8 +16,8 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
-pub use create::{clean_name, create_board, create_note, rename_board};
-pub use image::{Image, Stamp};
+pub use create::{clean_name, copy_image, create_board, create_note, rename_board, save_image};
+pub use image::{Image, Stamp, is_image};
 pub use trash::{
     Removed, Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash, undo_trash,
 };
@@ -489,9 +489,7 @@ impl Layout {
 }
 
 pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    static COUNT: AtomicUsize = AtomicUsize::new(0);
-    let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    let temporary = path.with_file_name(format!(".mosa.{}.{count}.tmp", process::id()));
+    let temporary = temporary_beside(path);
     let written = fs::File::create(&temporary)
         .and_then(|mut file| {
             file.write_all(bytes)?;
@@ -502,6 +500,12 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+fn temporary_beside(path: &Path) -> PathBuf {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!(".mosa.{}.{count}.tmp", process::id()))
 }
 
 fn replace(from: &Path, to: &Path) -> io::Result<()> {
