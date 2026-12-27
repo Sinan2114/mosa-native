@@ -11,12 +11,15 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::canvas::{Canvas, OpenBoard, Released, RenamedBoard, TrashedCard, draw_draft};
+use crate::canvas::{
+    Canvas, OpenBoard, OpenImage, Released, RenamedBoard, TrashedCard, draw_draft,
+};
 use crate::history::Way;
 use crate::images::Images;
 use crate::saver::{Saver, moved_path};
 use crate::toolbar::{self, Kind, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
+use crate::viewer::{CloseViewer, Viewer};
 use crate::watcher::{self, Change};
 use crate::windows;
 
@@ -53,6 +56,7 @@ pub struct Boards {
     tool: Option<Tool>,
     hovered: Option<Kind>,
     trash: Option<Entity<TrashPanel>>,
+    viewer: Option<Entity<Viewer>>,
 }
 
 impl Boards {
@@ -86,6 +90,7 @@ impl Boards {
             tool: None,
             hovered: None,
             trash: None,
+            viewer: None,
         }
     }
 
@@ -103,6 +108,11 @@ impl Boards {
             let mut path = this.path.clone();
             path.push(name.clone());
             this.go(path, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&canvas, window, |this, canvas, event, window, cx| {
+            let OpenImage(name) = event;
+            this.open_image(canvas, name.clone(), window, cx);
         })
         .detach();
         cx.subscribe(&canvas, |this, _, event, cx| this.follow(event, cx))
@@ -157,6 +167,9 @@ impl Boards {
         }
         self.path = path;
         self.page = page;
+        if self.viewer.take().is_some() {
+            self.focus_page(window, cx);
+        }
         cx.notify();
     }
 
@@ -358,6 +371,24 @@ impl Boards {
         })
         .detach();
         self.trash = Some(trash);
+    }
+
+    fn open_image(
+        &mut self,
+        canvas: &Entity<Canvas>,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let viewer = cx.new(|cx| Viewer::new(canvas.clone(), name, window, cx));
+        cx.subscribe_in(&viewer, window, |this, _, _: &CloseViewer, window, cx| {
+            this.viewer = None;
+            this.focus_page(window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.viewer = Some(viewer);
+        cx.notify();
     }
 
     fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -592,6 +623,7 @@ impl Render for Boards {
                 ),
             )
             .children(draft)
+            .children(self.viewer.clone())
     }
 }
 
@@ -726,6 +758,101 @@ mod tests {
             ..Default::default()
         };
         board::save_moves(folder, &[moved]).unwrap();
+    }
+
+    fn open_lantern(boards: &Entity<Boards>, cx: &mut VisualTestContext) {
+        enter(boards, "Lantern.svg", cx);
+        settle(cx);
+    }
+
+    fn is_viewing(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> bool {
+        settle(cx);
+        boards.read_with(cx, |boards, _| boards.viewer.is_some())
+    }
+
+    fn scroll(at: Point<Pixels>, y: f32, control: bool, cx: &mut VisualTestContext) {
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+            modifiers: Modifiers {
+                control,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn an_image_opens_large_and_the_board_stays_as_it_was(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        scroll(point(px(300.), px(300.)), -40., true, cx);
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
+        assert!(!is_viewing(&boards, cx));
+        drag(&boards, "Lantern.svg", (30., 10.), cx);
+        assert!(!is_viewing(&boards, cx));
+        let before = shown(&boards, cx);
+
+        open_lantern(&boards, cx);
+        assert!(is_viewing(&boards, cx));
+        let area = cx.update(|window, _| window.find("large-image").bounds());
+        let size = cx.update(|window, _| window.viewport_size());
+        assert!(area.size.width > px(300.) || area.size.height > px(300.));
+        assert!((area.center().x - size.width / 2.).abs() < px(1.));
+        assert!(area.top() >= px(47.) && area.bottom() <= size.height - px(79.));
+        for control in [true, false] {
+            scroll(point(px(200.), px(200.)), -60., control, cx);
+        }
+        cx.simulate_keystrokes("delete right");
+        cx.simulate_click(area.center(), Modifiers::default());
+        assert!(is_viewing(&boards, cx));
+        assert_eq!(shown(&boards, cx), before);
+
+        cx.simulate_keystrokes("escape");
+        assert!(!is_viewing(&boards, cx));
+        assert_eq!(shown(&boards, cx), before);
+        open_lantern(&boards, cx);
+        cx.simulate_click(point(px(10.), px(300.)), Modifiers::default());
+        assert!(!is_viewing(&boards, cx));
+        assert_eq!(shown(&boards, cx), before);
+        cx.simulate_keystrokes("right");
+        assert_ne!(shown(&boards, cx), before);
+    }
+
+    #[gpui_kit::test]
+    fn the_large_image_closes_when_its_file_is_gone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        settle(cx);
+        open_lantern(&boards, cx);
+        fs::remove_file(dir.path().join("Lantern.svg")).unwrap();
+        look(&boards, cx);
+        wait(cx);
+        assert!(!is_viewing(&boards, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_small_image_keeps_its_size(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let icon = image::RgbImage::new(60, 40);
+        icon.save(dir.path().join("icon.png")).unwrap();
+        let moved = board::Move {
+            name: "icon.png".into(),
+            x: 300,
+            y: 600,
+            ..Default::default()
+        };
+        board::save_moves(dir.path(), &[moved]).unwrap();
+        look(&boards, cx);
+        wait(cx);
+        enter(&boards, "icon.png", cx);
+        settle(cx);
+        let (area, pixels) = cx.update(|window, _| {
+            let area = window.find("large-image").bounds();
+            (area, window.scale_factor())
+        });
+        assert_eq!(area.size.width * pixels, px(60.));
+        assert_eq!(area.size.height * pixels, px(40.));
     }
 
     #[gpui_kit::test]

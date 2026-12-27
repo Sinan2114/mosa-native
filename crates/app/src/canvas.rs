@@ -204,6 +204,8 @@ fn count_label(board: &Board) -> String {
 
 pub struct OpenBoard(pub String);
 
+pub struct OpenImage(pub String);
+
 pub struct Released;
 
 pub struct TrashedCard(pub PathBuf);
@@ -385,6 +387,21 @@ impl Canvas {
     pub fn look_from(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
         cx.notify();
+    }
+
+    pub fn image(&self, name: &str) -> Option<(PathBuf, Image)> {
+        let card = &self.cards[self.index_of(name)?];
+        Some((self.folder.join(name), card.image.clone()?))
+    }
+
+    pub fn picture(&self, path: &Path, cx: &App) -> Picture {
+        self.images.read(cx).picture(path)
+    }
+
+    fn is_shown(&self, index: usize, cx: &App) -> bool {
+        let card = &self.cards[index];
+        let picture = self.picture(&self.folder.join(&card.name), cx);
+        card.image.is_some() && !matches!(picture, Picture::Failed)
     }
 
     pub fn center(&self) -> Point<Pixels> {
@@ -728,6 +745,9 @@ impl Canvas {
                 return;
             }
             cx.emit(OpenBoard(self.cards[index].name.clone()));
+        } else if event.click_count == 2 && self.is_shown(index, cx) {
+            window.prevent_default();
+            cx.emit(OpenImage(self.cards[index].name.clone()));
         } else {
             self.grab(index, event);
         }
@@ -1624,7 +1644,7 @@ impl Canvas {
         self.history.record(Step::Move(moved));
     }
 
-    fn listen_to_mouse(this: &Entity<Self>, window: &mut Window) {
+    fn listen_to_mouse(this: &Entity<Self>, over: Hitbox, window: &mut Window) {
         let entity = this.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
@@ -1639,7 +1659,8 @@ impl Canvas {
         });
         let entity = this.clone();
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture && event.modifiers.control {
+            let is_zoom = event.modifiers.control && over.should_handle_scroll(window);
+            if phase == DispatchPhase::Capture && is_zoom {
                 entity.update(cx, |this, cx| this.scroll(event, window, cx));
                 cx.stop_propagation();
             }
@@ -2138,6 +2159,7 @@ fn arrange(cards: Vec<Card>, view: View, size: gpui_kit::Size<Pixels>) -> Vec<Pl
 }
 
 impl EventEmitter<OpenBoard> for Canvas {}
+impl EventEmitter<OpenImage> for Canvas {}
 impl EventEmitter<Released> for Canvas {}
 impl EventEmitter<RenamedBoard> for Canvas {}
 impl EventEmitter<TrashedCard> for Canvas {}
@@ -2194,8 +2216,9 @@ impl Render for Canvas {
                 canvas(
                     move |bounds, window, cx| {
                         this.update(cx, |this, cx| this.measured(bounds, window, cx));
+                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     },
-                    move |_, _, window, _| Self::listen_to_mouse(&listening, window),
+                    move |_, over, window, _| Self::listen_to_mouse(&listening, over, window),
                 )
                 .absolute()
                 .size_full(),

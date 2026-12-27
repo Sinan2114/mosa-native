@@ -42,7 +42,8 @@ impl Want {
 
 fn level(image: &Image, width: f64) -> u32 {
     if image.is_vector {
-        return width.ceil().max(1.0) as u32;
+        let largest = image.width * MAX_SIDE / image.width.max(image.height);
+        return width.min(largest).ceil().max(1.0) as u32;
     }
     let mut level = image.width;
     while level / 2.0 >= width.max(1.0) {
@@ -388,6 +389,19 @@ mod tests {
             panic!("{name} is not an image");
         };
         Want::new(dir.join(name), &image, width)
+    }
+
+    #[test]
+    fn a_vector_never_outgrows_a_texture() {
+        let image = Image {
+            width: 200.0,
+            height: 400.0,
+            title: None,
+            is_vector: true,
+            stamp: (None, 0),
+        };
+        assert_eq!(level(&image, 3000.0), 3000);
+        assert_eq!(level(&image, 9000.0), 4096);
     }
 
     fn width(images: &Entity<Images>, path: &Path, cx: &TestAppContext) -> i32 {
