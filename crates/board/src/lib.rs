@@ -28,6 +28,7 @@ pub struct Card {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Note(String),
+    Board(usize),
     Other,
 }
 
@@ -112,7 +113,7 @@ pub fn read(dir: &Path) -> Result<Vec<Card>, Error> {
     for file in fs::read_dir(dir)? {
         let file = file?;
         let name = file.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || IGNORED.contains(&name.as_str()) {
+        if !is_card(&name) {
             continue;
         }
         let (index, entry) = match order.get(&normalized(&name)) {
@@ -180,7 +181,23 @@ pub fn replace_note(dir: &Path, name: &str, text: &str) -> Result<Note, Error> {
     Ok(Note::new(written))
 }
 
+fn is_card(name: &str) -> bool {
+    !name.starts_with('.') && !IGNORED.contains(&name)
+}
+
+fn count_cards(dir: &Path) -> usize {
+    fs::read_dir(dir).map_or(0, |files| {
+        files
+            .flatten()
+            .filter(|file| is_card(&file.file_name().to_string_lossy()))
+            .count()
+    })
+}
+
 fn read_content(path: &Path, name: &str) -> Content {
+    if path.is_dir() {
+        return Content::Board(count_cards(path));
+    }
     if !path.is_file() || !name.to_lowercase().ends_with(".md") {
         return Content::Other;
     }
