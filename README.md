@@ -56,8 +56,9 @@ build tools.
 cargo run
 ```
 
-Then choose the folder of a board. To open one directly, such as the example in this
-repository:
+Then open the folder of a board, or create a new one. The next time, the start screen lists the
+folders that were opened, with the last one selected: press `Enter` to open it. To open a folder
+directly, such as the example in this repository:
 
 ```sh
 cargo run -- "examples/Garden Party"
@@ -65,6 +66,20 @@ cargo run -- "examples/Garden Party"
 
 Moving a card or editing a note changes the files of that folder, so use a copy to play
 around.
+
+On the start screen:
+
+| Control                          | What it does                                |
+| -------------------------------- | ------------------------------------------- |
+| Type                             | Filters the folders by name or path         |
+| Up and down arrows               | Change the selected folder                  |
+| `Enter`, or a click on a folder  | Opens it                                    |
+| The cross of a folder            | Takes it off the list, and keeps its files  |
+
+The list is stored with the data of the app, never inside the boards. On Windows it is in
+`%LOCALAPPDATA%\mosa-native\recent.json`.
+
+On a board:
 
 | Control                          | What it does                                |
 | -------------------------------- | ------------------------------------------- |
