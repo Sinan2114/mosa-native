@@ -81,6 +81,10 @@ On the start screen:
 Taking a project off the list never touches its files. Several projects can be open at once, each
 in its own window. Choosing one that is already open shows its window.
 
+Only one copy of the app runs at a time. Starting it again shows the start screen of the one that is
+already open or, with a folder, opens that folder there. To try a change in the code, close the app
+first: otherwise `cargo run` shows the copy that was already open.
+
 The list is stored with the data of the app, never inside the boards. On Windows it is in
 `%LOCALAPPDATA%\mosa-native\recent.json`.
 

@@ -13,6 +13,7 @@ mod note;
 mod picture;
 mod recent;
 mod saver;
+mod single;
 mod start;
 mod theme;
 mod toolbar;
@@ -25,6 +26,8 @@ use std::path::{PathBuf, absolute};
 
 use gpui_kit::*;
 
+use crate::single::Copy;
+
 fn main() {
     if env::args_os()
         .nth(1)
@@ -33,22 +36,44 @@ fn main() {
         return picture::run();
     }
     let folder = env::args_os().nth(1).map(PathBuf::from);
+    let folder = folder.map(|folder| absolute(&folder).unwrap_or(folder));
+    let requests = match single::default_name().map(|name| single::start(&name, folder.as_deref()))
+    {
+        Some(Ok(Copy::Second)) => return,
+        Some(Ok(Copy::First(requests))) => Some(requests),
+        Some(Err(error)) => {
+            eprintln!("Could not check if Mosa Native is already open: {error}");
+            None
+        }
+        None => None,
+    };
     gpui_kit::application()
         .with_assets(icons::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
             windows::init(recent::default_file(), cx);
-            let Some(folder) = folder else {
-                windows::open_start(None, cx);
-                return;
-            };
-            let folder = absolute(&folder).unwrap_or(folder);
             cx.spawn(async move |cx| {
-                if let Err(problem) = windows::open_folder(folder, cx).await {
-                    cx.update(|cx| windows::open_start(Some(problem), cx));
+                show(folder, cx).await;
+                let Some(requests) = requests else {
+                    return;
+                };
+                while let Ok(mut request) = requests.recv().await {
+                    show(request.folder.take(), cx).await;
+                    request.answer();
                 }
             })
             .detach();
         });
+}
+
+async fn show(folder: Option<PathBuf>, cx: &mut AsyncApp) {
+    let problem = match folder {
+        Some(folder) => match windows::open_folder(folder, cx).await {
+            Ok(()) => return,
+            Err(problem) => Some(problem),
+        },
+        None => None,
+    };
+    cx.update(|cx| windows::open_start(problem, cx));
 }

@@ -23,7 +23,7 @@ actions!(mosa, [OpenAnother]);
 enum StartWindow {
     Closed,
     Opening,
-    Open(AnyWindowHandle),
+    Open(AnyWindowHandle, WeakEntity<Start>),
 }
 
 struct Windows {
@@ -64,12 +64,17 @@ fn bring_to_front(window: AnyWindowHandle, cx: &mut App) -> bool {
 }
 
 pub fn open_start(problem: Option<SharedString>, cx: &mut App) {
-    let shown = match cx.global::<Windows>().start {
-        StartWindow::Closed => false,
-        StartWindow::Opening => true,
-        StartWindow::Open(window) => bring_to_front(window, cx),
+    let shown = match &cx.global::<Windows>().start {
+        StartWindow::Closed => None,
+        StartWindow::Opening => return,
+        StartWindow::Open(window, start) => Some((*window, start.clone())),
     };
-    if shown {
+    if let Some((window, start)) = shown
+        && bring_to_front(window, cx)
+    {
+        if let Some(problem) = problem {
+            let _ = start.update(cx, |start, cx| start.fail(problem, cx));
+        }
         return;
     }
     let windows = cx.global_mut::<Windows>();
@@ -94,9 +99,12 @@ pub fn open_start(problem: Option<SharedString>, cx: &mut App) {
         let opened = opening.await;
         cx.update(|cx| {
             cx.global_mut::<Windows>().start = match &opened {
-                Ok((window, _)) => StartWindow::Open(*window),
+                Ok((window, start)) => StartWindow::Open(*window, start.downgrade()),
                 Err(_) => StartWindow::Closed,
             };
+            if let Ok((window, _)) = &opened {
+                bring_to_front(*window, cx);
+            }
         });
         opened.map(|_| ())
     })
@@ -123,9 +131,11 @@ pub async fn open_folder(folder: PathBuf, cx: &mut AsyncApp) -> Result<(), Share
             format!("Could not open {shown}: {error}")
         }
     })?;
-    cx.update(|cx| open_board(folder.clone(), real, cards, cx))
+    let (window, _) = cx
+        .update(|cx| open_board(folder.clone(), real, cards, cx))
         .await
         .map_err(|error| format!("Could not open a window: {error}"))?;
+    cx.update(|cx| bring_to_front(window, cx));
     cx.background_spawn({
         let folder = folder.clone();
         async move {
@@ -275,5 +285,24 @@ mod tests {
 
         press_open_another(project, cx);
         assert_eq!(cx.windows().len(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn a_problem_reaches_the_start_screen_that_is_open(cx: &mut TestAppContext) {
+        let _dir = prepare(cx);
+        cx.update(|cx| open_start(None, cx));
+        cx.run_until_parked();
+        for (problem, shown) in [(Some("Not found"), "Not found"), (None, "Not found")] {
+            cx.update(|cx| open_start(problem.map(Into::into), cx));
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), 1);
+            cx.update(|cx| {
+                let StartWindow::Open(_, start) = &cx.global::<Windows>().start else {
+                    panic!("the start screen is not open");
+                };
+                let start = start.upgrade().unwrap();
+                assert_eq!(start.read(cx).problem.as_deref(), Some(shown));
+            });
+        }
     }
 }
