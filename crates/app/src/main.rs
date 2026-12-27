@@ -6,6 +6,7 @@ mod create;
 mod editor;
 mod format;
 mod geometry;
+mod history;
 mod icons;
 mod note;
 mod recent;

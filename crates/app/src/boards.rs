@@ -126,6 +126,9 @@ impl Boards {
         self.leave(window, cx);
         if self.path != path {
             self.trash = None;
+            if let Page::Board(canvas) = &page {
+                canvas.update(cx, |canvas, _| canvas.forget());
+            }
         }
         self.path = path;
         self.page = page;
