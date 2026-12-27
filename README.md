@@ -6,10 +6,10 @@ Mosa Native is written in Rust and draws its own interface: there is no browser 
 Your ideas stay in plain files that you can open, move and back up without the app. No
 account, no database, no cloud.
 
-![The example board, with formatted notes](docs/board.png)
+![The example board, with formatted notes and an image](docs/board.png)
 
 > **Status:** early. You can open a board and the boards inside it, move, resize, create
-> and delete cards, and edit notes.
+> and delete cards, add images and GIFs, and edit notes.
 
 ## Download
 
@@ -34,11 +34,11 @@ Windows.
 - Move notes with the mouse and edit their text.
 - Keep everything in place after closing the app.
 
-Nested boards came right after. Images, lines and columns come later.
+Nested boards and images came after. Lines and columns come later.
 
 ## How ideas are stored
 
-A board is a folder, and each Markdown file in it is a note. Positions are saved in a
+A board is a folder. Each Markdown file in it is a note, and each image is a card. Positions are saved in a
 `board.json` file next to them. A folder inside a board is another board, with the name of the
 folder.
 
@@ -46,6 +46,7 @@ folder.
 Ideas/
 ├── board.json      where each card is
 ├── Note.md         a note
+├── photo.jpg       an image
 └── StoryBoard/     another board
 ```
 
@@ -99,6 +100,9 @@ On a board:
 | Drag a card                      | Moves it, or all the selected ones          |
 | Drag Note or Board from the left | Creates it where it is dropped              |
 | Click Note or Board              | Creates it in the middle of the view        |
+| Click Add image                  | Chooses images from the computer            |
+| Drop image files on the board    | Adds them where they are dropped            |
+| `Ctrl` + `V`                     | Adds the copied image, or image files       |
 | Click a card                     | Selects it                                  |
 | `Shift` + click a card           | Adds it to the selection, or takes it off   |
 | Drag on an empty spot            | Selects the cards that the box touches      |
@@ -140,6 +144,12 @@ its file in the meantime, the app asks which version to keep.
 To resize a card, drag its right edge, its bottom edge or the corner between them. A note grows with
 its text until you change its height. From then on that height stays, and the note grows again only
 when what you type no longer fits. Boards inside a board always have the same size.
+
+PNG, JPG, WebP, SVG and GIF files show as images, and GIFs play while they are in view. Adding an
+image copies it into the folder of the board, with its own name or `photo 2.png` if that name is
+taken. The original stays where it was. An image keeps its proportions when you resize it. Its caption
+is the `title` of the card in `board.json`: for now, the app shows it but does not edit it. Any other
+file, and an image that can't be read, shows as a box with its name.
 
 Notes show headings, bold, italic, strikethrough, links, lists and tasks. Any other Markdown
 stays as plain text.

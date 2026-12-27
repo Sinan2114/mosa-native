@@ -6,7 +6,9 @@ use std::path::Path;
 
 use serde_json::json;
 
-use crate::{Board, Card, Content, Error, IGNORED, Layout, normalized, replace};
+use crate::{
+    Board, Card, Content, Error, IGNORED, Layout, image, normalized, replace, temporary_beside,
+};
 
 const FORBIDDEN: &str = r#"\/:*?"<>|"#;
 const LONGEST_NAME: usize = 120;
@@ -72,6 +74,52 @@ pub fn create_board(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
             color: Some(color),
             ..Default::default()
         }),
+        position: Some((x as f64, y as f64)),
+        width: None,
+        height: None,
+    })
+}
+
+pub fn copy_image(dir: &Path, from: &Path, x: i64, y: i64) -> Result<Card, Error> {
+    let name = from.file_name().unwrap_or_default().to_string_lossy();
+    add_image(dir, &name, x, y, |to| fs::copy(from, to).map(|_| ()))
+}
+
+pub fn save_image(dir: &Path, name: &str, bytes: &[u8], x: i64, y: i64) -> Result<Card, Error> {
+    add_image(dir, name, x, y, |to| fs::write(to, bytes))
+}
+
+fn add_image(
+    dir: &Path,
+    name: &str,
+    x: i64,
+    y: i64,
+    fill: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<Card, Error> {
+    let mut layout = Layout::read(dir)?;
+    let name = normalized(name.trim_start_matches('.'));
+    let (base, extension) = name.rsplit_once('.').unwrap_or((&name, ""));
+    let temporary = temporary_beside(&dir.join(&name));
+    let claimed = fill(&temporary).and_then(|()| {
+        claim(dir, base, &format!(".{extension}"), |path| {
+            fs::File::create_new(path).map(|_| ())
+        })
+    });
+    let name = claimed.inspect_err(|_| {
+        let _ = fs::remove_file(&temporary);
+    })?;
+    let path = dir.join(&name);
+    layout.add(json!({ "name": name, "x": x, "y": y }));
+    replace(&temporary, &path)
+        .map_err(Error::from)
+        .and_then(|()| layout.write(dir))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+            let _ = fs::remove_file(&path);
+        })?;
+    Ok(Card {
+        content: image::read(&path, None).map_or(Content::Other, Content::Image),
+        name,
         position: Some((x as f64, y as f64)),
         width: None,
         height: None,

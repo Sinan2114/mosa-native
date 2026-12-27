@@ -3,7 +3,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Board, Card, Content, Error, Height, Move, Place, Removed};
+use board::{Board, Card, Content, Error, Height, Image, Move, Place, Removed};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
@@ -17,6 +17,7 @@ use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot};
 use crate::history::{Gone, History, Moved, Seat, Step, Way};
 use crate::icons::Glyph;
+use crate::images::{self, Images, Picture, Want};
 use crate::note::{LINE_HEIGHT, TEXT_SIZE, draw_line};
 use crate::saver::{File, Saver};
 use crate::theme::{self, ink_on, palette};
@@ -28,8 +29,13 @@ const BOARD_HEIGHT: f64 = 124.0;
 const BOARD_NAME_SIZE: f64 = 15.0;
 const NOTE_DROP_OFFSET: (f64, f64) = (150.0, 30.0);
 const BOARD_DROP_OFFSET: (f64, f64) = (72.0, 40.0);
+const IMAGE_DROP_OFFSET: (f64, f64) = (150.0, 40.0);
+const IMAGE_STEP: f64 = 320.0;
 const PREVIEW_WIDTH: f64 = 200.0;
 const PADDING: f64 = 12.0;
+const CAPTION_SIDE: f64 = 24.0;
+const CAPTION_TOP: f64 = 16.0;
+const CAPTION_BOTTOM: f64 = 20.0;
 const BORDER: Pixels = px(1.);
 const LETTER_WIDTH: f64 = 7.0;
 const WHEEL_LINE: Pixels = px(20.);
@@ -39,6 +45,7 @@ const ZOOM_SPEED: f64 = 0.003;
 const SELECTION_WIDTH: Pixels = px(2.);
 const CLICK_DISTANCE: f64 = 3.0;
 const MIN_WIDTH: f64 = 160.0;
+const MIN_IMAGE_WIDTH: f64 = 80.0;
 const MIN_HEIGHT: f64 = 64.0;
 const EDGE: Pixels = px(6.);
 const GRIP_SIZE: f64 = 14.0;
@@ -56,6 +63,7 @@ struct Placed {
     lines: Vec<Line>,
     is_note: bool,
     look: Option<BoardLook>,
+    image: Option<Image>,
     spot: Spot,
     width: f64,
     height: Option<f64>,
@@ -73,7 +81,7 @@ struct BoardLook {
 impl Placed {
     fn new(card: Card) -> Self {
         let place = Place::of(&card);
-        let mut look = None;
+        let (mut look, mut image) = (None, None);
         let (text, is_note) = match card.content {
             Content::Note(text) => {
                 let text = text.trim_start_matches('\u{feff}');
@@ -87,6 +95,10 @@ impl Placed {
                 });
                 (card.name.clone(), false)
             }
+            Content::Image(read) => {
+                image = Some(read);
+                (card.name.clone(), false)
+            }
             Content::Other => (card.name.clone(), false),
         };
         let (x, y) = card.position.unwrap_or_default();
@@ -96,7 +108,7 @@ impl Placed {
         };
         let height = match look {
             Some(_) => Some(BOARD_HEIGHT),
-            None => card.height,
+            None => card.height.filter(|_| image.is_none()),
         };
         let mut placed = Self {
             name: card.name,
@@ -104,6 +116,7 @@ impl Placed {
             lines: Vec::new(),
             is_note,
             look,
+            image,
             spot: Spot { x, y },
             width,
             height,
@@ -134,7 +147,7 @@ impl Placed {
         self.place = seat.place;
         if self.look.is_none() {
             self.width = seat.place.width.unwrap_or(CARD_WIDTH);
-            self.height = seat.place.height;
+            self.height = seat.place.height.filter(|_| self.image.is_none());
         }
     }
 
@@ -152,21 +165,27 @@ impl Placed {
         }
     }
 
+    fn guessed_height(&self) -> f64 {
+        let lines = |text: &str, side: f64| {
+            let letters = ((self.width - 2.0 * side) / LETTER_WIDTH).max(1.0);
+            let lines = text.trim_end().lines();
+            let rows = lines.map(|line| (line.chars().count() as f64 / letters).ceil().max(1.0));
+            rows.sum::<f64>().max(1.0) * LINE_HEIGHT
+        };
+        let Some(image) = &self.image else {
+            return lines(&self.text, PADDING) + 2.0 * PADDING;
+        };
+        let title = image.title.as_ref();
+        let caption = title.map(|title| lines(title, CAPTION_SIDE) + CAPTION_TOP + CAPTION_BOTTOM);
+        self.width * image.height / image.width + caption.unwrap_or_default()
+    }
+
     fn guessed_area(&self) -> Area {
-        let letters = ((self.width - 2.0 * PADDING) / LETTER_WIDTH).max(1.0);
-        let lines: f64 = self
-            .text
-            .trim_end()
-            .lines()
-            .map(|line| (line.chars().count() as f64 / letters).ceil().max(1.0))
-            .sum();
         Area {
             x: self.spot.x,
             y: self.spot.y,
             w: self.width,
-            h: self
-                .height
-                .unwrap_or(lines.max(1.0) * LINE_HEIGHT + 2.0 * PADDING),
+            h: self.height.unwrap_or_else(|| self.guessed_height()),
         }
     }
 }
@@ -195,6 +214,26 @@ pub struct RenamedBoard {
 }
 
 type Restoring = (Vec<(Gone, Result<String, Error>)>, Result<Vec<Card>, Error>);
+
+enum Source {
+    File(PathBuf),
+    Pasted(gpui_kit::Image),
+}
+
+impl Source {
+    fn add(self, folder: &Path, x: i64, y: i64) -> Result<Card, String> {
+        let (name, added) = match self {
+            Source::File(file) => (file_name(&file), board::copy_image(folder, &file, x, y)),
+            Source::Pasted(image) => {
+                let (name, bytes) =
+                    images::pasted(image).ok_or("The image could not be pasted.")?;
+                let added = board::save_image(folder, &name, &bytes, x, y);
+                (name, added)
+            }
+        };
+        added.map_err(|error| format!("{name} could not be added: {error}"))
+    }
+}
 
 struct Drag {
     from: Spot,
@@ -260,6 +299,7 @@ pub struct Canvas {
     may_name: bool,
     naming_soon: Option<Task<()>>,
     saver: Entity<Saver>,
+    images: Entity<Images>,
     history: History,
 }
 
@@ -269,6 +309,7 @@ impl Canvas {
         folder: PathBuf,
         cards: Vec<Card>,
         saver: Entity<Saver>,
+        images: Entity<Images>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -280,6 +321,9 @@ impl Canvas {
         );
         let cards = arrange(cards, view, window.viewport_size());
         cx.observe(&saver, |_, _, cx| cx.notify()).detach();
+        cx.observe(&images, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_activation(window, |_, _, cx| cx.notify())
+            .detach();
         Self {
             root,
             focus: cx.focus_handle(),
@@ -299,6 +343,7 @@ impl Canvas {
             may_name: false,
             naming_soon: None,
             saver,
+            images,
             history: History::default(),
         }
     }
@@ -388,6 +433,102 @@ impl Canvas {
             .update(cx, |saver, cx| saver.run(work, done, window, cx));
     }
 
+    pub fn add_files(
+        &mut self,
+        files: Vec<PathBuf>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_image = |file: &PathBuf| board::is_image(&file_name(file));
+        let (images, others): (Vec<_>, Vec<_>) = files.into_iter().partition(is_image);
+        let others: Vec<_> = others.iter().map(|file| file_name(file)).collect();
+        let refused = (!others.is_empty())
+            .then(|| format!("Only images can be added. Left out: {}", others.join(", ")));
+        let images = images.into_iter().map(Source::File).collect();
+        self.add_images(images, refused, at, window, cx);
+    }
+
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let mouse = window.mouse_position();
+        let at = if self.bounds.contains(&mouse) {
+            mouse
+        } else {
+            self.center()
+        };
+        let mut image = None;
+        for entry in item.into_entries() {
+            match entry {
+                ClipboardEntry::ExternalPaths(files) => {
+                    return self.add_files(files.paths().to_vec(), at, window, cx);
+                }
+                ClipboardEntry::Image(pasted) => image = Some(pasted),
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        if let Some(image) = image {
+            self.add_images(vec![Source::Pasted(image)], None, at, window, cx);
+        }
+    }
+
+    fn add_images(
+        &mut self,
+        sources: Vec<Source>,
+        refused: Option<String>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave(window, cx);
+        self.focus(window, cx);
+        if sources.is_empty() {
+            if let Some(refused) = refused {
+                self.warn(refused, cx);
+            }
+            return;
+        }
+        self.waits_for_new = true;
+        let spot = self.view.to_canvas(self.on_canvas(at));
+        let (left, top) = IMAGE_DROP_OFFSET;
+        let (folder, this) = (self.folder.clone(), cx.weak_entity());
+        let work = move || {
+            let add = |(index, source): (usize, Source)| {
+                let x = spot.x - left + index as f64 * IMAGE_STEP;
+                source.add(&folder, x.round() as i64, (spot.y - top).round() as i64)
+            };
+            sources.into_iter().enumerate().map(add).collect::<Vec<_>>()
+        };
+        let done = move |added: Vec<Result<Card, String>>, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let mut problems = Vec::from_iter(refused);
+                let mut names = Vec::new();
+                for card in added {
+                    match card {
+                        Ok(card) => {
+                            names.push(card.name.clone());
+                            this.cards.push(Placed::new(card));
+                        }
+                        Err(problem) => problems.push(problem),
+                    }
+                }
+                if mem::take(&mut this.waits_for_new) {
+                    this.selected = names.iter().cloned().collect();
+                }
+                if !problems.is_empty() {
+                    this.warn(problems.join("\n"), cx);
+                }
+                let step = (!names.is_empty()).then_some(Step::Trash(names));
+                this.finish(None, step, window, cx);
+            });
+        };
+        self.history.start();
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+    }
+
     fn created(&mut self, card: Card, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.cards.len();
         self.cards.push(Placed::new(card));
@@ -406,7 +547,7 @@ impl Canvas {
         self.selected = HashSet::from([self.cards[index].name.clone()]);
     }
 
-    fn warn(&mut self, notice: String, cx: &mut Context<Self>) {
+    pub fn warn(&mut self, notice: String, cx: &mut Context<Self>) {
         self.notice = Some(notice.into());
         cx.notify();
     }
@@ -659,6 +800,7 @@ impl Canvas {
                 self.selected = self.cards.iter().map(|card| card.name.clone()).collect();
                 cx.notify();
             }
+            "v" if *modifiers == secondary => self.paste(window, cx),
             "z" if *modifiers == secondary => self.travel(Way::Undo, window, cx),
             "z" if *modifiers == shifted => self.travel(Way::Redo, window, cx),
             "y" if *modifiers == secondary => self.travel(Way::Redo, window, cx),
@@ -1405,6 +1547,17 @@ impl Canvas {
                     is_moved.then(|| (size + by).max(min.min(size)).round())
                 };
                 let card = &mut self.cards[*index];
+                if let Some(image) = &card.image {
+                    let across = cursor.x - drag.from.x;
+                    let down = (cursor.y - drag.from.y) * image.width / image.height;
+                    let by = match side {
+                        Side::Right => across,
+                        Side::Bottom => down,
+                        Side::Corner => across.max(down),
+                    };
+                    card.width = resized(*width, by, MIN_IMAGE_WIDTH).unwrap_or(*width);
+                    return;
+                }
                 if *side != Side::Bottom {
                     let by = cursor.x - drag.from.x;
                     card.width = resized(*width, by, MIN_WIDTH).unwrap_or(*width);
@@ -1504,6 +1657,10 @@ impl Canvas {
 
     fn is_in_view(&self, index: usize) -> bool {
         let card = &self.cards[index];
+        card.drawn_height == 0.0 || self.is_naming(index) || self.is_near(&card.drawn_area())
+    }
+
+    fn is_near(&self, area: &Area) -> bool {
         let Size { width, height } = self.bounds.size;
         let view = Area {
             x: self.view.corner.x - VIEW_MARGIN,
@@ -1511,7 +1668,29 @@ impl Canvas {
             w: f64::from(width) / self.view.zoom + 2.0 * VIEW_MARGIN,
             h: f64::from(height) / self.view.zoom + 2.0 * VIEW_MARGIN,
         };
-        card.drawn_height == 0.0 || self.is_naming(index) || view.overlaps(&card.drawn_area())
+        view.overlaps(area)
+    }
+
+    fn wanted_images(&self, scale: f64) -> Vec<Want> {
+        let want = |card: &Placed| {
+            let image = card.image.as_ref()?;
+            let area = if card.drawn_height == 0.0 {
+                card.guessed_area()
+            } else {
+                card.drawn_area()
+            };
+            let path = self.folder.join(&card.name);
+            let width = card.width * self.view.zoom * scale;
+            self.is_near(&area).then(|| Want::new(path, image, width))
+        };
+        self.cards.iter().filter_map(want).collect()
+    }
+
+    fn measured(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bounds != bounds {
+            self.bounds = bounds;
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
     }
 
     fn render_card(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -1528,6 +1707,10 @@ impl Canvas {
         let zoom = self.view.zoom;
         let drawn = match &card.look {
             Some(look) => draw_board(look, self.render_name(index, cx), shadow, zoom, cx),
+            None if card.image.is_some() => {
+                let picture = self.images.read(cx).picture(&self.folder.join(&card.name));
+                draw_picture(card, picture, is_selected, zoom, cx)
+            }
             None => card_box(card, editor, zoom, cx).shadow(shadow),
         };
         let (this, name) = (cx.entity(), card.name.clone());
@@ -1675,6 +1858,11 @@ impl Canvas {
     }
 }
 
+fn file_name(file: &Path) -> String {
+    let name = file.file_name().unwrap_or(file.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
 fn adds_to_selection(event: &MouseDownEvent) -> bool {
     let Modifiers {
         shift,
@@ -1725,6 +1913,52 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
                 card_box.child(card.text.clone())
             }
         })
+}
+
+fn draw_picture(card: &Placed, picture: Picture, is_selected: bool, zoom: f64, cx: &App) -> Div {
+    let scaled = |length: f64| px((length * zoom) as f32);
+    let ring = is_selected.then(|| {
+        div()
+            .absolute()
+            .inset(-SELECTION_WIDTH)
+            .border(SELECTION_WIDTH)
+            .border_color(palette(cx).text)
+    });
+    let Some(image) = card.image.as_ref() else {
+        return div();
+    };
+    let size = |element: Div| {
+        let height = card.width * image.height / image.width;
+        element.w(scaled(card.width)).h(scaled(height))
+    };
+    let shown = match picture {
+        Picture::Failed => {
+            return card_box(card, None, zoom, cx).relative().children(ring);
+        }
+        Picture::Loading => size(div()).bg(cx.theme().secondary),
+        Picture::Ready(data) => size(div()).child(
+            img(ImageSource::Render(data))
+                .size_full()
+                .object_fit(ObjectFit::Fill),
+        ),
+    };
+    let caption = image.title.clone().map(|title| {
+        div()
+            .w_full()
+            .px(scaled(CAPTION_SIDE))
+            .pt(scaled(CAPTION_TOP))
+            .pb(scaled(CAPTION_BOTTOM))
+            .text_size(scaled(TEXT_SIZE))
+            .line_height(scaled(LINE_HEIGHT))
+            .bg(cx.theme().background)
+            .child(title)
+    });
+    div()
+        .relative()
+        .w(scaled(card.width))
+        .child(shown)
+        .children(caption)
+        .children(ring)
 }
 
 fn draw_tile(look: &BoardLook, size: Pixels, radius: Pixels) -> Div {
@@ -1795,7 +2029,15 @@ impl Preview {
         }))
     }
 
-    pub fn draw(&self, cx: &App) -> Div {
+    pub fn want(&self, path: PathBuf, scale: f64) -> Option<Want> {
+        let image = self.0.image.as_ref()?;
+        Some(Want::new(path, image, self.0.width * scale))
+    }
+
+    pub fn draw(&self, picture: Picture, cx: &App) -> Div {
+        if self.0.image.is_some() {
+            return draw_picture(&self.0, picture, false, 1.0, cx);
+        }
         let Some(look) = &self.0.look else {
             return card_box(&self.0, None, 1.0, cx);
         };
@@ -1923,7 +2165,11 @@ impl Canvas {
 }
 
 impl Render for Canvas {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let plays = window.is_window_active();
+        let wants = self.wanted_images(window.scale_factor().into());
+        self.images
+            .update(cx, |images, cx| images.show(wants, plays, cx));
         let (this, listening) = (cx.entity(), cx.entity());
         let edited = self.editing.as_ref().map(|editing| editing.index);
         let order = (0..self.cards.len())
@@ -1941,9 +2187,14 @@ impl Render for Canvas {
             .on_key_down(cx.listener(Self::press_key))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_empty))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.add_files(files.paths().to_vec(), window.mouse_position(), window, cx);
+            }))
             .child(
                 canvas(
-                    move |bounds, _, cx| this.update(cx, |this, _| this.bounds = bounds),
+                    move |bounds, window, cx| {
+                        this.update(cx, |this, cx| this.measured(bounds, window, cx));
+                    },
                     move |_, _, window, _| Self::listen_to_mouse(&listening, window),
                 )
                 .absolute()
@@ -1979,10 +2230,168 @@ mod tests {
         let cards = vec![card("Below.md", 0.0, 0.0), card("Above.md", 100.0, 20.0)];
         let (canvas, cx) = cx.add_window_view(|window, cx| {
             let saver = cx.new(|_| Saver::default());
-            Canvas::new(folder.clone(), folder, cards, saver, window, cx)
+            let images = cx.new(|_| Images::default());
+            Canvas::new(folder.clone(), folder, cards, saver, images, window, cx)
         });
         cx.update(|window, cx| window.render_frame(cx));
         (canvas, cx)
+    }
+
+    fn open_images<'a>(
+        dir: &tempfile::TempDir,
+        spots: &[(&str, i64)],
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Canvas>, &'a mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let mut moves = Vec::new();
+        for (name, x) in spots {
+            let photo = image::RgbImage::new(600, 400);
+            photo.save(dir.path().join(name)).unwrap();
+            moves.push(Move {
+                name: (*name).into(),
+                x: *x,
+                ..Default::default()
+            });
+        }
+        board::save_moves(dir.path(), &moves).unwrap();
+        let folder = dir.path().to_path_buf();
+        let cards = board::read(&folder).unwrap();
+        let (canvas, cx) = cx.add_window_view(|window, cx| {
+            let saver = cx.new(|_| Saver::default());
+            let images = cx.new(|_| Images::default());
+            Canvas::new(folder.clone(), folder, cards, saver, images, window, cx)
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        settle(cx);
+        cx.run_until_parked();
+        settle(cx);
+        (canvas, cx)
+    }
+
+    fn photo(dir: &tempfile::TempDir, name: &str) -> PathBuf {
+        let path = dir.path().join(name);
+        image::RgbImage::new(60, 40).save(&path).unwrap();
+        path
+    }
+
+    #[gpui_kit::test]
+    fn dropped_files_land_under_the_cursor_and_are_undone_together(cx: &mut TestAppContext) {
+        let outside = tempfile::tempdir().unwrap();
+        let (dir, canvas, cx) = open_file("one", None, cx);
+        std::fs::write(outside.path().join("Plan.pdf"), "text").unwrap();
+        let files = [photo(&outside, "a.png"), outside.path().join("Plan.pdf")];
+        let files = files.into_iter().chain([photo(&outside, "b.jpg")]);
+        let at = point(px(390.), px(280.));
+        cx.simulate_event(FileDropEvent::Entered {
+            position: at,
+            paths: ExternalPaths(files.collect()),
+        });
+        cx.simulate_event(FileDropEvent::Pending { position: at });
+        cx.simulate_event(FileDropEvent::Submit { position: at });
+        cx.run_until_parked();
+
+        assert_eq!(selected(&canvas, cx), ["a.png", "b.jpg"]);
+        let spots = |canvas: &Canvas| {
+            let spot = |name| canvas.cards[canvas.index_of(name).unwrap()].spot;
+            (spot("a.png"), spot("b.jpg"))
+        };
+        let (a, b) = (Spot { x: 200.0, y: 200.0 }, Spot { x: 520.0, y: 200.0 });
+        assert_eq!(canvas.read_with(cx, |canvas, _| spots(canvas)), (a, b));
+        let notice = canvas.read_with(cx, |canvas, _| canvas.notice()).unwrap();
+        assert!(notice.ends_with("Left out: Plan.pdf"), "{notice}");
+        assert_eq!(board::read(dir.path()).unwrap().len(), 3);
+        assert!(outside.path().join("a.png").exists());
+
+        keys("secondary-z", cx);
+        assert_eq!(board::read(dir.path()).unwrap().len(), 1);
+        keys("secondary-y", cx);
+        assert_eq!(board::read(dir.path()).unwrap().len(), 3);
+        assert_eq!(canvas.read_with(cx, |canvas, _| spots(canvas)), (a, b));
+    }
+
+    #[gpui_kit::test]
+    fn images_and_files_are_pasted_at_the_cursor(cx: &mut TestAppContext) {
+        let outside = tempfile::tempdir().unwrap();
+        let (dir, canvas, cx) = open_file("one", None, cx);
+        let bytes = |format| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            let picture = image::RgbImage::new(60, 40);
+            picture.write_to(&mut bytes, format).unwrap();
+            bytes.into_inner()
+        };
+        let png = gpui_kit::Image::from_bytes(ImageFormat::Png, bytes(image::ImageFormat::Png));
+        let bmp = gpui_kit::Image::from_bytes(ImageFormat::Bmp, bytes(image::ImageFormat::Bmp));
+        let files = ExternalPaths(vec![photo(&outside, "a.png")].into());
+        let copied = [
+            ClipboardEntry::Image(png),
+            ClipboardEntry::Image(bmp),
+            ClipboardEntry::ExternalPaths(files),
+        ];
+        cx.simulate_click(point(px(600.), px(400.)), Modifiers::default());
+        for entry in copied {
+            let entries = vec![entry];
+            cx.write_to_clipboard(ClipboardItem { entries });
+            keys("secondary-v", cx);
+        }
+        let cards = board::read(dir.path()).unwrap();
+        let names: Vec<_> = cards.iter().map(|card| card.name.as_str()).collect();
+        let pasted = ["Pasted image.png", "Pasted image 2.png", "a.png"];
+        assert_eq!(names[..3], pasted);
+        for card in &cards[..3] {
+            assert!(matches!(card.content, Content::Image(_)));
+            assert_eq!(card.position, Some((410.0, 320.0)));
+        }
+        assert_eq!(selected(&canvas, cx), ["a.png"]);
+
+        cx.write_to_clipboard(ClipboardItem::new_string("text".into()));
+        keys("secondary-v", cx);
+        assert_eq!(board::read(dir.path()).unwrap().len(), 4);
+    }
+
+    #[gpui_kit::test]
+    fn an_image_keeps_its_proportions(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (canvas, cx) = open_images(&dir, &[("a.png", 0)], cx);
+        let mut drag = |x: f64, y: f64, dx: f32, dy: f32| {
+            let from = point(px(x as f32 + 40.), px(y as f32 + 40.));
+            cx.update(|window, cx| window.drag(from, from + point(px(dx), px(dy)), cx));
+            cx.run_until_parked();
+            settle(cx);
+            let area = canvas.read_with(cx, |canvas, _| canvas.cards[0].drawn_area());
+            assert_eq!(size_on_disk(&dir), (Some(area.w), None));
+            (area.w, area.h)
+        };
+        assert_eq!(drag(300.0, 50.0, 60.0, 0.0), (360.0, 240.0));
+        assert_eq!(drag(100.0, 240.0, 0.0, 40.0), (420.0, 280.0));
+        assert_eq!(drag(416.0, 276.0, -90.0, -100.0), (330.0, 220.0));
+        assert_eq!(drag(330.0, 50.0, -900.0, 0.0).0, MIN_IMAGE_WIDTH);
+        cx.simulate_keystrokes("secondary-z");
+        cx.run_until_parked();
+        assert_eq!(size_on_disk(&dir), (Some(330.0), None));
+    }
+
+    #[gpui_kit::test]
+    fn only_the_images_near_the_view_are_loaded(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (canvas, cx) = open_images(&dir, &[("a.png", 0), ("b.jpg", 9000)], cx);
+        let ready = |cx: &mut VisualTestContext| {
+            canvas.read_with(cx, |canvas, cx| {
+                assert_eq!(canvas.cards[0].drawn_height, 200.0);
+                let images = canvas.images.read(cx);
+                ["a.png", "b.jpg"].map(|name| {
+                    let picture = images.picture(&dir.path().join(name));
+                    matches!(picture, Picture::Ready(_))
+                })
+            })
+        };
+        assert_eq!(ready(cx), [true, false]);
+        canvas.update(cx, |canvas, cx| {
+            canvas.view.corner.x = 8900.0;
+            cx.notify();
+        });
+        settle(cx);
+        cx.run_until_parked();
+        assert_eq!(ready(cx), [true, true]);
     }
 
     fn spot(canvas: &Entity<Canvas>, index: usize, cx: &mut VisualTestContext) -> (f64, f64) {
@@ -2017,7 +2426,8 @@ mod tests {
         let (folder, cards) = (dir.path().to_path_buf(), vec![note]);
         let (canvas, cx) = cx.add_window_view(|window, cx| {
             let saver = cx.new(|_| Saver::default());
-            Canvas::new(folder.clone(), folder, cards, saver, window, cx)
+            let images = cx.new(|_| Images::default());
+            Canvas::new(folder.clone(), folder, cards, saver, images, window, cx)
         });
         cx.update(|window, cx| window.render_frame(cx));
         (dir, canvas, cx)
@@ -2532,7 +2942,8 @@ mod tests {
         let cards = board::read(&folder).unwrap();
         let (canvas, cx) = cx.add_window_view(|window, cx| {
             let saver = cx.new(|_| Saver::default());
-            Canvas::new(folder.clone(), folder, cards, saver, window, cx)
+            let images = cx.new(|_| Images::default());
+            Canvas::new(folder.clone(), folder, cards, saver, images, window, cx)
         });
         cx.update(|window, cx| window.render_frame(cx));
         (dir, canvas, cx)

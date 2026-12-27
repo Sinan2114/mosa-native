@@ -4,6 +4,7 @@ use std::fmt::Display;
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf, absolute};
 use std::process;
+use std::time::Duration;
 
 use board::Card;
 use gpui_kit::*;
@@ -12,6 +13,7 @@ use image::{ImageFormat, RgbaImage, imageops};
 use crate::boards::{is_missing, read_patiently};
 use crate::canvas::Canvas;
 use crate::geometry::{Area, Spot, View};
+use crate::images::Images;
 use crate::saver::Saver;
 use crate::{icons, theme};
 
@@ -19,6 +21,7 @@ pub const COMMAND: &str = "picture";
 const USAGE: &str = "Usage: mosa picture <project folder> <image.png> [--board \"Menu/Drinks\"] [--area \"x,y,width,height\"]";
 const MARGIN: f64 = 32.0;
 const MAX_SIDE: f64 = 2000.0;
+const WAIT: Duration = Duration::from_millis(5);
 
 #[derive(Debug, PartialEq)]
 struct Request {
@@ -243,18 +246,19 @@ async fn take(
             format!("Could not open {shown}: {error}")
         }
     })?;
+    let images = cx.new(|_| Images::default());
     let (window, canvas) = cx
-        .update(|cx| open_hidden(folder, cards, cx))
+        .update(|cx| open_hidden(folder, cards, images.clone(), cx))
         .await
         .map_err(undrawn)?;
-    let (frame, picture) = window
+    let frame = window
         .update(cx, |_, window, cx| {
             window.draw(cx).clear(cx);
-            let frame = Frame::new(choose(area, &canvas.read(cx).areas())?);
-            let picture = draw(&frame, &canvas, window, cx).map_err(undrawn)?;
-            Ok::<_, String>((frame, picture))
+            choose(area, &canvas.read(cx).areas()).map(Frame::new)
         })
         .map_err(undrawn)??;
+    let drawing = draw(&frame, window, &canvas, &images, cx);
+    let picture = drawing.await.map_err(undrawn)?;
     let mut bytes = Cursor::new(Vec::new());
     picture
         .write_to(&mut bytes, ImageFormat::Png)
@@ -267,6 +271,7 @@ async fn take(
 fn open_hidden(
     folder: PathBuf,
     cards: Vec<Card>,
+    images: Entity<Images>,
     cx: &mut App,
 ) -> Task<Result<(AnyWindowHandle, Entity<Canvas>)>> {
     let options = WindowOptions {
@@ -278,18 +283,20 @@ fn open_hidden(
     gpui_kit::open_window(options, cx, move |window, cx| {
         theme::follow_system(window, cx);
         let saver = cx.new(|_| Saver::default());
-        cx.new(|cx| Canvas::new(folder.clone(), folder, cards, saver, window, cx))
+        cx.new(|cx| Canvas::new(folder.clone(), folder, cards, saver, images, window, cx))
     })
 }
 
-fn draw(
+async fn draw(
     frame: &Frame,
+    window: AnyWindowHandle,
     canvas: &Entity<Canvas>,
-    window: &mut Window,
-    cx: &mut App,
+    images: &Entity<Images>,
+    cx: &mut AsyncApp,
 ) -> Result<RgbaImage> {
     let mut picture = RgbaImage::new(frame.width, frame.height);
-    let zoom = frame.scale / f64::from(window.scale_factor());
+    let scale_factor = window.update(cx, |_, window, _| window.scale_factor())?;
+    let zoom = frame.scale / f64::from(scale_factor);
     let mut top = 0;
     while top < frame.height {
         let (mut left, mut row) = (0, 0);
@@ -298,9 +305,18 @@ fn draw(
                 x: frame.area.x + f64::from(left) / frame.scale,
                 y: frame.area.y + f64::from(top) / frame.scale,
             };
-            canvas.update(cx, |canvas, cx| canvas.look_from(View { corner, zoom }, cx));
-            window.draw(cx).clear(cx);
-            let tile = window.render_to_image()?;
+            let tile = loop {
+                let tile = window.update(cx, |_, window, cx| {
+                    canvas.update(cx, |canvas, cx| canvas.look_from(View { corner, zoom }, cx));
+                    window.draw(cx).clear(cx);
+                    let is_settled = images.read(cx).is_settled();
+                    is_settled.then(|| window.render_to_image()).transpose()
+                })??;
+                match tile {
+                    Some(tile) => break tile,
+                    None => cx.background_executor().timer(WAIT).await,
+                }
+            };
             imageops::replace(&mut picture, &tile, left.into(), top.into());
             left += tile.width();
             row = tile.height();
