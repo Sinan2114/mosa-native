@@ -6,6 +6,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+board = { path = "../board" }
+gpui-kit = "1.1"
 
 [lints]
 workspace = true
