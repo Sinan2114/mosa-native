@@ -23,4 +23,10 @@ cargo metadata --locked --format-version 1 --filter-platform "$target" |
       done
   done >> "$output"
 
+{
+  printf '\n%080d\n' 0 | tr 0 =
+  printf 'Phosphor Icons: https://github.com/phosphor-icons/core\n\n'
+  cat crates/app/assets/phosphor-LICENSE.txt
+} >> "$output"
+
 grep -q 'Lucide Icons and Contributors' "$output"

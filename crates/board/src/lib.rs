@@ -34,8 +34,16 @@ pub struct Card {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Note(String),
-    Board(usize),
+    Board(Board),
     Other,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Board {
+    pub boards: usize,
+    pub cards: usize,
+    pub icon: Option<String>,
+    pub color: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,7 +145,7 @@ pub fn read(dir: &Path) -> Result<Vec<Card>, Error> {
         };
         let number = |key| entry.and_then(|entry| entry.get(key)?.as_f64());
         let card = Card {
-            content: read_content(&file.path(), &name),
+            content: read_content(&file.path(), &name, entry),
             position: number("x").zip(number("y")),
             width: number("w").filter(|w| *w > 0.0),
             height: number("h").filter(|h| *h > 0.0),
@@ -200,18 +208,29 @@ fn is_card(name: &str) -> bool {
     !name.starts_with('.') && !IGNORED.contains(&name)
 }
 
-fn count_cards(dir: &Path) -> usize {
-    fs::read_dir(dir).map_or(0, |files| {
-        files
-            .flatten()
-            .filter(|file| is_card(&file.file_name().to_string_lossy()))
-            .count()
-    })
+fn count_inside(dir: &Path) -> (usize, usize) {
+    let files = fs::read_dir(dir).into_iter().flatten().flatten();
+    let shown = files.filter(|file| is_card(&file.file_name().to_string_lossy()));
+    let (boards, cards): (Vec<_>, Vec<_>) = shown.partition(|file| file.path().is_dir());
+    (boards.len(), cards.len())
 }
 
-fn read_content(path: &Path, name: &str) -> Content {
+fn parse_color(hex: &str) -> Option<u32> {
+    let digits = hex.strip_prefix('#')?;
+    let is_hex = digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+    is_hex.then(|| u32::from_str_radix(digits, 16).ok())?
+}
+
+fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
     if path.is_dir() {
-        return Content::Board(count_cards(path));
+        let text = |key| entry.and_then(|entry| entry.get(key)?.as_str());
+        let (boards, cards) = count_inside(path);
+        return Content::Board(Board {
+            boards,
+            cards,
+            icon: text("icon").map(String::from),
+            color: text("color").and_then(parse_color),
+        });
     }
     if !path.is_file() || !name.to_lowercase().ends_with(".md") {
         return Content::Other;

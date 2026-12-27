@@ -3,7 +3,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Card, Content, Error, Move};
+use board::{Board, Card, Content, Error, Move};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
@@ -14,18 +14,24 @@ use gpui_kit::*;
 use crate::editor::Editor;
 use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot};
+use crate::icons::Glyph;
 use crate::note::{LINE_HEIGHT, TEXT_SIZE, draw_line};
 use crate::saver::{File, Saver};
-use crate::theme::palette;
+use crate::theme::{self, ink_on, palette};
 use crate::toolbar::Kind;
 
 const CARD_WIDTH: f64 = 300.0;
-const DROP_OFFSET: (f64, f64) = (150.0, 30.0);
+const BOARD_WIDTH: f64 = 144.0;
+const BOARD_HEIGHT: f64 = 124.0;
+const BOARD_NAME_SIZE: f64 = 15.0;
+const NOTE_DROP_OFFSET: (f64, f64) = (150.0, 30.0);
+const BOARD_DROP_OFFSET: (f64, f64) = (72.0, 40.0);
 const PREVIEW_WIDTH: f64 = 200.0;
 const PADDING: f64 = 12.0;
 const BORDER: Pixels = px(1.);
 const LETTER_WIDTH: f64 = 7.0;
 const WHEEL_LINE: Pixels = px(20.);
+const CARET_WIDTH: Pixels = px(2.);
 const CARET_MARGIN: Pixels = px(24.);
 const ZOOM_SPEED: f64 = 0.003;
 const SELECTION_WIDTH: Pixels = px(2.);
@@ -37,37 +43,54 @@ struct Placed {
     text: String,
     lines: Vec<Line>,
     is_note: bool,
-    inside: Option<SharedString>,
+    look: Option<BoardLook>,
     spot: Spot,
     width: f64,
     height: Option<f64>,
 }
 
+struct BoardLook {
+    count: SharedString,
+    glyph: Glyph,
+    color: u32,
+}
+
 impl Placed {
     fn new(card: Card) -> Self {
-        let mut inside = None;
+        let mut look = None;
         let (text, is_note) = match card.content {
             Content::Note(text) => {
                 let text = text.trim_start_matches('\u{feff}');
                 (text.replace("\r\n", "\n"), true)
             }
-            Content::Board(count) => {
-                let noun = if count == 1 { "card" } else { "cards" };
-                inside = Some(format!("{count} {noun}").into());
+            Content::Board(board) => {
+                look = Some(BoardLook {
+                    count: count_label(&board).into(),
+                    glyph: Glyph::new(board.icon.as_deref()),
+                    color: board.color.unwrap_or(theme::BOARD),
+                });
                 (card.name.clone(), false)
             }
             Content::Other => (card.name.clone(), false),
         };
         let (x, y) = card.position.unwrap_or_default();
+        let width = match look {
+            Some(_) => BOARD_WIDTH,
+            None => card.width.unwrap_or(CARD_WIDTH),
+        };
+        let height = match look {
+            Some(_) => Some(BOARD_HEIGHT),
+            None => card.height,
+        };
         let mut placed = Self {
             name: card.name,
             text: String::new(),
             lines: Vec::new(),
             is_note,
-            inside,
+            look,
             spot: Spot { x, y },
-            width: card.width.unwrap_or(CARD_WIDTH),
-            height: card.height,
+            width,
+            height,
         };
         placed.set_text(text);
         placed
@@ -89,13 +112,26 @@ impl Placed {
             .lines()
             .map(|line| (line.chars().count() as f64 / letters).ceil().max(1.0))
             .sum();
-        let lines = lines.max(1.0) + if self.inside.is_some() { 1.0 } else { 0.0 };
         Area {
             x: self.spot.x,
             y: self.spot.y,
             w: self.width,
-            h: self.height.unwrap_or(lines * LINE_HEIGHT + 2.0 * PADDING),
+            h: self
+                .height
+                .unwrap_or(lines.max(1.0) * LINE_HEIGHT + 2.0 * PADDING),
         }
+    }
+}
+
+fn count_label(board: &Board) -> String {
+    let count = |count: usize, noun: &str| {
+        let plural = if count == 1 { "" } else { "s" };
+        format!("{count} {noun}{plural}")
+    };
+    match (board.boards, board.cards) {
+        (0, cards) => count(cards, "card"),
+        (boards, 0) => count(boards, "board"),
+        (boards, cards) => format!("{}, {}", count(boards, "board"), count(cards, "card")),
     }
 }
 
@@ -212,16 +248,17 @@ impl Canvas {
         self.leave(window, cx);
         self.waits_for_new = true;
         let spot = self.view.to_canvas(self.on_canvas(at));
-        let x = (spot.x - DROP_OFFSET.0).round() as i64;
-        let y = (spot.y - DROP_OFFSET.1).round() as i64;
+        let (left, top) = drop_offset(kind);
+        let x = (spot.x - left).round() as i64;
+        let y = (spot.y - top).round() as i64;
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let work = move || match kind {
             Kind::Note => board::create_note(&folder, x, y),
             Kind::Board => board::create_board(&folder, x, y),
         };
-        let done = move |created: Result<String, Error>, window: &mut Window, cx: &mut App| {
+        let done = move |created: Result<Card, Error>, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| match created {
-                Ok(name) => this.created(new_card(kind, name, x, y), window, cx),
+                Ok(card) => this.created(card, window, cx),
                 Err(error) => this.warn(format!("The card could not be created: {error}"), cx),
             });
         };
@@ -315,7 +352,7 @@ impl Canvas {
         if event.click_count == 2 && self.cards[index].is_note {
             window.prevent_default();
             self.open_note(index, event.position, window, cx);
-        } else if event.click_count == 2 && self.cards[index].inside.is_some() {
+        } else if event.click_count == 2 && self.cards[index].look.is_some() {
             if self.cards[index].text != self.cards[index].name {
                 return;
             }
@@ -367,10 +404,10 @@ impl Canvas {
             field.select_all(window, cx);
             field
         });
-        let enter = cx.subscribe_in(&field, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.stop_editing(window, cx);
-            }
+        let enter = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.stop_editing(window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
         });
         self.naming = Some(Naming {
             index,
@@ -397,7 +434,7 @@ impl Canvas {
     fn trash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_card(window, cx);
         let selected = self.cards.iter().position(|card| {
-            let is_renaming = card.inside.is_some() && card.text != card.name;
+            let is_renaming = card.look.is_some() && card.text != card.name;
             self.selected.as_ref() == Some(&card.name) && !is_renaming
         });
         let Some(index) = selected else {
@@ -789,14 +826,16 @@ impl Canvas {
             .as_ref()
             .filter(|editing| editing.index == index)
             .map(|editing| editing.editor.read(cx));
-        let title = card.inside.is_some().then(|| self.render_name(index, cx));
-        let is_selected = self.selected.as_ref() == Some(&card.name);
-        card_box(card, editor, title, self.view.zoom, cx)
+        let is_selected = self.selected.as_ref() == Some(&card.name) && editor.is_none();
+        let ring = BoxShadow::new(px(0.), px(0.), palette(cx).text).spread_radius(SELECTION_WIDTH);
+        let shadow = if is_selected { vec![ring] } else { Vec::new() };
+        let zoom = self.view.zoom;
+        let drawn = match &card.look {
+            Some(look) => draw_board(look, self.render_name(index, cx), shadow, zoom, cx),
+            None => card_box(card, editor, zoom, cx).shadow(shadow),
+        };
+        drawn
             .id(index)
-            .when(is_selected && editor.is_none(), |card_box| {
-                let ring = BoxShadow::new(px(0.), px(0.), palette(cx).text);
-                card_box.shadow(vec![ring.spread_radius(SELECTION_WIDTH)])
-            })
             .absolute()
             .left(px(at.x as f32))
             .top(px(at.y as f32))
@@ -809,35 +848,50 @@ impl Canvas {
     fn render_name(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let scaled = |length: f64| px((length * self.view.zoom) as f32);
         let naming = self.naming.as_ref().filter(|naming| naming.index == index);
-        if let Some(naming) = naming {
-            let field = Input::new(&naming.field)
-                .id("board-name")
-                .aria_label("Board name")
-                .appearance(false)
-                .p_0()
-                .bg(cx.theme().background)
-                .text_size(scaled(TEXT_SIZE))
-                .line_height(scaled(LINE_HEIGHT));
-            return Styled::h(field, scaled(LINE_HEIGHT)).into_any_element();
-        }
-        div()
+        let name = div()
             .id("name")
-            .max_w_full()
-            .child(self.cards[index].text.clone())
-            .on_click(cx.listener(move |this, event, window, cx| {
-                this.click_name(index, event, window, cx);
-            }))
+            .flex_none()
+            .whitespace_nowrap()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, window, cx| this.press(index, event, window, cx)),
+            );
+        let Some(naming) = naming else {
+            return name
+                .child(self.cards[index].text.clone())
+                .on_click(cx.listener(move |this, event, window, cx| {
+                    this.click_name(index, event, window, cx);
+                }))
+                .into_any_element();
+        };
+        let paper = cx.theme().background;
+        let edge = BoxShadow::new(px(0.), px(0.), paper).spread_radius(scaled(3.0));
+        let field = Input::new(&naming.field)
+            .id("board-name")
+            .aria_label("Board name")
+            .appearance(false)
+            .p_0()
+            .text_center()
+            .text_size(scaled(BOARD_NAME_SIZE))
+            .line_height(scaled(LINE_HEIGHT));
+        name.relative()
+            .h(scaled(LINE_HEIGHT))
+            .min_w(scaled(LINE_HEIGHT))
+            .px(CARET_WIDTH)
+            .bg(paper)
+            .shadow(vec![edge])
+            .child(div().invisible().child(naming.field.read(cx).value()))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(Styled::h(field, scaled(LINE_HEIGHT))),
+            )
             .into_any_element()
     }
 }
 
-fn card_box(
-    card: &Placed,
-    editor: Option<&Editor>,
-    title: Option<AnyElement>,
-    zoom: f64,
-    cx: &App,
-) -> Div {
+fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div {
     let scaled = |length: f64| px((length * zoom) as f32);
     let padding = scaled(PADDING) - BORDER;
     let side_padding = if editor.is_some() {
@@ -876,26 +930,65 @@ fn card_box(
                 card_box.child(editor.draw(height, zoom))
             } else if card.is_note {
                 card_box.children(card.lines.iter().map(|line| draw_line(line, zoom, cx)))
-            } else if let Some(inside) = &card.inside {
-                card_box
-                    .child(
-                        div()
-                            .flex()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .map(|row| match title {
-                                Some(title) => row.child(title),
-                                None => row.child(card.text.clone()),
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(inside.clone()),
-                    )
             } else {
                 card_box.child(card.text.clone())
             }
         })
+}
+
+fn draw_tile(look: &BoardLook, size: Pixels, radius: Pixels) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(size)
+        .rounded(radius)
+        .bg(rgb(look.color))
+        .child(look.glyph.draw(size / 2., ink_on(look.color)))
+}
+
+fn draw_board(
+    look: &BoardLook,
+    name: AnyElement,
+    shadow: Vec<BoxShadow>,
+    zoom: f64,
+    cx: &App,
+) -> Div {
+    let scaled = |length: f64| px((length * zoom) as f32);
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(scaled(8.0))
+        .w(scaled(BOARD_WIDTH))
+        .p(scaled(4.0))
+        .child(draw_tile(look, scaled(72.0), scaled(14.0)).shadow(shadow))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .w_full()
+                .text_center()
+                .child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .w_full()
+                        .text_size(scaled(BOARD_NAME_SIZE))
+                        .line_height(scaled(LINE_HEIGHT))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .text_size(scaled(12.0))
+                        .line_height(scaled(16.0))
+                        .text_color(palette(cx).subtle)
+                        .child(look.count.clone()),
+                ),
+        )
 }
 
 pub struct Preview(Placed);
@@ -912,36 +1005,75 @@ impl Preview {
     }
 
     pub fn draw(&self, cx: &App) -> Div {
-        card_box(&self.0, None, None, 1.0, cx)
+        let Some(look) = &self.0.look else {
+            return card_box(&self.0, None, 1.0, cx);
+        };
+        div()
+            .flex()
+            .gap(px(15.))
+            .w(px(PREVIEW_WIDTH as f32))
+            .min_h(px(92.))
+            .py(px(16.))
+            .pr(px(16.))
+            .pl(px(24.))
+            .bg(palette(cx).tint)
+            .child(draw_tile(look, px(60.), px(13.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pt(px(11.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(BOARD_NAME_SIZE as f32))
+                            .line_height(px(LINE_HEIGHT as f32))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.0.text.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(palette(cx).subtle)
+                            .child(look.count.clone()),
+                    ),
+            )
+    }
+}
+
+fn drop_offset(kind: Kind) -> (f64, f64) {
+    match kind {
+        Kind::Note => NOTE_DROP_OFFSET,
+        Kind::Board => BOARD_DROP_OFFSET,
     }
 }
 
 pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
-    let card = Placed::new(new_card(kind, String::new(), 0, 0));
-    let scaled = |length: f32| px(length * zoom as f32);
-    let shade = palette(cx).shade;
-    card_box(&card, None, None, zoom, cx)
-        .absolute()
-        .left(scaled(-DROP_OFFSET.0 as f32))
-        .top(scaled(-DROP_OFFSET.1 as f32))
-        .shadow(vec![
-            BoxShadow::new(px(0.), scaled(12.), shade.opacity(0.22)).blur_radius(scaled(28.)),
-        ])
+    let card = Placed::new(draft(kind));
+    let scaled = |length: f64| px((length * zoom) as f32);
+    let shade = palette(cx).shade.opacity(0.22);
+    let shadow = vec![BoxShadow::new(px(0.), scaled(12.), shade).blur_radius(scaled(28.))];
+    let (left, top) = drop_offset(kind);
+    let drawn = match &card.look {
+        Some(look) => {
+            let name = card.text.clone().into_any_element();
+            draw_board(look, name, Vec::new(), zoom, cx)
+        }
+        None => card_box(&card, None, zoom, cx).shadow(shadow),
+    };
+    drawn.absolute().left(scaled(-left)).top(scaled(-top))
 }
 
-fn new_card(kind: Kind, name: String, x: i64, y: i64) -> Card {
-    let (content, default) = match kind {
+fn draft(kind: Kind) -> Card {
+    let (content, name) = match kind {
         Kind::Note => (Content::Note(String::new()), "Note.md"),
-        Kind::Board => (Content::Board(0), "Untitled"),
+        Kind::Board => (Content::Board(Board::default()), "Untitled"),
     };
     Card {
-        name: if name.is_empty() {
-            default.into()
-        } else {
-            name
-        },
+        name: name.into(),
         content,
-        position: Some((x as f64, y as f64)),
+        position: None,
         width: None,
         height: None,
     }

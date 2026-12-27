@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use board::{Content, Error, read};
+use board::{Board, Content, Error, read};
 
 #[test]
 fn reads_the_example_board() {
@@ -28,7 +28,13 @@ fn reads_the_example_board() {
         (Some(300.0), Some(200.0))
     );
     assert!(matches!(&cards[0].content, Content::Note(text) if text.contains("garden")));
-    assert_eq!(cards[4].content, Content::Board(1));
+    let menu = Board {
+        boards: 0,
+        cards: 1,
+        icon: Some("cooking-pot".into()),
+        color: Some(0x7fc8a9),
+    };
+    assert_eq!(cards[4].content, Content::Board(menu));
     assert_eq!(cards[5].content, Content::Other);
 }
 
@@ -64,11 +70,19 @@ fn a_folder_is_a_board_that_counts_only_its_cards() {
     }
     fs::create_dir(dir.path().join("Empty")).unwrap();
 
+    let layout = r##"{ "cards": [{ "name": "Empty", "color": "red", "icon": 7 }] }"##;
+    fs::write(dir.path().join("board.json"), layout).unwrap();
+
     let cards = read(dir.path()).unwrap();
 
-    assert_eq!(cards[0].content, Content::Board(0));
+    assert_eq!(cards[0].content, Content::Board(Board::default()));
     assert_eq!(cards[1].name, "Música y luces.md");
-    assert_eq!(cards[1].content, Content::Board(3));
+    let expected = Board {
+        boards: 1,
+        cards: 2,
+        ..Default::default()
+    };
+    assert_eq!(cards[1].content, Content::Board(expected));
     assert_eq!(read(&board).unwrap().len(), 3);
 }
 

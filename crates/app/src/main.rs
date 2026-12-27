@@ -6,6 +6,7 @@ mod create;
 mod editor;
 mod format;
 mod geometry;
+mod icons;
 mod note;
 mod recent;
 mod saver;
@@ -23,7 +24,7 @@ use gpui_kit::*;
 fn main() {
     let folder = env::args_os().nth(1).map(PathBuf::from);
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
