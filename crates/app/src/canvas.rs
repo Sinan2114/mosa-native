@@ -49,6 +49,7 @@ const NUDGE: f64 = 5.0;
 const BIG_NUDGE: f64 = 20.0;
 const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(250);
 
+#[derive(PartialEq)]
 struct Placed {
     name: String,
     text: String,
@@ -62,6 +63,7 @@ struct Placed {
     place: Place,
 }
 
+#[derive(PartialEq)]
 struct BoardLook {
     count: SharedString,
     glyph: Glyph,
@@ -395,20 +397,89 @@ impl Canvas {
     }
 
     pub fn refresh(&mut self, mut cards: Vec<Card>, window: &Window, cx: &mut Context<Self>) {
-        if self.drag.is_some() || self.is_occupied() {
-            return;
-        }
+        let held = self.held(cx);
         let places: Vec<_> = cards.iter().map(Place::of).collect();
         let spots: HashMap<_, _> = self.cards.iter().map(|c| (&c.name, c.spot)).collect();
         for card in &mut cards {
             let shown = spots.get(&card.name).map(|spot| (spot.x, spot.y));
             card.position = card.position.or(shown);
         }
-        self.cards = arrange(cards, self.view, window.viewport_size());
-        for (card, place) in self.cards.iter_mut().zip(places) {
+        let mut cards = arrange(cards, self.view, window.viewport_size());
+        for (card, place) in cards.iter_mut().zip(places) {
             card.place = place;
         }
+        if held.is_empty() && self.shows(&mut cards) {
+            return;
+        }
+        let names: Vec<_> = self.cards.iter().map(|card| card.name.clone()).collect();
+        for (index, old) in mem::take(&mut self.cards).into_iter().enumerate() {
+            let place = cards.iter().position(|card| card.name == old.name);
+            match place {
+                Some(place) if held.contains(&old.name) => cards[place] = old,
+                Some(place) => cards[place].drawn_height = old.drawn_height,
+                None if held.contains(&old.name) => cards.insert(index.min(cards.len()), old),
+                None => {}
+            }
+        }
+        self.cards = cards;
+        self.follow_cards(&names);
+        self.selected
+            .retain(|name| self.cards.iter().any(|card| card.name == *name));
+        self.follow_cursor();
         cx.notify();
+    }
+
+    fn shows(&self, cards: &mut [Placed]) -> bool {
+        cards.len() == self.cards.len()
+            && cards.iter_mut().zip(&self.cards).all(|(card, shown)| {
+                card.drawn_height = shown.drawn_height;
+                card == shown
+            })
+    }
+
+    fn held(&self, cx: &App) -> HashSet<String> {
+        let mut held: Vec<_> = match self.drag.as_ref().map(|drag| &drag.action) {
+            Some(Action::Move { started_at, .. }) => started_at.iter().map(|(i, _)| *i).collect(),
+            Some(Action::Resize { index, .. }) => vec![*index],
+            Some(Action::Select { .. }) | None => Vec::new(),
+        };
+        held.extend(self.editing.as_ref().map(|editing| editing.index));
+        held.extend(self.naming.as_ref().map(|naming| naming.index));
+        let saver = self.saver.read(cx);
+        held.extend((0..self.cards.len()).filter(|index| saver.is_busy_with(&self.file(*index))));
+        held.into_iter()
+            .map(|index| self.cards[index].name.clone())
+            .collect()
+    }
+
+    fn follow_cards(&mut self, names: &[String]) {
+        let cards = &self.cards;
+        let follow = |index: &mut usize| {
+            if let Some(new) = cards.iter().position(|card| card.name == names[*index]) {
+                *index = new;
+            }
+        };
+        match self.drag.as_mut().map(|drag| &mut drag.action) {
+            Some(Action::Move {
+                pressed,
+                started_at,
+            }) => {
+                follow(pressed);
+                started_at.iter_mut().for_each(|(index, _)| follow(index));
+            }
+            Some(Action::Resize { index, .. }) => follow(index),
+            Some(Action::Select { .. }) | None => {}
+        }
+        if let Some(editing) = &mut self.editing {
+            follow(&mut editing.index);
+        }
+        if let Some(naming) = &mut self.naming {
+            follow(&mut naming.index);
+        }
+    }
+
+    fn index_of(&self, name: &str) -> Option<usize> {
+        self.cards.iter().position(|card| card.name == name)
     }
 
     fn is_occupied(&self) -> bool {
@@ -448,13 +519,16 @@ impl Canvas {
 
     fn press(
         &mut self,
-        index: usize,
+        name: &str,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
-        if self.is_editing(index) || self.is_naming(index) || index >= self.cards.len() {
+        let Some(index) = self.index_of(name) else {
+            return;
+        };
+        if self.is_editing(index) || self.is_naming(index) {
             return;
         }
         self.stop_editing(window, cx);
@@ -497,7 +571,7 @@ impl Canvas {
 
     fn click_name(
         &mut self,
-        index: usize,
+        name: String,
         event: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -509,13 +583,10 @@ impl Canvas {
         if !mem::take(&mut self.may_name) || distance > CLICK_DISTANCE {
             return;
         }
-        let Some(name) = self.cards.get(index).map(|card| card.name.clone()) else {
-            return;
-        };
         self.naming_soon = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(DOUBLE_CLICK_WAIT).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(index) = this.cards.iter().position(|card| card.name == name) {
+                if let Some(index) = this.index_of(&name) {
                     this.start_naming(index, window, cx);
                 }
             });
@@ -764,7 +835,7 @@ impl Canvas {
         let mut cards = Vec::new();
         for name in &names {
             self.selected.remove(name);
-            let index = self.cards.iter().position(|card| card.name == *name);
+            let index = self.index_of(name);
             cards.push(index.map(|index| self.cards.remove(index)));
         }
         let (root, folder, this) = (self.root.clone(), self.folder.clone(), cx.weak_entity());
@@ -988,6 +1059,10 @@ impl Canvas {
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let note = reading.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                let Some(index) = this.index_of(&file.name) else {
+                    this.opening = None;
+                    return;
+                };
                 match note {
                     Ok(note) => {
                         this.cards[index].set_text(note.text().into());
@@ -1123,6 +1198,9 @@ impl Canvas {
                         this.saver
                             .update(cx, |saver, cx| saver.use_file(file, note, cx));
                     }
+                    Err(error) if is_missing(&error) => {
+                        this.saver.update(cx, |saver, cx| saver.forget(&file, cx));
+                    }
                     Err(error) => {
                         this.notice = Some(format!("{file} cannot be read: {error}").into());
                     }
@@ -1220,7 +1298,7 @@ impl Canvas {
 
     fn press_side(
         &mut self,
-        index: usize,
+        name: &str,
         side: Side,
         event: &MouseDownEvent,
         window: &mut Window,
@@ -1229,9 +1307,10 @@ impl Canvas {
         cx.stop_propagation();
         self.stop_editing(window, cx);
         self.focus.focus(window, cx);
-        let Some(card) = self.cards.get(index) else {
+        let Some(index) = self.index_of(name) else {
             return;
         };
+        let card = &self.cards[index];
         let action = Action::Resize {
             index,
             side,
@@ -1419,7 +1498,7 @@ impl Canvas {
             Some(look) => draw_board(look, self.render_name(index, cx), shadow, zoom, cx),
             None => card_box(card, editor, zoom, cx).shadow(shadow),
         };
-        let this = cx.entity();
+        let (this, name) = (cx.entity(), card.name.clone());
         let measure = canvas(
             move |bounds, _, cx| {
                 this.update(cx, |this, _| {
@@ -1432,7 +1511,7 @@ impl Canvas {
         );
         let sides = card.look.is_none().then(|| self.render_sides(index, cx));
         div()
-            .id(index)
+            .id(format!("card-{name}"))
             .group("card")
             .child(drawn)
             .children(sides.into_iter().flatten())
@@ -1442,17 +1521,19 @@ impl Canvas {
             .top(px(at.y as f32))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event, window, cx| this.press(index, event, window, cx)),
+                cx.listener(move |this, event, window, cx| this.press(&name, event, window, cx)),
             )
     }
 
     fn render_sides(&self, index: usize, cx: &Context<Self>) -> [Stateful<Div>; 3] {
-        let is_selected = self.selected.contains(&self.cards[index].name);
-        let side = |name: &'static str, side: Side| {
-            div().id(name).absolute().on_mouse_down(
+        let card = &self.cards[index].name;
+        let is_selected = self.selected.contains(card);
+        let side = |id: &'static str, side: Side| {
+            let name = card.clone();
+            div().id(id).absolute().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event, window, cx| {
-                    this.press_side(index, side, event, window, cx);
+                    this.press_side(&name, side, event, window, cx);
                 }),
             )
         };
@@ -1517,19 +1598,21 @@ impl Canvas {
     fn render_name(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let scaled = |length: f64| px((length * self.view.zoom) as f32);
         let naming = self.naming.as_ref().filter(|naming| naming.index == index);
+        let card = self.cards[index].name.clone();
+        let pressed = card.clone();
         let name = div()
             .id("name")
             .flex_none()
             .whitespace_nowrap()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event, window, cx| this.press(index, event, window, cx)),
+                cx.listener(move |this, event, window, cx| this.press(&pressed, event, window, cx)),
             );
         let Some(naming) = naming else {
             return name
                 .child(self.cards[index].text.clone())
                 .on_click(cx.listener(move |this, event, window, cx| {
-                    this.click_name(index, event, window, cx);
+                    this.click_name(card.clone(), event, window, cx);
                 }))
                 .into_any_element();
         };
@@ -2037,6 +2120,110 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(on_disk(&dir), "theirs");
         after_conflict(&dir, &canvas, cx);
+    }
+
+    fn refresh(canvas: &Entity<Canvas>, cards: Vec<Card>, cx: &mut VisualTestContext) {
+        canvas.update_in(cx, |canvas, window, cx| canvas.refresh(cards, window, cx));
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_dragged_card_stays_under_the_cursor_while_the_others_change(cx: &mut TestAppContext) {
+        let (canvas, cx) = open(cx);
+        let press = |at| MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        };
+        let follow = |x, cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseMoveEvent {
+                position: point(px(x), px(100.)),
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            });
+        };
+        let at = canvas.read_with(cx, |canvas, _| canvas.grip("Above.md"));
+        cx.simulate_event(press(at));
+        follow(500., cx);
+        let held = canvas.read_with(cx, |canvas, _| canvas.shown().1[1].clone());
+        assert_eq!(held.0, "Above.md");
+
+        refresh(
+            &canvas,
+            vec![
+                card("Above.md", 1.0, 1.0),
+                card("New.md", 600.0, 0.0),
+                card("Below.md", 7.0, 8.0),
+            ],
+            cx,
+        );
+        let shown = canvas.read_with(cx, |canvas, _| canvas.shown().1);
+        assert_eq!(shown[0], held);
+        assert_eq!(shown[2].1, Spot { x: 7.0, y: 8.0 });
+
+        refresh(&canvas, vec![card("Below.md", 9.0, 9.0)], cx);
+        follow(530., cx);
+        let shown = canvas.read_with(cx, |canvas, _| canvas.shown().1);
+        assert_eq!(shown[0].1, held.1.moved(30.0, 0.0));
+        assert_eq!(shown[1].1, Spot { x: 9.0, y: 9.0 });
+    }
+
+    #[gpui_kit::test]
+    fn an_edited_note_is_left_alone_and_view_and_selection_stay(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_file("one", None, cx);
+        double_click(point(px(300.), px(60.)), cx);
+        cx.simulate_input(" two");
+        let view = canvas.read_with(cx, |canvas, _| canvas.view);
+        let mut note = card("Note.md", 50.0, 50.0);
+        note.content = Content::Note("theirs".into());
+        refresh(&canvas, vec![card("New.md", 0.0, 300.0), note.clone()], cx);
+        cx.simulate_input(" three");
+        canvas.read_with(cx, |canvas, _| {
+            assert!(canvas.is_editing(1));
+            assert_eq!(canvas.view, view);
+            assert_eq!(canvas.cards[1].spot, Spot { x: 0.0, y: 0.0 });
+        });
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(on_disk(&dir), "one two three");
+        assert_eq!(selected(&canvas, cx), ["Note.md"]);
+        refresh(&canvas, vec![note], cx);
+        assert_eq!(spot(&canvas, 0, cx), (50.0, 50.0));
+        assert_eq!(selected(&canvas, cx), ["Note.md"]);
+        refresh(&canvas, vec![card("New.md", 0.0, 300.0)], cx);
+        assert!(selected(&canvas, cx).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn the_same_cards_are_not_drawn_again(cx: &mut TestAppContext) {
+        let (canvas, cx) = open(cx);
+        let drawn = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = drawn.clone();
+        cx.update(|_, cx| {
+            cx.observe(&canvas, move |_, _| count.set(count.get() + 1))
+                .detach();
+        });
+        let same = || vec![card("Below.md", 0.0, 0.0), card("Above.md", 100.0, 20.0)];
+        refresh(&canvas, same(), cx);
+        assert_eq!(drawn.get(), 0);
+        refresh(&canvas, vec![card("Below.md", 0.0, 0.0)], cx);
+        assert_eq!(drawn.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_conflict_with_a_deleted_note_can_let_it_go(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = conflict(cx);
+        std::fs::remove_file(dir.path().join("Note.md")).unwrap();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("use-file", cx);
+        });
+        cx.run_until_parked();
+        assert!(canvas.read_with(cx, |canvas, cx| canvas.saver.read(cx).conflict().is_none()));
+        refresh(&canvas, Vec::new(), cx);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.cards.is_empty()));
     }
 
     #[gpui_kit::test]

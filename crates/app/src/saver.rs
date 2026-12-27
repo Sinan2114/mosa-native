@@ -142,6 +142,13 @@ impl Saver {
         cx.notify();
     }
 
+    pub fn forget(&mut self, file: &File, cx: &mut Context<Self>) {
+        self.changes += 1;
+        self.conflicts.remove(file);
+        self.notes.remove(file);
+        cx.notify();
+    }
+
     pub fn is_busy_with(&self, file: &File) -> bool {
         let mut waiting = self.waiting.iter();
         waiting.any(|changes| changes.texts.contains_key(file))
@@ -158,7 +165,7 @@ impl Saver {
         };
         let busy = self.working
             || self.moving.contains(folder)
-            || self.conflicts.keys().chain(&self.saving).any(is_inside)
+            || self.saving.iter().any(is_inside)
             || self.waiting.iter().any(is_waiting);
         (!busy).then_some(self.changes)
     }
