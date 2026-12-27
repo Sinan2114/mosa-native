@@ -18,11 +18,30 @@ pub struct Area {
 }
 
 impl Area {
+    pub fn between(a: Spot, b: Spot) -> Self {
+        Self {
+            x: a.x.min(b.x),
+            y: a.y.min(b.y),
+            w: (a.x - b.x).abs(),
+            h: (a.y - b.y).abs(),
+        }
+    }
+
+    pub fn overlaps(&self, other: &Area) -> bool {
+        self.x < other.x + other.w
+            && other.x < self.x + self.w
+            && self.y < other.y + other.h
+            && other.y < self.y + self.h
+    }
+
     fn touches(&self, other: &Area) -> bool {
-        self.x < other.x + other.w + GAP
-            && other.x < self.x + self.w + GAP
-            && self.y < other.y + other.h + GAP
-            && other.y < self.y + self.h + GAP
+        Area {
+            x: self.x - GAP,
+            y: self.y - GAP,
+            w: self.w + 2.0 * GAP,
+            h: self.h + 2.0 * GAP,
+        }
+        .overlaps(other)
     }
 }
 
