@@ -24,6 +24,8 @@ const FAILURE_TIME: Duration = Duration::from_secs(8);
 
 pub struct CloseViewer;
 
+pub struct EditShown(pub String);
+
 struct Frame {
     size: (f64, f64),
     window: Size<Pixels>,
@@ -78,6 +80,10 @@ impl Viewer {
             notice: None,
             hiding: None,
         }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
     }
 
     fn image(&self, cx: &App) -> Option<(PathBuf, Image)> {
@@ -294,7 +300,7 @@ impl Viewer {
         let tools = div()
             .id("viewer-tools")
             .role(Role::Toolbar)
-            .aria_label("Zoom")
+            .aria_label("Large image")
             .block_mouse_except_scroll()
             .flex()
             .items_center()
@@ -336,6 +342,17 @@ impl Viewer {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.zoomed = None;
                         cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("edit-shown")
+                    .ml(px(20.))
+                    .h(px(32.))
+                    .label("Edit")
+                    .tooltip("Crop, rotate or flip")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.held = None;
+                        cx.emit(EditShown(this.name.clone()));
                     })),
             );
         let notice = self.notice.clone().map(|notice| {
@@ -448,6 +465,7 @@ impl Frame {
 }
 
 impl EventEmitter<CloseViewer> for Viewer {}
+impl EventEmitter<EditShown> for Viewer {}
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

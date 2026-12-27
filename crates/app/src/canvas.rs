@@ -427,14 +427,13 @@ impl Canvas {
         card.image.is_some() && !matches!(picture, Picture::Failed)
     }
 
-    pub fn selected_image(&self, cx: &App) -> Option<(String, Edit)> {
+    pub fn selected_image(&self, cx: &App) -> Option<String> {
         let mut names = self.selected.iter();
         let (Some(name), None) = (names.next(), names.next()) else {
             return None;
         };
         let index = self.index_of(name)?;
-        self.is_shown(index, cx)
-            .then(|| (name.clone(), self.cards[index].place.edit))
+        self.is_shown(index, cx).then(|| name.clone())
     }
 
     pub fn edit_image(

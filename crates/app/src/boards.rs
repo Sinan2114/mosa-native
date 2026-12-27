@@ -20,7 +20,7 @@ use crate::images::Images;
 use crate::saver::{Saver, moved_path};
 use crate::toolbar::{self, Kind, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
-use crate::viewer::{CloseViewer, Viewer};
+use crate::viewer::{CloseViewer, EditShown, Viewer};
 use crate::watcher::{self, Change};
 use crate::windows;
 
@@ -327,7 +327,13 @@ impl Boards {
                 self.create(kind, None, window, cx);
             }
             ToolEvent::AddImages => self.choose_images(window, cx),
-            ToolEvent::EditImage => self.edit_image(window, cx),
+            ToolEvent::EditImage => {
+                if let Page::Board(canvas) = &self.page
+                    && let Some(name) = canvas.read(cx).selected_image(cx)
+                {
+                    self.edit_image(name, window, cx);
+                }
+            }
             ToolEvent::Back => {
                 self.leave(window, cx);
                 self.focus_page(window, cx);
@@ -337,25 +343,29 @@ impl Boards {
         cx.notify();
     }
 
-    fn edit_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_image(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let Page::Board(canvas) = &self.page else {
             return;
         };
-        let Some((name, edit)) = canvas.read(cx).selected_image(cx) else {
+        let Some((_, image)) = canvas.read(cx).image(&name) else {
             return;
         };
-        let editor = cx.new(|cx| ImageEditor::new(canvas.clone(), name, edit, window, cx));
+        let editor = cx.new(|cx| ImageEditor::new(canvas.clone(), name, image.edit, window, cx));
         cx.subscribe_in(
             &editor,
             window,
             |this, _, _: &CloseImageEditor, window, cx| {
                 this.image_editor = None;
-                this.focus_page(window, cx);
+                match this.viewer.clone() {
+                    Some(viewer) => viewer.update(cx, |viewer, cx| viewer.focus(window, cx)),
+                    None => this.focus_page(window, cx),
+                }
                 cx.notify();
             },
         )
         .detach();
         self.image_editor = Some(editor);
+        cx.notify();
     }
 
     fn choose_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -414,6 +424,10 @@ impl Boards {
             this.viewer = None;
             this.focus_page(window, cx);
             cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&viewer, window, |this, _, EditShown(name), window, cx| {
+            this.edit_image(name.clone(), window, cx);
         })
         .detach();
         self.viewer = Some(viewer);
@@ -653,7 +667,7 @@ impl Render for Boards {
                 ),
             )
             .children(draft)
-            .children(self.viewer.clone())
+            .children(self.viewer.clone().filter(|_| self.image_editor.is_none()))
             .children(self.image_editor.clone())
     }
 }
@@ -1540,6 +1554,38 @@ mod tests {
         settle(cx);
         assert_eq!(lantern(&dir).edit, edit);
         assert_eq!(read("Lantern.svg"), original);
+    }
+
+    #[gpui_kit::test]
+    fn the_large_image_is_edited_and_shown_again(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        add_photo(&dir, "photo.png", (120, 80), (300, 600), &boards, cx);
+        open_lantern(&boards, cx);
+        cx.simulate_keystrokes("right");
+        let rotate = |name: &str| {
+            let cards = board::read(dir.path()).unwrap();
+            let card = cards.into_iter().find(|card| card.name == name).unwrap();
+            board::Place::of(&card).edit.rotate
+        };
+        let is_large = |cx: &mut VisualTestContext| {
+            settle(cx);
+            cx.update(|window, _| window.try_find("large-image").is_some())
+        };
+        press("edit-shown", cx);
+        assert!(is_editing(&boards, cx) && !is_large(cx));
+        press("rotate-left", cx);
+        press("edit-save", cx);
+        assert!(!is_editing(&boards, cx) && is_large(cx));
+        assert_eq!((rotate("photo.png"), rotate("Lantern.svg")), (270, 0));
+
+        press("edit-shown", cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!is_editing(&boards, cx) && is_large(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!is_viewing(&boards, cx));
+        cx.simulate_keystrokes("secondary-z");
+        settle(cx);
+        assert_eq!(rotate("photo.png"), 0);
     }
 
     #[gpui_kit::test]

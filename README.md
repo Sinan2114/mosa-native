@@ -129,6 +129,7 @@ On a large image:
 | -------------------------------- | ------------------------------------------- |
 | Wheel, or the buttons below      | Zooms in and out                            |
 | Drag                             | Moves the image when it is zoomed in        |
+| **Edit**                         | Crops, rotates or flips it, and comes back  |
 | Click the percentage             | Shows it at its real size                   |
 | Left and right arrows            | Go to the previous and next image           |
 | Right click, **Copy image**      | Copies it at full size                      |
