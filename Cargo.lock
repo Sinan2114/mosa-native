@@ -4379,8 +4379,10 @@ name = "mosa-native"
 version = "0.1.0"
 dependencies = [
  "board",
+ "dirs 6.0.0",
  "gpui-kit",
  "markdown",
+ "serde_json",
  "tempfile",
 ]
 

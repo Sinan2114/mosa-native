@@ -6,6 +6,7 @@ mod editor;
 mod format;
 mod geometry;
 mod note;
+mod recent;
 mod saver;
 mod start;
 
@@ -31,7 +32,7 @@ fn main() {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| Start::new(folder, window, cx))
+                cx.new(|cx| Start::new(folder, recent::default_file(), window, cx))
             })
             .detach_and_log_err(cx);
         });

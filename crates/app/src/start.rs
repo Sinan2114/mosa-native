@@ -6,19 +6,27 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::boards::Boards;
+use crate::recent;
 
 pub struct Start {
     boards: Option<Entity<Boards>>,
+    recent_file: Option<PathBuf>,
     problem: Option<SharedString>,
 }
 
 impl Start {
-    pub fn new(folder: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        folder: Option<PathBuf>,
+        recent_file: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         if let Some(folder) = folder {
             Self::open(folder, window, cx);
         }
         Self {
             boards: None,
+            recent_file,
             problem: None,
         }
     }
@@ -59,6 +67,7 @@ impl Start {
             let _ = this.update_in(cx, |this, window, cx| {
                 match cards {
                     Ok(cards) => {
+                        this.remember(folder.clone(), cx);
                         let boards = cx.new(|cx| Boards::new(folder, cards, window, cx));
                         this.boards = Some(boards);
                     }
@@ -71,6 +80,13 @@ impl Start {
             });
         })
         .detach();
+    }
+
+    fn remember(&self, folder: PathBuf, cx: &Context<Self>) {
+        if let Some(file) = self.recent_file.clone() {
+            cx.background_spawn(async move { recent::add(&file, &folder) })
+                .detach_and_log_err(cx);
+        }
     }
 }
 
