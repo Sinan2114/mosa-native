@@ -781,6 +781,7 @@ impl Canvas {
             name: card.name.clone(),
             x: card.spot.x as i64,
             y: card.spot.y as i64,
+            ..Default::default()
         };
         self.saver.update(cx, |saver, cx| {
             saver.save_move(&self.folder, moved, window, cx)

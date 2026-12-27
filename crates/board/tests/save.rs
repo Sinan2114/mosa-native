@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use board::{Error, Move, read, save_moves};
+use board::{Error, Height, Move, read, save_moves};
 use tempfile::TempDir;
 
 fn example_copy() -> TempDir {
@@ -26,7 +26,44 @@ fn move_to(name: &str, x: i64, y: i64) -> Move {
         name: name.into(),
         x,
         y,
+        ..Default::default()
     }
+}
+
+#[test]
+fn changes_only_the_size_that_was_given() {
+    let dir = example_copy();
+    let before = layout(&dir);
+    let cafe = "\"x\": 80,\n      \"y\": 300,\n      \"w\": 300,\n      \"h\": 200\n";
+    let pinata = "\"x\": 840,\n      \"y\": 100\n";
+    let expect = |cafe_after: &str, pinata_after: &str| {
+        assert!(before.contains(cafe) && before.contains(pinata));
+        let expected = before.replace(cafe, cafe_after);
+        assert_eq!(layout(&dir), expected.replace(pinata, pinata_after));
+    };
+
+    let narrow = Move {
+        width: Some(180),
+        ..move_to("Café corner.md", 80, 300)
+    };
+    let tall = Move {
+        height: Some(Height::Fixed(90)),
+        ..move_to("Piñata.md", 840, 100)
+    };
+    save_moves(dir.path(), &[narrow, tall]).unwrap();
+    let tall_after = pinata.replace("100\n", "100,\n      \"h\": 90\n");
+    expect(&cafe.replace("\"w\": 300", "\"w\": 180"), &tall_after);
+
+    let auto = |name: &str, x, y| Move {
+        height: Some(Height::Auto),
+        ..move_to(name, x, y)
+    };
+    let moves = [auto("Café corner.md", 80, 300), auto("Piñata.md", 840, 100)];
+    save_moves(dir.path(), &moves).unwrap();
+    let auto_after = cafe
+        .replace("\"w\": 300", "\"w\": 180")
+        .replace(",\n      \"h\": 200", "");
+    expect(&auto_after, pinata);
 }
 
 #[test]
