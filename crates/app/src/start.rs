@@ -31,7 +31,7 @@ pub struct Start {
     recent_file: Option<PathBuf>,
     opening: Option<(PathBuf, Task<()>)>,
     creating: Option<Task<()>>,
-    problem: Option<SharedString>,
+    pub problem: Option<SharedString>,
 }
 
 impl Start {
@@ -176,7 +176,7 @@ impl Start {
         .detach();
     }
 
-    fn fail(&mut self, problem: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn fail(&mut self, problem: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.problem = Some(problem.into());
         cx.notify();
     }
