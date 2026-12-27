@@ -1,25 +1,45 @@
 use std::path::{Path, PathBuf};
 
 use board::Image;
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::canvas::Canvas;
-use crate::geometry::Area;
+use crate::geometry::{Area, Spot};
 use crate::images::{Images, Picture, Want};
 
 const SIDE: f64 = 60.0;
 const TOP: f64 = 48.0;
 const BOTTOM: f64 = 80.0;
+const MAX_ZOOM: f64 = 5.0;
+const ZOOM_STEP: f64 = 1.5;
+const ZOOM_SPEED: f64 = 0.003;
+const WHEEL_LINE: Pixels = px(20.);
 
 pub struct CloseViewer;
+
+struct Frame {
+    image: Image,
+    window: Size<Pixels>,
+    fit: f64,
+    real: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Zoomed {
+    scale: f64,
+    corner: Spot,
+}
 
 pub struct Viewer {
     canvas: Entity<Canvas>,
     name: String,
     images: Entity<Images>,
     focus: FocusHandle,
+    zoomed: Option<Zoomed>,
+    held: Option<Point<Pixels>>,
 }
 
 impl Viewer {
@@ -47,6 +67,8 @@ impl Viewer {
             name,
             images,
             focus,
+            zoomed: None,
+            held: None,
         }
     }
 
@@ -59,6 +81,81 @@ impl Viewer {
             Picture::Ready(picture) => Picture::Ready(picture),
             _ => self.canvas.read(cx).picture(path, cx),
         }
+    }
+
+    fn frame(&self, window: &Window, cx: &App) -> Option<Frame> {
+        let (_, image) = self.image(cx)?;
+        let pixel = 1.0 / f64::from(window.scale_factor());
+        Some(Frame::new(image, window.viewport_size(), pixel))
+    }
+
+    fn zoom_to(
+        &mut self,
+        scale: f64,
+        at: Option<Point<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(frame) = self.frame(window, cx) {
+            self.zoomed = frame.zoom(self.zoomed, scale, at.map(spot));
+            cx.notify();
+        }
+    }
+
+    fn zoom_by(
+        &mut self,
+        factor: f64,
+        at: Option<Point<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(frame) = self.frame(window, cx) {
+            let scale = self.zoomed.map_or(frame.fit, |zoomed| zoomed.scale);
+            self.zoom_to(scale * factor, at, window, cx);
+        }
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let turned = f64::from(event.delta.pixel_delta(WHEEL_LINE).y);
+        let factor = (turned * ZOOM_SPEED).exp();
+        self.zoom_by(factor, Some(event.position), window, cx);
+    }
+
+    fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let (Some(held), Some(zoomed)) = (&mut self.held, &mut self.zoomed) {
+            zoomed.corner.x += f64::from(at.x - held.x);
+            zoomed.corner.y += f64::from(at.y - held.y);
+            *held = at;
+            cx.notify();
+        }
+    }
+
+    fn drop(&mut self, cx: &mut Context<Self>) {
+        if self.held.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn listen_to_mouse(this: &Entity<Self>, window: &mut Window) {
+        let entity = this.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                entity.update(cx, |this, cx| {
+                    if event.dragging() {
+                        this.drag_to(event.position, cx);
+                    } else {
+                        this.drop(cx);
+                    }
+                });
+            }
+        });
+        let entity = this.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                entity.update(cx, |this, cx| this.drop(cx));
+            }
+        });
     }
 
     fn press_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -93,30 +190,172 @@ impl Viewer {
             .w(px(area.w as f32))
             .h(px(area.h as f32))
             .bg(cx.theme().muted)
+            .map(|image| match (self.zoomed, self.held) {
+                (None, _) => image,
+                (_, None) => image.cursor_grab(),
+                (_, Some(_)) => image.cursor_grabbing(),
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.held = Some(event.position);
+                    cx.notify();
+                }),
+            )
             .children(shown)
+    }
+
+    fn render_tools(&self, frame: &Frame, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let scale = self.zoomed.map_or(frame.fit, |zoomed| zoomed.scale);
+        let tool = |id: &'static str, label: &'static str, icon: &'static str| {
+            Button::new(id)
+                .ghost()
+                .size(px(32.))
+                .icon(Icon::default().path(icon).size_5())
+                .accessibility_label(label)
+                .tooltip(label)
+        };
+        let real = frame.real;
+        let tools = div()
+            .id("viewer-tools")
+            .role(Role::Toolbar)
+            .aria_label("Zoom")
+            .block_mouse_except_scroll()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .h(px(48.))
+            .px(px(8.))
+            .rounded(px(8.))
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
+            .shadow_lg()
+            .child(
+                tool("zoom-out", "Zoom out", "icons/minus.svg")
+                    .disabled(scale <= frame.fit)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.zoom_by(1.0 / ZOOM_STEP, None, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("real-size")
+                    .ghost()
+                    .h(px(32.))
+                    .w(px(56.))
+                    .label(format!("{:.0}%", scale / real * 100.0))
+                    .tooltip("Real size")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.zoom_to(real, None, window, cx);
+                    })),
+            )
+            .child(
+                tool("zoom-in", "Zoom in", "icons/plus.svg")
+                    .disabled(scale >= frame.largest())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.zoom_by(ZOOM_STEP, None, window, cx);
+                    })),
+            )
+            .child(
+                tool("fit", "Fit to the window", "icons/maximize.svg")
+                    .disabled(self.zoomed.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.zoomed = None;
+                        cx.notify();
+                    })),
+            );
+        div()
+            .absolute()
+            .left_0()
+            .bottom(px(16.))
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(tools)
     }
 }
 
-fn fit(image: &Image, window: Size<Pixels>, pixel: f64) -> f64 {
-    let (width, height) = (f64::from(window.width), f64::from(window.height));
-    let across = (width - 2.0 * SIDE).max(1.0) / image.width;
-    let down = (height - TOP - BOTTOM).max(1.0) / image.height;
-    let largest = if image.is_vector {
-        f64::INFINITY
-    } else {
-        pixel
-    };
-    across.min(down).min(largest)
+fn spot(at: Point<Pixels>) -> Spot {
+    Spot {
+        x: at.x.into(),
+        y: at.y.into(),
+    }
 }
 
-fn centered(image: &Image, scale: f64, window: Size<Pixels>) -> Area {
-    let (width, height) = (f64::from(window.width), f64::from(window.height));
-    let (w, h) = (image.width * scale, image.height * scale);
-    Area {
-        x: (width - w) / 2.0,
-        y: TOP + (height - TOP - BOTTOM - h) / 2.0,
-        w,
-        h,
+impl Frame {
+    fn new(image: Image, window: Size<Pixels>, pixel: f64) -> Self {
+        let (width, height) = (f64::from(window.width), f64::from(window.height));
+        let across = (width - 2.0 * SIDE).max(1.0) / image.width;
+        let down = (height - TOP - BOTTOM).max(1.0) / image.height;
+        let room = across.min(down);
+        let (fit, real) = if image.is_vector {
+            (room, room)
+        } else {
+            (room.min(pixel), pixel)
+        };
+        Self {
+            image,
+            window,
+            fit,
+            real,
+        }
+    }
+
+    fn largest(&self) -> f64 {
+        self.real * MAX_ZOOM
+    }
+
+    fn center(&self) -> Spot {
+        let (width, height) = (f64::from(self.window.width), f64::from(self.window.height));
+        Spot {
+            x: width / 2.0,
+            y: TOP + (height - TOP - BOTTOM) / 2.0,
+        }
+    }
+
+    fn area(&self, zoomed: Option<Zoomed>) -> Area {
+        let scale = zoomed.map_or(self.fit, |zoomed| zoomed.scale);
+        let (w, h) = (self.image.width * scale, self.image.height * scale);
+        let center = self.center();
+        let middle = Spot {
+            x: center.x - w / 2.0,
+            y: center.y - h / 2.0,
+        };
+        let corner = zoomed.map_or(middle, |zoomed| zoomed.corner);
+        let place = |corner: f64, middle: f64, size: f64, start: f64, end: f64| {
+            if size <= end - start {
+                middle
+            } else {
+                corner.max(end - size).min(start)
+            }
+        };
+        let (right, bottom) = (2.0 * center.x - SIDE, 2.0 * center.y - TOP);
+        Area {
+            x: place(corner.x, middle.x, w, SIDE, right),
+            y: place(corner.y, middle.y, h, TOP, bottom),
+            w,
+            h,
+        }
+    }
+
+    fn settle(&self, zoomed: Zoomed) -> Option<Zoomed> {
+        let scale = zoomed.scale.min(self.largest());
+        let Area { x, y, .. } = self.area(Some(Zoomed { scale, ..zoomed }));
+        (scale > self.fit).then_some(Zoomed {
+            scale,
+            corner: Spot { x, y },
+        })
+    }
+
+    fn zoom(&self, from: Option<Zoomed>, scale: f64, at: Option<Spot>) -> Option<Zoomed> {
+        let scale = scale.min(self.largest());
+        let area = self.area(from);
+        let at = at.unwrap_or_else(|| self.center());
+        let factor = scale * self.image.width / area.w;
+        let corner = Spot {
+            x: at.x - (at.x - area.x) * factor,
+            y: at.y - (at.y - area.y) * factor,
+        };
+        self.settle(Zoomed { scale, corner })
     }
 }
 
@@ -126,14 +365,23 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pixels = f64::from(window.scale_factor());
         let shown = self.image(cx).map(|(path, image)| {
-            let size = window.viewport_size();
-            let area = centered(&image, fit(&image, size, 1.0 / pixels), size);
+            let frame = Frame::new(image.clone(), window.viewport_size(), 1.0 / pixels);
+            self.zoomed = self.zoomed.and_then(|zoomed| frame.settle(zoomed));
+            let area = frame.area(self.zoomed);
             let want = Want::new(path.clone(), &image, area.w * pixels);
             let plays = window.is_window_active();
             self.images
                 .update(cx, |images, cx| images.show(vec![want], plays, cx));
-            self.render_image(&path, area, cx)
+            div()
+                .size_full()
+                .child(self.render_image(&path, area, cx))
+                .child(self.render_tools(&frame, cx))
         });
+        let listening = cx.entity();
+        let listener = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| Self::listen_to_mouse(&listening, window),
+        );
         div()
             .id("viewer")
             .test_support()
@@ -147,11 +395,80 @@ impl Render for Viewer {
                     cx.emit(CloseViewer);
                 }
             }))
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_scroll(cx.listener(Self::scroll))
             .absolute()
             .inset_0()
             .overflow_hidden()
             .bg(black().opacity(0.7))
+            .child(listener.absolute().size_full())
             .children(shown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::prelude::v1::test;
+
+    use super::*;
+
+    fn frame(width: f64, height: f64, is_vector: bool) -> Frame {
+        let image = Image {
+            width,
+            height,
+            title: None,
+            is_vector,
+            stamp: (None, 0),
+        };
+        Frame::new(image, size(px(1120.), px(728.)), 1.0)
+    }
+
+    #[test]
+    fn an_image_fits_and_only_a_vector_grows() {
+        let rounded = |frame: Frame| {
+            let Area { x, y, w, h } = frame.area(None);
+            [x, y, w, h].map(f64::round)
+        };
+        assert_eq!(
+            rounded(frame(4000.0, 2000.0, false)),
+            [60.0, 98.0, 1000.0, 500.0]
+        );
+        assert_eq!(
+            rounded(frame(100.0, 60.0, false)),
+            [510.0, 318.0, 100.0, 60.0]
+        );
+        assert_eq!(
+            rounded(frame(100.0, 60.0, true)),
+            [60.0, 48.0, 1000.0, 600.0]
+        );
+    }
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_cursor_and_the_image_in_sight() {
+        let frame = frame(4000.0, 2400.0, false);
+        let at = Spot { x: 400.0, y: 300.0 };
+        let point = |zoomed| {
+            let area = frame.area(zoomed);
+            ((at.x - area.x) / area.w, (at.y - area.y) / area.h)
+        };
+        let before = point(None);
+        let mut zoomed = None;
+        for scale in [0.4, 1.0, 3.0, 99.0, 2.0] {
+            zoomed = frame.zoom(zoomed, scale, Some(at));
+            let after = point(zoomed);
+            assert!((before.0 - after.0).abs() < 1e-9 && (before.1 - after.1).abs() < 1e-9);
+            assert!(zoomed.unwrap().scale <= MAX_ZOOM);
+        }
+        for width in 1..3000 {
+            let frame = self::frame(f64::from(width), 700.0, true);
+            let scale = frame.fit;
+            frame.area(Some(Zoomed { scale, corner: at }));
+        }
+        let far = Zoomed {
+            scale: 1.0,
+            corner: Spot { x: 9e9, y: -9e9 },
+        };
+        let area = frame.area(Some(far));
+        assert_eq!((area.x, area.y), (60.0, 648.0 - 2400.0));
+        assert!(frame.zoom(zoomed, 0.01, Some(at)).is_none());
     }
 }

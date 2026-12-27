@@ -765,6 +765,27 @@ mod tests {
         settle(cx);
     }
 
+    fn add_photo(
+        dir: &TempDir,
+        name: &str,
+        (width, height): (u32, u32),
+        (x, y): (i64, i64),
+        boards: &Entity<Boards>,
+        cx: &mut VisualTestContext,
+    ) {
+        let photo = image::RgbImage::new(width, height);
+        photo.save(dir.path().join(name)).unwrap();
+        let moved = board::Move {
+            name: name.into(),
+            x,
+            y,
+            ..Default::default()
+        };
+        board::save_moves(dir.path(), &[moved]).unwrap();
+        look(boards, cx);
+        wait(cx);
+    }
+
     fn is_viewing(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> bool {
         settle(cx);
         boards.read_with(cx, |boards, _| boards.viewer.is_some())
@@ -821,6 +842,52 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_large_image_zooms_and_moves(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        add_photo(&dir, "photo.png", (1200, 900), (300, 600), &boards, cx);
+        enter(&boards, "photo.png", cx);
+        let before = shown(&boards, cx);
+        let area =
+            |cx: &mut VisualTestContext| cx.update(|window, _| window.find("large-image").bounds());
+        let click = |id: &'static str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.click(id, cx));
+            settle(cx);
+        };
+        let fitted = area(cx);
+        let middle = fitted.center();
+        let pull = |cx: &mut VisualTestContext| {
+            let to = middle + point(px(40.), px(30.));
+            cx.update(|window, cx| window.drag(middle, to, cx));
+            settle(cx);
+        };
+        pull(cx);
+        assert_eq!(area(cx), fitted);
+
+        for _ in 0..4 {
+            scroll(middle, 200., false, cx);
+        }
+        let zoomed = area(cx);
+        assert!(zoomed.size.width > fitted.size.width * 4.);
+        pull(cx);
+        let moved = area(cx);
+        assert!((moved.left() - zoomed.left() - px(40.)).abs() < px(1.));
+        assert!((moved.top() - zoomed.top() - px(30.)).abs() < px(1.));
+        assert!(is_viewing(&boards, cx));
+
+        click("fit", cx);
+        assert_eq!(area(cx), fitted);
+        click("zoom-in", cx);
+        assert!(area(cx).size.width > fitted.size.width * 1.4);
+        click("zoom-out", cx);
+        assert_eq!(area(cx), fitted);
+        scroll(middle, 200., true, cx);
+        assert!(area(cx).size.width > fitted.size.width);
+        click("real-size", cx);
+        assert_eq!(area(cx), fitted);
+        assert_eq!(shown(&boards, cx), before);
+    }
+
+    #[gpui_kit::test]
     fn the_large_image_closes_when_its_file_is_gone(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         settle(cx);
@@ -834,17 +901,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_small_image_keeps_its_size(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
-        let icon = image::RgbImage::new(60, 40);
-        icon.save(dir.path().join("icon.png")).unwrap();
-        let moved = board::Move {
-            name: "icon.png".into(),
-            x: 300,
-            y: 600,
-            ..Default::default()
-        };
-        board::save_moves(dir.path(), &[moved]).unwrap();
-        look(&boards, cx);
-        wait(cx);
+        add_photo(&dir, "icon.png", (60, 40), (300, 600), &boards, cx);
         enter(&boards, "icon.png", cx);
         settle(cx);
         let (area, pixels) = cx.update(|window, _| {
