@@ -31,6 +31,13 @@ pub struct Restored {
     pub name: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct Removed {
+    pub id: String,
+    before: Layout,
+    after: Layout,
+}
+
 struct Entry {
     id: String,
     name: String,
@@ -125,10 +132,11 @@ fn kind(path: &Path, name: &str) -> &'static str {
     }
 }
 
-pub fn trash(root: &Path, path: &[String], name: &str) -> Result<String, Error> {
+pub fn trash(root: &Path, path: &[String], name: &str) -> Result<Removed, Error> {
     let dir = board_dir(root, path);
     let mut entries = read_index(root)?;
     let mut layout = Layout::read(&dir)?;
+    let before = layout.clone();
     let (from, card) = (dir.join(name), normalized(name));
     fs::symlink_metadata(&from)?;
 
@@ -161,7 +169,11 @@ pub fn trash(root: &Path, path: &[String], name: &str) -> Result<String, Error> 
         let _ = replace(&to, &from);
         let _ = fs::remove_dir(&holder);
     }
-    moved.map(|()| id)
+    moved.map(|()| Removed {
+        id,
+        before,
+        after: layout,
+    })
 }
 
 pub fn read_trash(root: &Path) -> Result<Vec<Trashed>, Error> {
@@ -189,6 +201,14 @@ pub fn read_trash(root: &Path) -> Result<Vec<Trashed>, Error> {
 }
 
 pub fn restore(root: &Path, id: &str) -> Result<Restored, Error> {
+    bring_back(root, id, None)
+}
+
+pub fn undo_trash(root: &Path, removed: &Removed) -> Result<Restored, Error> {
+    bring_back(root, &removed.id, Some(removed))
+}
+
+fn bring_back(root: &Path, id: &str, removed: Option<&Removed>) -> Result<Restored, Error> {
     let mut entries = read_index(root)?;
     let (entry, saved) = find(&entries, id)?;
     let file = entry.file(root);
@@ -196,6 +216,8 @@ pub fn restore(root: &Path, id: &str) -> Result<Restored, Error> {
     let home = board_dir(root, &entry.path);
     let (path, dir) = if home.is_dir() {
         (entry.path.clone(), home)
+    } else if removed.is_some() {
+        return Err(io::Error::from(io::ErrorKind::NotFound).into());
     } else {
         (Vec::new(), root.to_path_buf())
     };
@@ -213,14 +235,15 @@ pub fn restore(root: &Path, id: &str) -> Result<Restored, Error> {
     replace(&file, &to)?;
 
     entries.retain(|value| !has_id(value, id));
-    layout.give_back(
-        &entry,
-        &name,
-        &saved,
-        path == entry.path,
-        &mut entries,
-        &dir,
-    );
+    match removed {
+        Some(removed) if name == entry.name && layout == removed.after => {
+            layout = removed.before.clone();
+        }
+        _ => {
+            let same_board = path == entry.path;
+            layout.give_back(&entry, &name, &saved, same_board, &mut entries, &dir);
+        }
+    }
     layout.write(&dir).inspect_err(|_| {
         let _ = replace(&to, &file);
     })?;

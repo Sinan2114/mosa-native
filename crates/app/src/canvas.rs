@@ -590,7 +590,7 @@ impl Canvas {
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
         let work = move || board::trash(&root, &path, &name);
-        let done = move |trashed: Result<String, Error>, _: &mut Window, cx: &mut App| {
+        let done = move |trashed: Result<board::Removed, Error>, _: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| match trashed {
                 Ok(_) => cx.emit(TrashedCard(file)),
                 Err(error) => {

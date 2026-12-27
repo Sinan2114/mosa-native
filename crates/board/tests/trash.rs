@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use board::{Content, Error, delete_forever, empty_trash, read_trash, restore, trash};
+use board::{Content, Error, delete_forever, empty_trash, read_trash, restore, trash, undo_trash};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -49,7 +49,7 @@ fn sorted(mut layout: Value) -> Value {
 fn a_board_comes_back_with_everything() {
     let dir = example_copy();
     let before = layout(&dir);
-    let id = trash(dir.path(), &[], "Menu").unwrap();
+    let id = trash(dir.path(), &[], "Menu").unwrap().id;
 
     assert!(!dir.path().join("Menu").exists());
     let held = dir.path().join(".trash").join(&id).join("Menu/Drinks.md");
@@ -88,8 +88,8 @@ fn a_board_comes_back_with_everything() {
 fn a_line_waits_for_both_of_its_cards() {
     let dir = example_copy();
     let before = layout(&dir);
-    let menu = trash(dir.path(), &[], "Menu").unwrap();
-    let cafe = trash(dir.path(), &[], "Café corner.md").unwrap();
+    let menu = trash(dir.path(), &[], "Menu").unwrap().id;
+    let cafe = trash(dir.path(), &[], "Café corner.md").unwrap().id;
     restore(dir.path(), &menu).unwrap();
     assert_eq!(layout(&dir)["lines"], json!([before["lines"][0]]));
     restore(dir.path(), &cafe).unwrap();
@@ -100,8 +100,8 @@ fn a_line_waits_for_both_of_its_cards() {
 fn restoring_never_overwrites_or_loses_a_card() {
     let dir = example_copy();
     let menu = vec!["Menu".to_string()];
-    let drinks = trash(dir.path(), &menu, "Drinks.md").unwrap();
-    let menu = trash(dir.path(), &[], "Menu").unwrap();
+    let drinks = trash(dir.path(), &menu, "Drinks.md").unwrap().id;
+    let menu = trash(dir.path(), &[], "Menu").unwrap().id;
     fs::write(dir.path().join("DRINKS.md"), "other").unwrap();
 
     let restored = restore(dir.path(), &drinks).unwrap();
@@ -126,7 +126,7 @@ fn a_card_returns_to_its_column() {
     let before = json!({ "cards": cards, "columns": [column] });
     fs::write(dir.path().join("board.json"), before.to_string()).unwrap();
 
-    let id = trash(dir.path(), &[], "B.md").unwrap();
+    let id = trash(dir.path(), &[], "B.md").unwrap().id;
     let column = layout(&dir)["columns"][0].clone();
     assert_eq!(
         (&column["above"], &column["cards"]),
@@ -140,8 +140,8 @@ fn a_card_returns_to_its_column() {
 #[test]
 fn deleting_forever_takes_only_what_was_asked() {
     let dir = example_copy();
-    let menu = trash(dir.path(), &[], "Menu").unwrap();
-    let plan = trash(dir.path(), &[], "Rain plan.md").unwrap();
+    let menu = trash(dir.path(), &[], "Menu").unwrap().id;
+    let plan = trash(dir.path(), &[], "Rain plan.md").unwrap().id;
     delete_forever(dir.path(), &menu).unwrap();
     let listed = read_trash(dir.path()).unwrap();
     assert_eq!(listed.len(), 1);
@@ -157,7 +157,7 @@ fn deleting_forever_takes_only_what_was_asked() {
 #[test]
 fn a_damaged_index_or_layout_touches_nothing() {
     let dir = example_copy();
-    let id = trash(dir.path(), &[], "Menu").unwrap();
+    let id = trash(dir.path(), &[], "Menu").unwrap().id;
     let file = dir.path().join(".trash/index.json");
     let good = fs::read(&file).unwrap();
     fs::write(&file, "[{").unwrap();
@@ -197,4 +197,44 @@ fn an_index_never_reaches_outside_the_trash() {
         assert!(restore(&root, id).is_err() && delete_forever(&root, id).is_err());
     }
     assert!(dir.path().join("Welcome.md").exists() && root.join("Drinks.md").exists());
+}
+
+fn bytes(dir: &TempDir) -> Vec<u8> {
+    fs::read(dir.path().join("board.json")).unwrap()
+}
+
+#[test]
+fn undoing_puts_every_card_exactly_where_it_was() {
+    let dir = example_copy();
+    let mut before = layout(&dir);
+    before["columns"] = json!([{ "id": "c", "above": "Menu", "cards": ["Rain plan.md"] }]);
+    let mut text = serde_json::to_vec_pretty(&before).unwrap();
+    text.push(b'\n');
+    fs::write(dir.path().join("board.json"), &text).unwrap();
+    let names = ["Welcome.md", "Menu", "Rain plan.md"];
+    let removed = names.map(|name| trash(dir.path(), &[], name).unwrap());
+    for removed in removed.iter().rev() {
+        undo_trash(dir.path(), removed).unwrap();
+    }
+    assert_eq!(bytes(&dir), text);
+    assert_eq!(index(&dir), json!([]));
+    assert!(dir.path().join("Menu/Drinks.md").exists());
+}
+
+#[test]
+fn undoing_keeps_what_changed_since() {
+    let dir = example_copy();
+    let removed = trash(dir.path(), &[], "Welcome.md").unwrap();
+    let mut theirs = layout(&dir);
+    theirs["cards"][0]["x"] = json!(7);
+    fs::write(dir.path().join("board.json"), theirs.to_string()).unwrap();
+    fs::write(dir.path().join("Welcome.md"), "theirs").unwrap();
+    let restored = undo_trash(dir.path(), &removed).unwrap();
+
+    assert_eq!(restored.name, "Welcome (restored).md");
+    assert_eq!(layout(&dir)["cards"][0]["x"], 7);
+    assert_eq!(layout(&dir)["cards"][6]["color"], "#ffe08a");
+    let text = fs::read(dir.path().join("Welcome.md")).unwrap();
+    assert_eq!(text, b"theirs");
+    assert!(undo_trash(dir.path(), &removed).is_err());
 }

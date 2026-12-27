@@ -16,7 +16,9 @@ use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 pub use create::{clean_name, create_board, create_note, rename_board};
-pub use trash::{Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash};
+pub use trash::{
+    Removed, Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash, undo_trash,
+};
 
 const LAYOUT_FILE: &str = "board.json";
 const BYTE_ORDER_MARK: char = '\u{feff}';
@@ -331,6 +333,7 @@ fn rename_ends(line: &mut Value, from: &str, to: &str) {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
 struct Layout {
     root: Map<String, Value>,
     ends_with_newline: bool,
