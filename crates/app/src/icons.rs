@@ -13,9 +13,11 @@ gpui_kit::assets::icon_assets!(
     [
         Ban,
         Crop,
+        Heading,
         RotateCcwSquare,
         SquareCenterlineDashedHorizontal,
         SquareCenterlineDashedVertical,
+        StickyNote,
     ]
 );
 

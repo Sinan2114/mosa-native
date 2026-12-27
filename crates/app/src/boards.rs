@@ -43,6 +43,11 @@ struct Visit {
     settled: Option<u64>,
 }
 
+enum Open {
+    Colors(Entity<ColorPanel>),
+    CardMore,
+}
+
 pub struct Boards {
     root: PathBuf,
     path: Vec<String>,
@@ -58,7 +63,7 @@ pub struct Boards {
     tool: Option<Tool>,
     hovered: Option<Kind>,
     card_tools: CardTools,
-    colors: Option<Entity<ColorPanel>>,
+    open: Option<Open>,
     trash: Option<Entity<TrashPanel>>,
     viewer: Option<Entity<Viewer>>,
     image_editor: Option<Entity<ImageEditor>>,
@@ -95,7 +100,7 @@ impl Boards {
             tool: None,
             hovered: None,
             card_tools: CardTools::default(),
-            colors: None,
+            open: None,
             trash: None,
             viewer: None,
             image_editor: None,
@@ -175,7 +180,7 @@ impl Boards {
         }
         self.path = path;
         self.page = page;
-        self.colors = None;
+        self.open = None;
         if self.viewer.take().is_some() | self.image_editor.take().is_some() {
             self.focus_page(window, cx);
         }
@@ -314,10 +319,24 @@ impl Boards {
     }
 
     fn on_tool(&mut self, event: ToolEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let had_colors = !matches!(event, ToolEvent::Hover(..)) && self.colors.take().is_some();
+        let is_hover = matches!(event, ToolEvent::Hover(..));
+        let was_open = if is_hover { None } else { self.open.take() };
         match event {
-            ToolEvent::Color if had_colors => self.focus_page(window, cx),
-            ToolEvent::Color => self.open_colors(window, cx),
+            ToolEvent::Color => match was_open {
+                Some(Open::Colors(_)) => self.focus_page(window, cx),
+                _ => self.open_colors(window, cx),
+            },
+            ToolEvent::CardMore => {
+                let was_open = matches!(was_open, Some(Open::CardMore));
+                self.finish_editing(window, cx);
+                self.focus_page(window, cx);
+                self.open = (!was_open).then_some(Open::CardMore);
+            }
+            ToolEvent::Convert(convert) => {
+                if let Page::Board(canvas) = &self.page {
+                    canvas.update(cx, |canvas, cx| canvas.convert(convert, window, cx));
+                }
+            }
             ToolEvent::Hover(kind, true) => self.hovered = Some(kind),
             ToolEvent::Hover(kind, false) if self.hovered == Some(kind) => self.hovered = None,
             ToolEvent::Hover(..) => {}
@@ -352,12 +371,18 @@ impl Boards {
         cx.notify();
     }
 
+    fn finish_editing(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Page::Board(canvas) = &self.page {
+            canvas.update(cx, |canvas, cx| canvas.finish_editing(window, cx));
+        }
+    }
+
     fn open_colors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_editing(window, cx);
         let Page::Board(canvas) = &self.page else {
             return;
         };
         let canvas = canvas.clone();
-        canvas.update(cx, |canvas, cx| canvas.finish_editing(window, cx));
         let Some(tools) = canvas.read(cx).card_tools(cx) else {
             return;
         };
@@ -369,18 +394,18 @@ impl Boards {
                     panel.update(cx, |panel, cx| panel.show(*color, window, cx));
                 }
                 ColorEvent::Close => {
-                    this.colors = None;
+                    this.open = None;
                     this.focus_page(window, cx);
                 }
             }
             cx.notify();
         })
         .detach();
-        self.colors = Some(panel);
+        self.open = Some(Open::Colors(panel));
     }
 
-    fn close_colors(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" && self.colors.take().is_some() {
+    fn close_menu(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.open.take().is_some() {
             cx.stop_propagation();
             self.focus_page(window, cx);
             cx.notify();
@@ -388,20 +413,30 @@ impl Boards {
     }
 
     fn render_menu(&self, cx: &Context<Self>) -> Option<(Menu, AnyElement)> {
-        let panel = self.colors.clone()?;
+        let (menu, content) = match self.open.as_ref()? {
+            Open::Colors(panel) => (Menu::Color, panel.clone().into_any_element()),
+            Open::CardMore => {
+                let this = cx.weak_entity();
+                let on_event = move |event, window: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |this, cx| this.on_tool(event, window, cx));
+                };
+                let menu = toolbar::convert_menu(self.card_tools.convert?, on_event, cx);
+                (Menu::CardMore, menu.into_any_element())
+            }
+        };
         Some((
-            Menu::Color,
+            menu,
             div()
                 .absolute()
                 .left(toolbar::WIDTH - px(5.))
                 .top_0()
                 .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     if event.position.x > toolbar::WIDTH {
-                        this.colors = None;
+                        this.open = None;
                         cx.notify();
                     }
                 }))
-                .child(toolbar::popover(true, cx).child(panel))
+                .child(toolbar::popover(true, cx).child(content))
                 .into_any_element(),
         ))
     }
@@ -698,7 +733,7 @@ impl Render for Boards {
                 let cards = canvas.read(cx).card_tools(cx);
                 match cards {
                     Some(cards) => self.card_tools = cards,
-                    None => self.colors = None,
+                    None => self.open = None,
                 }
                 let bar = Bar {
                     cards,
@@ -727,7 +762,7 @@ impl Render for Boards {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .capture_key_down(cx.listener(Self::close_colors))
+            .capture_key_down(cx.listener(Self::close_menu))
             .child(listener.absolute().size_full())
             .child(self.render_path(cx))
             .child(
@@ -1649,6 +1684,34 @@ mod tests {
         let at = grip(&boards, "Piñata.md", cx);
         cx.simulate_click(at, Modifiers::default());
         assert!(!has_tool("Teal", cx));
+    }
+
+    #[gpui_kit::test]
+    fn notes_become_headings_and_come_back_the_same(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let read = |name| fs::read(dir.path().join(name)).unwrap();
+        let (before, text) = (layout(&dir), read("Welcome.md"));
+        let headings = || {
+            let cards = board::read(dir.path()).unwrap();
+            let heading = Some(board::Style::Heading);
+            cards.iter().filter(|card| card.style == heading).count()
+        };
+        select(&boards, &["Welcome.md", "Guest list.md"], cx);
+        use_tool("More options", cx);
+        press("Convert to Heading", cx);
+        assert_eq!(headings(), 2);
+        assert!(!has_tool("Color", cx) && !has_tool("Convert to Note", cx));
+        use_tool("More options", cx);
+        press("Convert to Note", cx);
+        assert_eq!((layout(&dir), read("Welcome.md")), (before.clone(), text));
+
+        keys("secondary-z", cx);
+        assert_eq!(headings(), 2);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+
+        select(&boards, &["Welcome.md", "Lantern.svg"], cx);
+        assert!(has_tool("Color", cx) && !has_tool("More options", cx));
     }
 
     #[gpui_kit::test]

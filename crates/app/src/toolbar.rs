@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gpui_kit::base::motion::{Easing, Transition, transition};
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -25,6 +25,8 @@ const BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16
 const NOTE_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"><path d="M5.75 5.75h20.5M5.75 10.75h20.5M5.75 15.75h18.1"/></svg>"##;
 
 const PICTURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="7.75" y="7.75" width="16.5" height="16.5" rx="2.5"/><circle cx="13" cy="13" r="1.75"/><path d="m24.25 18-3.7-3.6a1.2 1.2 0 0 0-1.7 0L9.5 23.5"/></svg>"##;
+
+const MORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16"><circle cx="9" cy="8" r="2"/><circle cx="16" cy="8" r="2"/><circle cx="23" cy="8" r="2"/></svg>"##;
 
 const EDIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.75 11.75v10.5h10.5M6.75 14.25h12v11"/><path d="M17 8.75h3.5a4 4 0 0 1 4 4v3M19.25 6 16.5 8.75l2.75 2.75"/></svg>"##;
 
@@ -56,8 +58,32 @@ pub struct Tool {
     pub is_dragged: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Convert {
+    ToHeading,
+    ToNote,
+}
+
+impl Convert {
+    fn label(self) -> &'static str {
+        match self {
+            Convert::ToHeading => "Convert to Heading",
+            Convert::ToNote => "Convert to Note",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Convert::ToHeading => "icons/heading.svg",
+            Convert::ToNote => "icons/sticky-note.svg",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CardTools {
+    pub takes_color: bool,
+    pub convert: Option<Convert>,
     pub color: Option<u32>,
     pub has_only_images: bool,
     pub can_edit_image: bool,
@@ -66,6 +92,7 @@ pub struct CardTools {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
     Color,
+    CardMore,
 }
 
 pub struct Bar {
@@ -88,6 +115,8 @@ pub enum ToolEvent {
     Create(Kind),
     AddImages,
     Color,
+    CardMore,
+    Convert(Convert),
     EditImage,
     Back,
     Trash,
@@ -139,6 +168,83 @@ pub fn draw(
                         .child(name("Trash", &colors)),
                 ),
         )
+}
+
+fn more_button(
+    label: &'static str,
+    popover: Option<Deferred>,
+    colors: &Palette,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let is_open = popover.is_some();
+    let more = button(label, colors)
+        .test_support()
+        .aria_expanded(is_open)
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(
+            div().flex().justify_center().child(
+                div()
+                    .w(px(32.))
+                    .h(px(16.))
+                    .rounded(px(4.))
+                    .bg(tile_color(is_open, colors))
+                    .child(svg().data(MORE).size_full().text_color(colors.text)),
+            ),
+        );
+    div().relative().child(more).children(popover)
+}
+
+fn tile_color(is_open: bool, colors: &Palette) -> Hsla {
+    if is_open {
+        colors.tool_tile_open
+    } else {
+        colors.tool_tile
+    }
+}
+
+pub fn convert_menu(
+    convert: Convert,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let (hover, focus) = (cx.theme().accent, palette(cx).focus);
+    let label = convert.label();
+    let item = div()
+        .id(label)
+        .role(Role::MenuItem)
+        .aria_label(label)
+        .tab_index(0)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .py(px(6.))
+        .pl(px(8.))
+        .pr(px(12.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(move |item| item.border_color(focus))
+        .hover(move |item| item.bg(hover))
+        .cursor_pointer()
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .on_click(move |_, window, cx| on_event(ToolEvent::Convert(convert), window, cx))
+        .child(
+            Icon::default()
+                .path(convert.icon())
+                .size(px(16.))
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(label)
+        .test_support();
+    div()
+        .id("card-menu")
+        .role(Role::Menu)
+        .aria_label("More options")
+        .min_w(px(224.))
+        .p(px(8.))
+        .child(item)
 }
 
 pub fn popover(has_arrow: bool, cx: &App) -> Div {
@@ -233,6 +339,7 @@ fn card_tools(
                 .child(color_icon(&tools, is_open, colors))
                 .child(name("Color", colors)),
         );
+    let more = on_event.clone();
     let edit = on_event.clone();
     let edit = button("Edit", colors)
         .test_support()
@@ -278,8 +385,18 @@ fn card_tools(
                         .group_hover("back", move |icon| icon.text_color(text)),
                 ),
         )
-        .child(div().relative().child(color).children(popover))
+        .children(
+            tools
+                .takes_color
+                .then(|| div().relative().child(color).children(popover)),
+        )
         .children(tools.can_edit_image.then_some(edit))
+        .children(tools.convert.map(|_| {
+            let popover = bar.popover(Menu::CardMore);
+            more_button("More options", popover, colors, move |window, cx| {
+                more(ToolEvent::CardMore, window, cx);
+            })
+        }))
 }
 
 fn draw_tool(
@@ -408,11 +525,7 @@ fn color_icon(tools: &CardTools, is_open: bool, colors: &Palette) -> impl IntoEl
         .w(px(32.))
         .h(px(28.))
         .rounded(px(4.))
-        .bg(if is_open {
-            colors.tool_tile_open
-        } else {
-            colors.tool_tile
-        })
+        .bg(tile_color(is_open, colors))
         .child(
             div()
                 .absolute()

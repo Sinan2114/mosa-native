@@ -23,7 +23,7 @@ use crate::images::{self, Images, Picture, Want};
 use crate::note::{HEADING_SIZE, LINE_HEIGHT, Print, TEXT_SIZE, draw_line};
 use crate::saver::{File, Saver};
 use crate::theme::{self, HEADING_FONT, Paper, ink_on, palette};
-use crate::toolbar::{CardTools, Kind};
+use crate::toolbar::{CardTools, Convert, Kind};
 
 const CARD_WIDTH: f64 = 300.0;
 const BOARD_WIDTH: f64 = 144.0;
@@ -493,14 +493,40 @@ impl Canvas {
 
     pub fn card_tools(&self, cx: &App) -> Option<CardTools> {
         let mut colored = self.selected_cards().filter(|card| card.takes_color());
-        let first = colored.next()?;
-        let color = first.place.color;
+        let first = colored.next();
+        let color = first.and_then(|card| card.place.color);
         let is_same = colored.all(|card| card.place.color == color);
-        Some(CardTools {
+        let convert = self.conversion();
+        (first.is_some() || convert.is_some()).then(|| CardTools {
+            takes_color: first.is_some(),
+            convert,
             color: color.filter(|_| is_same),
             has_only_images: self.selected_cards().all(|card| card.image.is_some()),
             can_edit_image: self.selected_image(cx).is_some(),
         })
+    }
+
+    fn conversion(&self) -> Option<Convert> {
+        self.selected_cards().next()?;
+        if self.selected_cards().all(Placed::is_heading) {
+            return Some(Convert::ToNote);
+        }
+        let is_plain = |card: &Placed| card.is_note && card.style().is_none();
+        let are_plain = self.selected_cards().all(is_plain);
+        are_plain.then_some(Convert::ToHeading)
+    }
+
+    pub fn convert(&mut self, convert: Convert, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conversion() != Some(convert) {
+            return;
+        }
+        let names = self.selected_cards().map(|card| card.name.clone());
+        let style = match convert {
+            Convert::ToHeading => Some(Style::Heading),
+            Convert::ToNote => None,
+        };
+        let names = names.collect();
+        self.change(names, |place| place.style = style, window, cx);
     }
 
     pub fn recolor(&mut self, color: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
