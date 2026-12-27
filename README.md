@@ -76,7 +76,8 @@ On the start screen:
 | `Enter`, or a click on a project | Opens it in its own window                  |
 | The three dots of a project      | Show its folder, or take it off the list    |
 
-Taking a project off the list never touches its files.
+Taking a project off the list never touches its files. Several projects can be open at once, each
+in its own window. Choosing one that is already open shows its window.
 
 The list is stored with the data of the app, never inside the boards. On Windows it is in
 `%LOCALAPPDATA%\mosa-native\recent.json`.
@@ -93,6 +94,7 @@ On a board:
 | Double click a note              | Edits its text                              |
 | Double click a board             | Opens it                                    |
 | Click a name in the path         | Goes back to that board                     |
+| `Ctrl` + `O`, or the folder icon | Opens another project                       |
 | `Escape`, or a click outside it  | Stops editing                               |
 
 The path at the top, such as `Home / Menu`, starts at the folder that was opened. The app never

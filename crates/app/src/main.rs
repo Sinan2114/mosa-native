@@ -25,15 +25,15 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let recent_file = recent::default_file();
+            windows::init(recent::default_file(), cx);
             let Some(folder) = folder else {
-                windows::open_start(recent_file, None, cx);
+                windows::open_start(None, cx);
                 return;
             };
             let folder = absolute(&folder).unwrap_or(folder);
             cx.spawn(async move |cx| {
-                if let Err(problem) = windows::open_folder(folder, recent_file.clone(), cx).await {
-                    cx.update(|cx| windows::open_start(recent_file, Some(problem), cx));
+                if let Err(problem) = windows::open_folder(folder, cx).await {
+                    cx.update(|cx| windows::open_start(Some(problem), cx));
                 }
             })
             .detach();
