@@ -10,6 +10,7 @@ board = { path = "../board" }
 gpui-kit = "1.1"
 
 [dev-dependencies]
+tempfile = "3"
 gpui-kit = { version = "1.1", features = ["test-support"] }
 
 [lints]

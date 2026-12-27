@@ -1,9 +1,12 @@
-use board::{Card, Content};
+use std::path::PathBuf;
+
+use board::{Card, Content, Move};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::geometry::{Area, Spot, View, free_spot};
+use crate::saver::Saver;
 
 const CARD_WIDTH: f64 = 300.0;
 const PADDING: f64 = 12.0;
@@ -14,6 +17,7 @@ const WHEEL_LINE: Pixels = px(20.);
 const ZOOM_SPEED: f64 = 0.003;
 
 struct Placed {
+    name: String,
     text: SharedString,
     is_note: bool,
     spot: Spot,
@@ -25,10 +29,11 @@ impl Placed {
     fn new(card: Card) -> Self {
         let (text, is_note) = match card.content {
             Content::Note(text) => (text.trim_end().replace("\r\n", "\n"), true),
-            Content::Other => (card.name, false),
+            Content::Other => (card.name.clone(), false),
         };
         let (x, y) = card.position.unwrap_or_default();
         Self {
+            name: card.name,
             text: text.into(),
             is_note,
             spot: Spot { x, y },
@@ -57,6 +62,7 @@ impl Placed {
 
 struct Drag {
     index: usize,
+    started_at: Spot,
     grabbed_at: Spot,
     cursor: Point<Pixels>,
 }
@@ -66,10 +72,16 @@ pub struct Canvas {
     view: View,
     origin: Point<Pixels>,
     drag: Option<Drag>,
+    saver: Entity<Saver>,
 }
 
 impl Canvas {
-    pub fn new(cards: Vec<Card>, window: &Window) -> Self {
+    pub fn new(
+        folder: PathBuf,
+        cards: Vec<Card>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let has_spot: Vec<_> = cards.iter().map(|card| card.position.is_some()).collect();
         let mut cards: Vec<_> = cards.into_iter().map(Placed::new).collect();
         let (mut taken, mut loose) = (Vec::new(), Vec::new());
@@ -96,12 +108,25 @@ impl Canvas {
             card.spot = free_spot(&taken, visible, area.w, area.h);
             taken.push(card.guessed_area());
         }
+        let saver = cx.new(|_| Saver::new(folder));
+        cx.observe(&saver, |_, _, cx| cx.notify()).detach();
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.close(window, cx))
+                .unwrap_or(true)
+        });
         Self {
             cards,
             view,
             origin: Point::default(),
             drag: None,
+            saver,
         }
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.drop_card(window, cx);
+        self.saver.update(cx, |saver, cx| saver.close(window, cx))
     }
 
     fn on_canvas(&self, position: Point<Pixels>) -> Spot {
@@ -129,6 +154,7 @@ impl Canvas {
         let spot = self.cards[index].spot;
         self.drag = Some(Drag {
             index,
+            started_at: spot,
             grabbed_at: Spot {
                 x: cursor.x - spot.x,
                 y: cursor.y - spot.y,
@@ -158,29 +184,42 @@ impl Canvas {
         }
     }
 
-    fn drop_card(&mut self) {
-        self.drag = None;
+    fn drop_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        let card = &self.cards[drag.index];
+        if card.spot == drag.started_at {
+            return;
+        }
+        let moved = Move {
+            name: card.name.clone(),
+            x: card.spot.x as i64,
+            y: card.spot.y as i64,
+        };
+        self.saver
+            .update(cx, |saver, cx| saver.save(moved, window, cx));
     }
 
     fn listen_to_mouse(this: &Entity<Self>, window: &mut Window) {
         let entity = this.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
                 entity.update(cx, |this, cx| {
                     if event.dragging() {
                         this.drag_to(event.position, cx);
                     } else {
-                        this.drop_card();
+                        this.drop_card(window, cx);
                     }
                 });
             }
         });
         let entity = this.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                 entity.update(cx, |this, cx| {
                     this.drag_to(event.position, cx);
-                    this.drop_card();
+                    this.drop_card(window, cx);
                 });
             }
         });
@@ -241,6 +280,16 @@ impl Render for Canvas {
                 .size_full(),
             )
             .children((0..self.cards.len()).map(|index| self.render_card(index, cx)))
+            .children(self.saver.read(cx).problem().map(|problem| {
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .w_full()
+                    .p_3()
+                    .bg(cx.theme().danger)
+                    .text_color(cx.theme().danger_foreground)
+                    .child(format!("Your last moves are not saved. {problem}"))
+            }))
     }
 }
 
@@ -264,8 +313,9 @@ mod tests {
 
     fn open(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
+        let folder = PathBuf::from("no such folder");
         let cards = vec![card("Below.md", 0.0, 0.0), card("Above.md", 100.0, 20.0)];
-        let (canvas, cx) = cx.add_window_view(|window, _| Canvas::new(cards, window));
+        let (canvas, cx) = cx.add_window_view(|window, cx| Canvas::new(folder, cards, window, cx));
         cx.update(|window, cx| window.render_frame(cx));
         (canvas, cx)
     }

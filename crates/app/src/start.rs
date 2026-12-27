@@ -58,7 +58,10 @@ impl Start {
             let (folder, cards) = reading.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match cards {
-                    Ok(cards) => this.board = Some(cx.new(|_| Canvas::new(cards, window))),
+                    Ok(cards) => {
+                        let board = cx.new(|cx| Canvas::new(folder, cards, window, cx));
+                        this.board = Some(board);
+                    }
                     Err(error) => {
                         let folder = folder.display();
                         this.problem = Some(format!("Could not open {folder}: {error}").into());

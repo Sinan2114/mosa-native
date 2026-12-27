@@ -2,6 +2,7 @@
 
 mod canvas;
 mod geometry;
+mod saver;
 mod start;
 
 use std::env;
