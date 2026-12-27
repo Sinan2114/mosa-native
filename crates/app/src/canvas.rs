@@ -145,6 +145,9 @@ impl Placed {
     fn sit(&mut self, seat: Seat) {
         self.spot = seat.spot;
         self.place = seat.place;
+        if let Some(image) = &mut self.image {
+            image.edit = seat.place.edit;
+        }
         if self.look.is_none() {
             self.width = seat.place.width.unwrap_or(CARD_WIDTH);
             self.height = seat.place.height.filter(|_| self.image.is_none());
@@ -185,7 +188,8 @@ impl Placed {
         };
         let title = image.title.as_ref();
         let caption = title.map(|title| lines(title, CAPTION_SIDE) + CAPTION_TOP + CAPTION_BOTTOM);
-        self.width * image.height / image.width + caption.unwrap_or_default()
+        let (width, height) = image.seen_size();
+        self.width * height / width + caption.unwrap_or_default()
     }
 
     fn guessed_area(&self) -> Area {
@@ -1588,8 +1592,9 @@ impl Canvas {
                 };
                 let card = &mut self.cards[*index];
                 if let Some(image) = &card.image {
+                    let (seen_width, seen_height) = image.seen_size();
                     let across = cursor.x - drag.from.x;
-                    let down = (cursor.y - drag.from.y) * image.width / image.height;
+                    let down = (cursor.y - drag.from.y) * seen_width / seen_height;
                     let by = match side {
                         Side::Right => across,
                         Side::Bottom => down,
@@ -1965,7 +1970,8 @@ fn draw_picture(card: &Placed, picture: Picture, is_selected: bool, zoom: f64, c
         return div();
     };
     let size = |element: Div| {
-        let height = card.width * image.height / image.width;
+        let (width, height) = image.seen_size();
+        let height = card.width * height / width;
         element.w(scaled(card.width)).h(scaled(height))
     };
     let shown = match picture {
@@ -1973,11 +1979,7 @@ fn draw_picture(card: &Placed, picture: Picture, is_selected: bool, zoom: f64, c
             return card_box(card, None, zoom, cx).relative().children(ring);
         }
         Picture::Loading => size(div()).bg(cx.theme().secondary),
-        Picture::Ready(data) => size(div()).child(
-            img(ImageSource::Render(data))
-                .size_full()
-                .object_fit(ObjectFit::Fill),
-        ),
+        Picture::Ready(data) => size(div()).child(images::draw(data, &image.edit)),
     };
     let caption = image.title.clone().map(|title| {
         div()

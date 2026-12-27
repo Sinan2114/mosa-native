@@ -25,7 +25,7 @@ const FAILURE_TIME: Duration = Duration::from_secs(8);
 pub struct CloseViewer;
 
 struct Frame {
-    image: Image,
+    size: (f64, f64),
     window: Size<Pixels>,
     fit: f64,
     real: f64,
@@ -94,7 +94,7 @@ impl Viewer {
     fn frame(&self, window: &Window, cx: &App) -> Option<Frame> {
         let (_, image) = self.image(cx)?;
         let pixel = 1.0 / f64::from(window.scale_factor());
-        Some(Frame::new(image, window.viewport_size(), pixel))
+        Some(Frame::new(&image, window.viewport_size(), pixel))
     }
 
     fn zoom_to(
@@ -229,15 +229,12 @@ impl Viewer {
     fn render_image(
         &self,
         path: &Path,
+        image: &Image,
         area: Area,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let shown = match self.picture(path, cx) {
-            Picture::Ready(data) => Some(
-                img(ImageSource::Render(data))
-                    .size_full()
-                    .object_fit(ObjectFit::Fill),
-            ),
+            Picture::Ready(data) => Some(images::draw(data, &image.edit)),
             _ => None,
         };
         let viewer = cx.weak_entity();
@@ -376,10 +373,11 @@ fn spot(at: Point<Pixels>) -> Spot {
 }
 
 impl Frame {
-    fn new(image: Image, window: Size<Pixels>, pixel: f64) -> Self {
+    fn new(image: &Image, window: Size<Pixels>, pixel: f64) -> Self {
+        let size = image.seen_size();
         let (width, height) = (f64::from(window.width), f64::from(window.height));
-        let across = (width - 2.0 * SIDE).max(1.0) / image.width;
-        let down = (height - TOP - BOTTOM).max(1.0) / image.height;
+        let across = (width - 2.0 * SIDE).max(1.0) / size.0;
+        let down = (height - TOP - BOTTOM).max(1.0) / size.1;
         let room = across.min(down);
         let (fit, real) = if image.is_vector {
             (room, room)
@@ -387,7 +385,7 @@ impl Frame {
             (room.min(pixel), pixel)
         };
         Self {
-            image,
+            size,
             window,
             fit,
             real,
@@ -408,7 +406,7 @@ impl Frame {
 
     fn area(&self, zoomed: Option<Zoomed>) -> Area {
         let scale = zoomed.map_or(self.fit, |zoomed| zoomed.scale);
-        let (w, h) = (self.image.width * scale, self.image.height * scale);
+        let (w, h) = (self.size.0 * scale, self.size.1 * scale);
         let center = self.center();
         let middle = Spot {
             x: center.x - w / 2.0,
@@ -444,7 +442,7 @@ impl Frame {
         let scale = scale.min(self.largest());
         let area = self.area(from);
         let at = at.unwrap_or_else(|| self.center());
-        let factor = scale * self.image.width / area.w;
+        let factor = scale * self.size.0 / area.w;
         let corner = Spot {
             x: at.x - (at.x - area.x) * factor,
             y: at.y - (at.y - area.y) * factor,
@@ -459,7 +457,7 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pixels = f64::from(window.scale_factor());
         let shown = self.image(cx).map(|(path, image)| {
-            let frame = Frame::new(image.clone(), window.viewport_size(), 1.0 / pixels);
+            let frame = Frame::new(&image, window.viewport_size(), 1.0 / pixels);
             self.zoomed = self.zoomed.and_then(|zoomed| frame.settle(zoomed));
             let area = frame.area(self.zoomed);
             let want = Want::new(path.clone(), &image, area.w * pixels);
@@ -468,7 +466,7 @@ impl Render for Viewer {
                 .update(cx, |images, cx| images.show(vec![want], plays, cx));
             div()
                 .size_full()
-                .child(self.render_image(&path, area, cx))
+                .child(self.render_image(&path, &image, area, cx))
                 .child(self.render_tools(&frame, cx))
         });
         let listening = cx.entity();
@@ -525,7 +523,7 @@ mod tests {
             is_vector,
             stamp: (None, 0),
         };
-        Frame::new(image, size(px(1120.), px(728.)), 1.0)
+        Frame::new(&image, size(px(1120.), px(728.)), 1.0)
     }
 
     #[test]

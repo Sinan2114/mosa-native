@@ -8,11 +8,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
-use board::{Image, Stamp};
+use board::{Crop, Edit, Image, Stamp};
+use gpui_kit::prelude::*;
 use gpui_kit::*;
 use image::codecs::gif::GifDecoder;
 use image::metadata::Orientation;
-use image::{AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageReader, RgbaImage};
+use image::{
+    AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageReader, RgbaImage, imageops,
+};
 
 const LOADERS: usize = 3;
 const CACHE: usize = if cfg!(test) { 1 << 20 } else { 64 << 20 };
@@ -27,7 +30,61 @@ pub struct Want {
     stamp: Stamp,
     size: (f64, f64),
     is_vector: bool,
+    turn: Turn,
     level: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Turn {
+    degrees: u16,
+    flip: bool,
+}
+
+impl Turn {
+    fn of(edit: &Edit) -> Self {
+        Self {
+            degrees: edit.rotate,
+            flip: edit.flip,
+        }
+    }
+
+    fn after(self, shown: Self) -> Self {
+        let back = if self.flip == shown.flip {
+            360 - shown.degrees
+        } else {
+            shown.degrees
+        };
+        Self {
+            degrees: (self.degrees + back) % 360,
+            flip: self.flip != shown.flip,
+        }
+    }
+
+    fn apply(self, mut pixels: RgbaImage) -> RgbaImage {
+        if self.flip {
+            imageops::flip_horizontal_in_place(&mut pixels);
+        }
+        match self.degrees {
+            90 => imageops::rotate90(&pixels),
+            180 => imageops::rotate180(&pixels),
+            270 => imageops::rotate270(&pixels),
+            _ => pixels,
+        }
+    }
+
+    fn draw(self, image: Arc<RenderImage>) -> Arc<RenderImage> {
+        if self == Self::default() {
+            return image;
+        }
+        let size = image.size(0);
+        let (width, height) = (i32::from(size.width), i32::from(size.height));
+        let bytes = image.as_bytes(0).map(<[u8]>::to_vec);
+        let pixels =
+            bytes.and_then(|bytes| RgbaImage::from_raw(width as u32, height as u32, bytes));
+        pixels.map_or(image, |pixels| {
+            Arc::new(RenderImage::new(vec![Frame::new(self.apply(pixels))]))
+        })
+    }
 }
 
 impl Want {
@@ -37,9 +94,27 @@ impl Want {
             stamp: image.stamp,
             size: (image.width, image.height),
             is_vector: image.is_vector,
-            level: level(image, width),
+            turn: Turn::of(&image.edit),
+            level: level(image, whole_width(image, width)),
         }
     }
+}
+
+fn whole_width(image: &Image, seen: f64) -> f64 {
+    seen * image.width / image.seen_size().0
+}
+
+pub fn draw(data: Arc<RenderImage>, edit: &Edit) -> Div {
+    let Crop { x, y, w, h } = edit.seen();
+    let share = |part: f64, whole: f64| relative((part / whole) as f32);
+    let image = img(ImageSource::Render(data))
+        .absolute()
+        .left(share(-x, w))
+        .top(share(-y, h))
+        .w(share(1.0, w))
+        .h(share(1.0, h))
+        .object_fit(ObjectFit::Fill);
+    div().relative().size_full().overflow_hidden().child(image)
 }
 
 fn level(image: &Image, width: f64) -> u32 {
@@ -145,6 +220,14 @@ impl Images {
                     slot.picture = Picture::Loading;
                 }
             }
+            if slot.want.turn != want.turn {
+                slot.loading = None;
+                slot.player = None;
+                if let Picture::Ready(image) = &slot.picture {
+                    let turn = want.turn.after(slot.want.turn);
+                    slot.picture = Picture::Ready(turn.draw(image.clone()));
+                }
+            }
             slot.want = want;
             slot.is_wanted = true;
             slot.last_wanted = self.turn;
@@ -174,8 +257,8 @@ impl Images {
             let player = slot.player.get_or_insert_with(|| {
                 let (sender, shots) = async_channel::bounded(1);
                 let level = Arc::new(AtomicU32::new(want.level));
-                let (path, size, asked) = (path.clone(), want.size, level.clone());
-                thread::spawn(move || read_shots(&path, size, &asked, &sender));
+                let (want, asked) = (want.clone(), level.clone());
+                thread::spawn(move || read_shots(&want, &asked, &sender));
                 Player {
                     shots,
                     level,
@@ -227,6 +310,7 @@ impl Images {
             let Want {
                 size,
                 is_vector,
+                turn,
                 level,
                 ..
             } = slot.want;
@@ -234,11 +318,12 @@ impl Images {
             slot.loading = Some(cx.spawn(async move |this, cx| {
                 let file = path.clone();
                 let loading = cx.background_spawn(async move {
-                    if is_vector {
+                    let loaded = if is_vector {
                         draw_vector(&file, level, &renderer)
                     } else {
                         read_pixels(&file, size, level)
-                    }
+                    };
+                    loaded.map(|image| turn.draw(image))
                 });
                 let loaded = loading.await;
                 let _ = this.update(cx, |this, cx| {
@@ -301,12 +386,28 @@ pub fn copy(path: &Path, image: &Image, renderer: &SvgRenderer) -> Result<(), St
 }
 
 fn whole(path: &Path, image: &Image, renderer: &SvgRenderer) -> Option<RgbaImage> {
+    let pixels = Turn::of(&image.edit).apply(original(path, image, renderer)?);
+    let Some(_) = image.edit.crop else {
+        return Some(pixels);
+    };
+    let Crop { x, y, w, h } = image.edit.seen();
+    let cut = |start: f64, size: f64, whole: u32| {
+        let at = |share: f64| (share * f64::from(whole)).round() as u32;
+        let start = at(start).min(whole - 1);
+        (start, at(size).clamp(1, whole - start))
+    };
+    let ((x, width), (y, height)) = (cut(x, w, pixels.width()), cut(y, h, pixels.height()));
+    Some(imageops::crop_imm(&pixels, x, y, width, height).to_image())
+}
+
+fn original(path: &Path, image: &Image, renderer: &SvgRenderer) -> Option<RgbaImage> {
     if !image.is_vector {
         let (mut pixels, orientation) = decode(path)?;
         pixels.apply_orientation(orientation);
         return Some(pixels.into_rgba8());
     }
-    let growth = COPIED_VECTOR / image.width.max(image.height);
+    let (seen_width, seen_height) = image.seen_size();
+    let growth = COPIED_VECTOR / seen_width.max(seen_height);
     let width = level(image, image.width * growth.max(1.0));
     let drawing = draw_vector(path, width, renderer)?;
     let size = drawing.size(0);
@@ -324,8 +425,8 @@ fn is_gif(path: &Path) -> bool {
         .is_some_and(|end| end.eq_ignore_ascii_case("gif"))
 }
 
-fn read_shots(path: &Path, natural: (f64, f64), level: &AtomicU32, shots: &Sender<Shot>) {
-    let Ok(bytes) = fs::read(path) else {
+fn read_shots(want: &Want, level: &AtomicU32, shots: &Sender<Shot>) {
+    let Ok(bytes) = fs::read(&want.path) else {
         return;
     };
     loop {
@@ -338,9 +439,9 @@ fn read_shots(path: &Path, natural: (f64, f64), level: &AtomicU32, shots: &Sende
             if delay < SHORTEST_DELAY {
                 delay = USUAL_DELAY;
             }
-            let scale = scale(natural, level.load(Ordering::Relaxed));
+            let scale = scale(want.size, level.load(Ordering::Relaxed));
             let image = shrink(frame.into_buffer().into(), scale);
-            let shot = (render_image(image.into_rgba8()), delay);
+            let shot = (want.turn.draw(render_image(image.into_rgba8())), delay);
             if shots.send_blocking(shot).is_err() {
                 return;
             }
@@ -475,6 +576,58 @@ mod tests {
         assert_eq!(level(&image, 9000.0), 4096);
     }
 
+    fn corners() -> RgbaImage {
+        RgbaImage::from_fn(4, 2, |x, y| Rgba([x as u8 * 50, y as u8 * 100, 7, 255]))
+    }
+
+    fn edits() -> impl Iterator<Item = Edit> {
+        [0, 90, 180, 270].into_iter().flat_map(|rotate| {
+            [false, true].map(|flip| Edit {
+                rotate,
+                flip,
+                crop: None,
+            })
+        })
+    }
+
+    #[test]
+    fn a_turned_picture_can_be_turned_again() {
+        for shown in edits() {
+            for wanted in edits() {
+                let (shown, wanted) = (Turn::of(&shown), Turn::of(&wanted));
+                let again = wanted.after(shown).apply(shown.apply(corners()));
+                assert_eq!(again, wanted.apply(corners()), "{shown:?} {wanted:?}");
+            }
+        }
+        let turn = Turn {
+            degrees: 90,
+            flip: true,
+        };
+        let turned = turn.apply(corners());
+        assert_eq!(turned.dimensions(), (2, 4));
+        assert_eq!(turned.get_pixel(1, 0), corners().get_pixel(3, 0));
+        assert_eq!(turned.get_pixel(0, 3), corners().get_pixel(0, 1));
+    }
+
+    #[gpui_kit::test]
+    fn an_edited_image_is_copied_as_it_is_seen(cx: &mut TestAppContext) {
+        let renderer = cx.update(|cx| cx.svg_renderer());
+        let dir = tempfile::tempdir().unwrap();
+        let photo = RgbaImage::from_fn(40, 20, |x, y| Rgba([x as u8, y as u8, 9, 255]));
+        photo.save(dir.path().join("photo.png")).unwrap();
+        let layout = r#"{ "cards": [{ "name": "photo.png", "rotate": 90, "flip": true,
+            "crop": { "x": 0.25, "y": 0.5, "w": 0.5, "h": 0.25 } }] }"#;
+        fs::write(dir.path().join("board.json"), layout).unwrap();
+        let cards = board::read(dir.path()).unwrap();
+        let board::Content::Image(image) = &cards[0].content else {
+            panic!("it is an image");
+        };
+        let copied = whole(&dir.path().join("photo.png"), image, &renderer).unwrap();
+        assert_eq!(copied.dimensions(), (5, 20));
+        assert_eq!(copied.get_pixel(4, 0).0, [29, 10, 9, 255]);
+        assert_eq!(copied.get_pixel(0, 19).0, [10, 14, 9, 255]);
+    }
+
     fn width(images: &Entity<Images>, path: &Path, cx: &TestAppContext) -> i32 {
         images.read_with(cx, |images, _| match images.picture(path) {
             Picture::Ready(image) => image.size(0).width.into(),
@@ -516,6 +669,30 @@ mod tests {
             assert!(matches!(images.picture(&path), Picture::Failed));
             assert!(images.is_settled());
         });
+    }
+
+    #[gpui_kit::test]
+    fn an_edited_image_loads_the_detail_it_shows(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.png");
+        RgbImage::new(1600, 800).save(&path).unwrap();
+        let images = cx.new(|_| Images::default());
+        let show = |edit: &str, cx: &mut TestAppContext| {
+            let layout = format!(r#"{{ "cards": [{{ "name": "photo.png"{edit} }}] }}"#);
+            fs::write(dir.path().join("board.json"), layout).unwrap();
+            let wants = vec![want(dir.path(), "photo.png", 200.0)];
+            images.update(cx, |images, cx| images.show(wants, false, cx));
+        };
+        show("", cx);
+        cx.run_until_parked();
+        assert_eq!(width(&images, &path, cx), 200);
+        show(r#", "rotate": 90"#, cx);
+        assert_eq!(width(&images, &path, cx), 100);
+        cx.run_until_parked();
+        assert_eq!(width(&images, &path, cx), 200);
+        show(r#", "crop": { "x": 0, "y": 0, "w": 0.25, "h": 1 }"#, cx);
+        cx.run_until_parked();
+        assert_eq!(width(&images, &path, cx), 800);
     }
 
     #[gpui_kit::test]
