@@ -36,6 +36,8 @@ const CARET_MARGIN: Pixels = px(24.);
 const ZOOM_SPEED: f64 = 0.003;
 const SELECTION_WIDTH: Pixels = px(2.);
 const CLICK_DISTANCE: f64 = 3.0;
+const NUDGE: f64 = 5.0;
+const BIG_NUDGE: f64 = 20.0;
 const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(250);
 
 struct Placed {
@@ -158,12 +160,18 @@ pub struct RenamedBoard {
 struct Drag {
     from: Spot,
     cursor: Point<Pixels>,
+    adds: bool,
     action: Action,
 }
 
 enum Action {
-    Move { index: usize, started_at: Spot },
-    Select { before: HashSet<String> },
+    Move {
+        pressed: usize,
+        started_at: Vec<(usize, Spot)>,
+    },
+    Select {
+        before: HashSet<String>,
+    },
 }
 
 struct Editing {
@@ -373,12 +381,15 @@ impl Canvas {
                 self.selected.remove(name);
             } else {
                 self.selected.insert(name.clone());
+                self.grab(index, event);
             }
             cx.notify();
             return;
         }
         self.may_name = event.click_count == 1 && was_selected && self.selected.len() == 1;
-        self.select_only(index);
+        if !was_selected || event.click_count == 2 {
+            self.select_only(index);
+        }
         if event.click_count == 2 && self.cards[index].is_note {
             window.prevent_default();
             self.open_note(index, event.position, window, cx);
@@ -457,10 +468,17 @@ impl Canvas {
             cx.notify();
             return;
         }
-        if modifiers.modified() {
+        let is_shifted = *modifiers == Modifiers::shift();
+        if modifiers.modified() && !is_shifted {
             return;
         }
+        let step = if is_shifted { BIG_NUDGE } else { NUDGE };
         match key.as_str() {
+            "left" => self.nudge(-step, 0.0, window, cx),
+            "right" => self.nudge(step, 0.0, window, cx),
+            "up" => self.nudge(0.0, -step, window, cx),
+            "down" => self.nudge(0.0, step, window, cx),
+            _ if is_shifted => {}
             "delete" | "backspace" => self.trash_selected(window, cx),
             "escape" => {
                 self.drop_drag(window, cx);
@@ -469,6 +487,38 @@ impl Canvas {
             }
             _ => {}
         }
+    }
+
+    fn nudge(&mut self, dx: f64, dy: f64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_some() {
+            return;
+        }
+        for (index, spot) in self.selected_spots() {
+            self.cards[index].spot = spot.moved(dx, dy);
+            self.save_spot(index, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn selected_spots(&self) -> Vec<(usize, Spot)> {
+        let cards = self.cards.iter().enumerate();
+        cards
+            .filter(|(_, card)| self.selected.contains(&card.name))
+            .map(|(index, card)| (index, card.spot))
+            .collect()
+    }
+
+    fn save_spot(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let card = &self.cards[index];
+        let moved = Move {
+            name: card.name.clone(),
+            x: card.spot.x as i64,
+            y: card.spot.y as i64,
+            ..Default::default()
+        };
+        self.saver.update(cx, |saver, cx| {
+            saver.save_move(&self.folder, moved, window, cx)
+        });
     }
 
     fn trash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -786,14 +836,18 @@ impl Canvas {
     }
 
     fn grab(&mut self, index: usize, event: &MouseDownEvent) {
-        let started_at = self.cards[index].spot;
-        self.start_drag(event, Action::Move { index, started_at });
+        let action = Action::Move {
+            pressed: index,
+            started_at: self.selected_spots(),
+        };
+        self.start_drag(event, action);
     }
 
     fn start_drag(&mut self, event: &MouseDownEvent, action: Action) {
         self.drag = Some(Drag {
             from: self.view.to_canvas(self.on_canvas(event.position)),
             cursor: event.position,
+            adds: adds_to_selection(event),
             action,
         });
     }
@@ -823,11 +877,12 @@ impl Canvas {
         };
         let cursor = self.view.to_canvas(self.on_canvas(drag.cursor));
         match &drag.action {
-            Action::Move { index, started_at } => {
-                self.cards[*index].spot = Spot {
-                    x: (started_at.x + cursor.x - drag.from.x).round(),
-                    y: (started_at.y + cursor.y - drag.from.y).round(),
-                };
+            Action::Move { started_at, .. } => {
+                let dx = (cursor.x - drag.from.x).round();
+                let dy = (cursor.y - drag.from.y).round();
+                for (index, spot) in started_at {
+                    self.cards[*index].spot = spot.moved(dx, dy);
+                }
             }
             Action::Select { before } => {
                 let area = Area::between(drag.from, cursor);
@@ -846,22 +901,25 @@ impl Canvas {
             return;
         };
         cx.notify();
-        let Action::Move { index, started_at } = drag.action else {
+        let Action::Move {
+            pressed,
+            started_at,
+        } = drag.action
+        else {
             return;
         };
-        let card = &self.cards[index];
-        if card.spot == started_at {
+        let is_still = started_at
+            .iter()
+            .all(|(index, spot)| self.cards[*index].spot == *spot);
+        if is_still {
+            if !drag.adds {
+                self.select_only(pressed);
+            }
             return;
         }
-        let moved = Move {
-            name: card.name.clone(),
-            x: card.spot.x as i64,
-            y: card.spot.y as i64,
-            ..Default::default()
-        };
-        self.saver.update(cx, |saver, cx| {
-            saver.save_move(&self.folder, moved, window, cx)
-        });
+        for (index, _) in started_at {
+            self.save_spot(index, window, cx);
+        }
     }
 
     fn listen_to_mouse(this: &Entity<Self>, window: &mut Window) {
@@ -1561,6 +1619,33 @@ mod tests {
             names.sort();
             names
         })
+    }
+
+    #[gpui_kit::test]
+    fn selected_cards_move_together(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_three(cx);
+        let spots = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let cards = board::read(dir.path()).unwrap();
+            let saved: Vec<_> = cards.iter().map(|card| card.position.unwrap()).collect();
+            let shown: Vec<_> = (0..3).map(|index| spot(&canvas, index, cx)).collect();
+            assert_eq!(saved, shown);
+            shown
+        };
+        let (a, b) = (point(px(60.), px(60.)), point(px(60.), px(160.)));
+        cx.simulate_click(a, Modifiers::default());
+        cx.simulate_click(b, Modifiers::shift());
+        cx.simulate_modifiers_change(Modifiers::default());
+        cx.update(|window, cx| window.drag(b, b + point(px(33.), px(-7.)), cx));
+        assert_eq!(spots(cx), [(33.0, -7.0), (33.0, 93.0), (0.0, 200.0)]);
+
+        cx.simulate_keystrokes("right down shift-left shift-up");
+        assert_eq!(spots(cx), [(18.0, -22.0), (18.0, 78.0), (0.0, 200.0)]);
+
+        cx.simulate_click(b, Modifiers::default());
+        assert_eq!(selected(&canvas, cx), ["B.md"]);
+        cx.simulate_keystrokes("escape right");
+        assert_eq!(spots(cx), [(18.0, -22.0), (18.0, 78.0), (0.0, 200.0)]);
     }
 
     #[gpui_kit::test]

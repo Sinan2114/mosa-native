@@ -9,6 +9,18 @@ pub struct Spot {
     pub y: f64,
 }
 
+impl Spot {
+    pub fn moved(self, dx: f64, dy: f64) -> Self {
+        if (dx, dy) == (0.0, 0.0) {
+            return self;
+        }
+        Self {
+            x: (self.x + dx).round(),
+            y: (self.y + dy).round(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
     pub x: f64,
