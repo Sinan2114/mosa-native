@@ -310,9 +310,34 @@ impl Boards {
                 self.trash = None;
                 self.create(kind, None, window, cx);
             }
+            ToolEvent::AddImages => self.choose_images(window, cx),
             ToolEvent::Trash => self.toggle_trash(window, cx),
         }
         cx.notify();
+    }
+
+    fn choose_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx);
+        self.trash = None;
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let canvas = canvas.downgrade();
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let answer = answer.await;
+            let _ = canvas.update_in(cx, |canvas, window, cx| match answer {
+                Ok(Ok(Some(files))) => canvas.add_files(files, canvas.center(), window, cx),
+                Ok(Err(error)) => canvas.warn(format!("Could not choose an image: {error}"), cx),
+                _ => {}
+            });
+        })
+        .detach();
     }
 
     fn toggle_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1116,6 +1141,33 @@ mod tests {
             window.render_frame(cx);
             window.find(label).bounds().center()
         })
+    }
+
+    #[gpui_kit::test]
+    fn the_image_tool_adds_what_was_chosen_in_the_middle(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let outside = tempfile::tempdir().unwrap();
+        let photo = outside.path().join("photo.png");
+        image::RgbImage::new(60, 40).save(&photo).unwrap();
+        let at = tool("Add image", cx);
+        cx.simulate_click(at, Modifiers::default());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.multiple && options.files && !options.directories);
+            Some(vec![photo.clone()])
+        });
+        settle(cx);
+        assert!(dir.path().join("photo.png").exists());
+        let center = boards.read_with(cx, |boards, cx| match &boards.page {
+            Page::Board(canvas) => {
+                let canvas = canvas.read(cx);
+                canvas.center() - canvas.grip("photo.png") + point(px(10.), px(10.))
+            }
+            Page::Problem(problem) => panic!("{problem}"),
+        });
+        assert!(
+            (center - point(px(150.), px(40.))).magnitude() < 1.5,
+            "{center:?}"
+        );
     }
 
     fn drag_tool(label: &'static str, to: Point<Pixels>, cx: &mut VisualTestContext) {
