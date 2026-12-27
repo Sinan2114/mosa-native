@@ -3,7 +3,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Board, Card, Content, Error, Move};
+use board::{Board, Card, Content, Error, Height, Move};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
@@ -36,6 +36,12 @@ const CARET_MARGIN: Pixels = px(24.);
 const ZOOM_SPEED: f64 = 0.003;
 const SELECTION_WIDTH: Pixels = px(2.);
 const CLICK_DISTANCE: f64 = 3.0;
+const MIN_WIDTH: f64 = 160.0;
+const MIN_HEIGHT: f64 = 64.0;
+const EDGE: Pixels = px(6.);
+const GRIP_SIZE: f64 = 14.0;
+const MIN_GRIP: Pixels = px(10.);
+const GRIP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round"><path d="M11 3 3 11M11 7 7 11"/></svg>"##;
 const NUDGE: f64 = 5.0;
 const BIG_NUDGE: f64 = 20.0;
 const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(250);
@@ -169,9 +175,23 @@ enum Action {
         pressed: usize,
         started_at: Vec<(usize, Spot)>,
     },
+    Resize {
+        index: usize,
+        side: Side,
+        drawn_height: f64,
+        width: f64,
+        height: Option<f64>,
+    },
     Select {
         before: HashSet<String>,
     },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Right,
+    Bottom,
+    Corner,
 }
 
 struct Editing {
@@ -495,7 +515,7 @@ impl Canvas {
         }
         for (index, spot) in self.selected_spots() {
             self.cards[index].spot = spot.moved(dx, dy);
-            self.save_spot(index, window, cx);
+            self.save_card(index, None, None, window, cx);
         }
         cx.notify();
     }
@@ -508,13 +528,21 @@ impl Canvas {
             .collect()
     }
 
-    fn save_spot(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_card(
+        &self,
+        index: usize,
+        width: Option<f64>,
+        height: Option<Height>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let card = &self.cards[index];
         let moved = Move {
             name: card.name.clone(),
             x: card.spot.x as i64,
             y: card.spot.y as i64,
-            ..Default::default()
+            width: width.map(|width| width as i64),
+            height,
         };
         self.saver.update(cx, |saver, cx| {
             saver.save_move(&self.folder, moved, window, cx)
@@ -843,6 +871,30 @@ impl Canvas {
         self.start_drag(event, action);
     }
 
+    fn press_side(
+        &mut self,
+        index: usize,
+        side: Side,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        self.stop_editing(window, cx);
+        self.focus.focus(window, cx);
+        let Some(card) = self.cards.get(index) else {
+            return;
+        };
+        let action = Action::Resize {
+            index,
+            side,
+            drawn_height: card.drawn_height,
+            width: card.width,
+            height: card.height,
+        };
+        self.start_drag(event, action);
+    }
+
     fn start_drag(&mut self, event: &MouseDownEvent, action: Action) {
         self.drag = Some(Drag {
             from: self.view.to_canvas(self.on_canvas(event.position)),
@@ -884,6 +936,27 @@ impl Canvas {
                     self.cards[*index].spot = spot.moved(dx, dy);
                 }
             }
+            Action::Resize {
+                index,
+                side,
+                drawn_height,
+                width,
+                height,
+            } => {
+                let resized = |size: f64, by: f64, min: f64| {
+                    let is_moved = by.round() != 0.0;
+                    is_moved.then(|| (size + by).max(min.min(size)).round())
+                };
+                let card = &mut self.cards[*index];
+                if *side != Side::Bottom {
+                    let by = cursor.x - drag.from.x;
+                    card.width = resized(*width, by, MIN_WIDTH).unwrap_or(*width);
+                }
+                if *side != Side::Right {
+                    let by = cursor.y - drag.from.y;
+                    card.height = resized(*drawn_height, by, MIN_HEIGHT).or(*height);
+                }
+            }
             Action::Select { before } => {
                 let area = Area::between(drag.from, cursor);
                 self.selected = self
@@ -901,12 +974,27 @@ impl Canvas {
             return;
         };
         cx.notify();
-        let Action::Move {
-            pressed,
-            started_at,
-        } = drag.action
-        else {
-            return;
+        let (pressed, started_at) = match drag.action {
+            Action::Move {
+                pressed,
+                started_at,
+            } => (pressed, started_at),
+            Action::Resize {
+                index,
+                width,
+                height,
+                ..
+            } => {
+                let card = &self.cards[index];
+                let new_width = (card.width != width).then_some(card.width);
+                let new_height = card.height.filter(|_| card.height != height);
+                if new_width.is_some() || new_height.is_some() {
+                    let fixed = new_height.map(|height| Height::Fixed(height as i64));
+                    self.save_card(index, new_width, fixed, window, cx);
+                }
+                return;
+            }
+            Action::Select { .. } => return,
         };
         let is_still = started_at
             .iter()
@@ -918,7 +1006,7 @@ impl Canvas {
             return;
         }
         for (index, _) in started_at {
-            self.save_spot(index, window, cx);
+            self.save_card(index, None, None, window, cx);
         }
     }
 
@@ -980,9 +1068,12 @@ impl Canvas {
             },
             |_, _, _, _| {},
         );
+        let sides = card.look.is_none().then(|| self.render_sides(index, cx));
         div()
             .id(index)
+            .group("card")
             .child(drawn)
+            .children(sides.into_iter().flatten())
             .child(measure.absolute().size_full())
             .absolute()
             .left(px(at.x as f32))
@@ -991,6 +1082,52 @@ impl Canvas {
                 MouseButton::Left,
                 cx.listener(move |this, event, window, cx| this.press(index, event, window, cx)),
             )
+    }
+
+    fn render_sides(&self, index: usize, cx: &Context<Self>) -> [Stateful<Div>; 3] {
+        let is_selected = self.selected.contains(&self.cards[index].name);
+        let side = |name: &'static str, side: Side| {
+            div().id(name).absolute().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, window, cx| {
+                    this.press_side(index, side, event, window, cx);
+                }),
+            )
+        };
+        let size = px((GRIP_SIZE * self.view.zoom) as f32);
+        let hit = size.max(MIN_GRIP);
+        [
+            side("right", Side::Right)
+                .top_0()
+                .bottom_0()
+                .right(-EDGE / 2.)
+                .w(EDGE)
+                .cursor_ew_resize(),
+            side("bottom", Side::Bottom)
+                .left_0()
+                .right_0()
+                .bottom(-EDGE / 2.)
+                .h(EDGE)
+                .cursor_ns_resize(),
+            side("corner", Side::Corner)
+                .right_0()
+                .bottom_0()
+                .size(hit)
+                .flex()
+                .items_end()
+                .justify_end()
+                .cursor_nwse_resize()
+                .child(
+                    svg()
+                        .data(GRIP)
+                        .size(size)
+                        .text_color(palette(cx).subtle)
+                        .when(!is_selected, |grip| {
+                            grip.opacity(0.)
+                                .group_hover("card", |grip| grip.opacity(1.))
+                        }),
+                ),
+        ]
     }
 
     fn render_box(&self, cx: &App) -> Option<impl IntoElement + use<>> {
@@ -1621,6 +1758,46 @@ mod tests {
         })
     }
 
+    fn size_on_disk(dir: &tempfile::TempDir) -> (Option<f64>, Option<f64>) {
+        let card = &board::read(dir.path()).unwrap()[0];
+        (card.width, card.height)
+    }
+
+    #[gpui_kit::test]
+    fn the_sides_change_the_size(cx: &mut TestAppContext) {
+        let text = "word ".repeat(30);
+        let (dir, canvas, cx) = open_file(text.trim(), None, cx);
+        let shown = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.render_frame(cx));
+            cx.run_until_parked();
+            canvas.read_with(cx, |canvas, _| canvas.cards[0].drawn_area())
+        };
+        let drag = |x: f64, y: f64, dx: f32, dy: f32, cx: &mut VisualTestContext| {
+            let from = point(px(x as f32 + 40.), px(y as f32 + 40.));
+            cx.update(|window, cx| window.drag(from, from + point(px(dx), px(dy)), cx));
+        };
+        let start = shown(cx);
+        drag(start.w, 20.0, 0.0, 30.0, cx);
+        shown(cx);
+        assert_eq!(size_on_disk(&dir), (None, None));
+
+        drag(start.w, 20.0, -100.0, 30.0, cx);
+        let narrow = shown(cx);
+        assert_eq!(narrow.w, 200.0);
+        assert_eq!(size_on_disk(&dir), (Some(200.0), None));
+
+        drag(50.0, narrow.h, 40.0, 25.0, cx);
+        let tall = shown(cx);
+        assert_eq!((tall.w, tall.h), (200.0, narrow.h + 25.0));
+        assert_eq!(size_on_disk(&dir), (Some(200.0), Some(tall.h)));
+
+        drag(tall.w - 4.0, tall.h - 4.0, -500.0, -900.0, cx);
+        let least = shown(cx);
+        assert_eq!((least.w, least.h), (MIN_WIDTH, MIN_HEIGHT));
+        assert_eq!(size_on_disk(&dir), (Some(MIN_WIDTH), Some(MIN_HEIGHT)));
+        assert_eq!(spot(&canvas, 0, cx), (0.0, 0.0));
+    }
+
     #[gpui_kit::test]
     fn selected_cards_move_together(cx: &mut TestAppContext) {
         let (dir, canvas, cx) = open_three(cx);
@@ -1642,7 +1819,7 @@ mod tests {
         cx.simulate_keystrokes("right down shift-left shift-up");
         assert_eq!(spots(cx), [(18.0, -22.0), (18.0, 78.0), (0.0, 200.0)]);
 
-        cx.simulate_click(b, Modifiers::default());
+        cx.simulate_click(point(px(80.), px(140.)), Modifiers::default());
         assert_eq!(selected(&canvas, cx), ["B.md"]);
         cx.simulate_keystrokes("escape right");
         assert_eq!(spots(cx), [(18.0, -22.0), (18.0, 78.0), (0.0, 200.0)]);
