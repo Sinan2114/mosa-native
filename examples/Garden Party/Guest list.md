@@ -1,4 +1,6 @@
-Olive
-Bruno
-The neighbors from number 12
-Anyone who brings a chair
+## Guests
+
+- Olive
+- Bruno, ~~with his drums~~
+- The neighbors from **number 12**
+  - and their dog

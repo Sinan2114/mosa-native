@@ -6,7 +6,9 @@ Mosa Native is written in Rust and draws its own interface: there is no browser 
 Your ideas stay in plain files that you can open, move and back up without the app. No
 account, no database, no cloud.
 
-> **Status:** early. You can open a board and move its cards. Editing notes comes next.
+![The example board, with formatted notes](docs/board.png)
+
+> **Status:** early. You can open a board, move its cards and edit its notes.
 
 ## First goal: version 0.1
 
@@ -45,20 +47,52 @@ repository:
 cargo run -- "examples/Garden Party"
 ```
 
-Moving a card changes the `board.json` of that folder, so use a copy to play around.
+Moving a card or editing a note changes the files of that folder, so use a copy to play
+around.
 
-| Control                | What it does           |
-| ---------------------- | ---------------------- |
-| Wheel                  | Moves around the board |
-| `Ctrl` + wheel         | Zooms at the cursor    |
-| Drag a card            | Moves it and saves it  |
+| Control                          | What it does                                |
+| -------------------------------- | ------------------------------------------- |
+| Wheel                            | Moves around the board                      |
+| `Ctrl` + wheel                   | Zooms at the cursor                         |
+| Drag a card                      | Moves it and saves it                       |
+| Double click a note              | Edits its text                              |
+| `Escape`, or a click outside it  | Stops editing                               |
+
+A note is saved when you pause typing and when you stop editing. If another program changed
+its file in the meantime, the app asks which version to keep.
+
+Notes show headings, bold, italic, strikethrough, links, lists and tasks. Any other Markdown
+stays as plain text.
 
 | Folder         | What it is                                        |
 | -------------- | ------------------------------------------------- |
 | `crates/app`   | The app: window, canvas and mouse                 |
 | `crates/board` | Reads and saves boards, without any interface     |
+| `docs`         | Images for this page                              |
 | `examples`     | A small board to try the app and to run the tests |
 | `target`       | What Cargo builds. It is created on its own       |
+
+## Speed and memory
+
+Compared with the desktop app of Mosa, the web version:
+
+|                                | Mosa Native | Mosa   |
+| ------------------------------ | ----------- | ------ |
+| From launch to a visible board | 451 ms      | 697 ms |
+| Memory in use                  | 17 MB       | 190 MB |
+| Memory reserved                | 81 MB       | 407 MB |
+
+Median of five runs in a row of each app, with the example board plus a few lines of text, on
+Windows 11 with an Intel Core i5-14600KF and 32 GB of memory.
+
+- **Mosa Native** is a release build that gets the folder when it starts. The time ends when
+  the board is visible on the screen.
+- **Mosa** always shows its start screen first. Its time adds what it takes to show
+  that screen, about 340 ms, and to open the board from it, about 360 ms. The time a person
+  takes to click is not counted.
+- **Memory** is read five seconds after the board opens, and adds up all the processes of the
+  app. In use is the private working set, and reserved is the private bytes. Memory on the
+  graphics card is not included.
 
 ## License
 

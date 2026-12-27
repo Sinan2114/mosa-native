@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod canvas;
+mod editor;
+mod format;
 mod geometry;
+mod note;
 mod saver;
 mod start;
 
