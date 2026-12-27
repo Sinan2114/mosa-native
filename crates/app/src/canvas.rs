@@ -211,7 +211,7 @@ impl Canvas {
             y: card.spot.y as i64,
         };
         self.saver
-            .update(cx, |saver, cx| saver.save(moved, window, cx));
+            .update(cx, |saver, cx| saver.save_move(moved, window, cx));
     }
 
     fn listen_to_mouse(this: &Entity<Self>, window: &mut Window) {
@@ -307,7 +307,7 @@ impl Render for Canvas {
                     .p_3()
                     .bg(cx.theme().danger)
                     .text_color(cx.theme().danger_foreground)
-                    .child(format!("Your last moves are not saved. {problem}"))
+                    .child(format!("Your last changes are not saved. {problem}"))
             }))
     }
 }
