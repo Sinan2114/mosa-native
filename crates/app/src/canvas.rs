@@ -532,7 +532,9 @@ impl Canvas {
             })
             .map(|card_box| {
                 if let Some(editor) = editor {
-                    let height = card.height.map(|height| height - 2.0 * PADDING);
+                    let height = card
+                        .height
+                        .map(|height| (height - 2.0 * PADDING).max(LINE_HEIGHT));
                     card_box.child(editor.draw(height, zoom))
                 } else if card.is_note {
                     card_box.children(card.lines.iter().map(|line| draw_line(line, zoom, cx)))
