@@ -5,11 +5,10 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::canvas::Canvas;
-use crate::saver::Saver;
+use crate::boards::Boards;
 
 pub struct Start {
-    board: Option<Entity<Canvas>>,
+    boards: Option<Entity<Boards>>,
     problem: Option<SharedString>,
 }
 
@@ -19,7 +18,7 @@ impl Start {
             Self::open(folder, window, cx);
         }
         Self {
-            board: None,
+            boards: None,
             problem: None,
         }
     }
@@ -60,9 +59,8 @@ impl Start {
             let _ = this.update_in(cx, |this, window, cx| {
                 match cards {
                     Ok(cards) => {
-                        let saver = cx.new(|_| Saver::default());
-                        let board = cx.new(|cx| Canvas::new(folder, cards, saver, window, cx));
-                        this.board = Some(board);
+                        let boards = cx.new(|cx| Boards::new(folder, cards, window, cx));
+                        this.boards = Some(boards);
                     }
                     Err(error) => {
                         let folder = folder.display();
@@ -78,8 +76,8 @@ impl Start {
 
 impl Render for Start {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(board) = &self.board {
-            return board.clone().into_any_element();
+        if let Some(boards) = &self.boards {
+            return boards.clone().into_any_element();
         }
         div()
             .size_full()

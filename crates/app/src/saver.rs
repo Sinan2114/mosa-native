@@ -79,6 +79,8 @@ pub struct Saver {
     waiting: Changes,
     notes: HashMap<File, Note>,
     saving: HashSet<File>,
+    moving: HashSet<PathBuf>,
+    changes: u64,
     conflicts: BTreeMap<File, String>,
     running: bool,
     closing: bool,
@@ -95,6 +97,7 @@ impl Saver {
     }
 
     pub fn keep_mine(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes += 1;
         if let Some(text) = self.conflicts.remove(file) {
             self.notes.remove(file);
             self.waiting.texts.insert(file.clone(), text);
@@ -104,6 +107,7 @@ impl Saver {
     }
 
     pub fn use_file(&mut self, file: File, note: Note, cx: &mut Context<Self>) {
+        self.changes += 1;
         self.conflicts.remove(&file);
         self.notes.insert(file, note);
         cx.notify();
@@ -113,6 +117,19 @@ impl Saver {
         self.waiting.texts.contains_key(file)
             || self.saving.contains(file)
             || self.conflicts.contains_key(file)
+    }
+
+    pub fn settled(&self, folder: &Path) -> Option<u64> {
+        let mut files = self
+            .waiting
+            .texts
+            .keys()
+            .chain(self.conflicts.keys())
+            .chain(&self.saving);
+        let busy = self.moving.contains(folder)
+            || self.waiting.moves.contains_key(folder)
+            || files.any(|file| file.folder == folder);
+        (!busy).then_some(self.changes)
     }
 
     pub fn opened(&mut self, file: File, note: Note) {
@@ -126,6 +143,7 @@ impl Saver {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.changes += 1;
         if let Some(conflict) = self.conflicts.get_mut(file) {
             *conflict = text;
             return;
@@ -145,6 +163,7 @@ impl Saver {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.changes += 1;
         let moves = self.waiting.moves.entry(folder.into()).or_default();
         moves.insert(moved.name.clone(), moved);
         self.start(window, cx);
@@ -190,6 +209,7 @@ impl Saver {
     fn take(&mut self) -> Job {
         let waiting = mem::take(&mut self.waiting);
         self.saving = waiting.texts.keys().cloned().collect();
+        self.moving = waiting.moves.keys().cloned().collect();
         let texts = waiting.texts.into_iter().map(|(file, text)| {
             let before = self.notes.get(&file).cloned();
             (file, before, text)
@@ -203,6 +223,7 @@ impl Saver {
     fn finish(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.problem = None;
         self.saving.clear();
+        self.moving.clear();
         for (folder, mut moves, result) in outcome.moves {
             if let Err(error) = result {
                 self.problem = Some(format!("{}: {error}", board_name(&folder)).into());

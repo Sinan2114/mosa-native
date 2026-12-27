@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use board::{Card, Content, Move};
@@ -88,6 +89,8 @@ impl Placed {
     }
 }
 
+pub struct OpenBoard(pub String);
+
 struct Drag {
     index: usize,
     started_at: Spot,
@@ -106,7 +109,7 @@ pub struct Canvas {
     folder: PathBuf,
     cards: Vec<Placed>,
     view: View,
-    origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
     drag: Option<Drag>,
     editing: Option<Editing>,
     opening: Option<Task<()>>,
@@ -122,43 +125,19 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let has_spot: Vec<_> = cards.iter().map(|card| card.position.is_some()).collect();
-        let mut cards: Vec<_> = cards.into_iter().map(Placed::new).collect();
-        let (mut taken, mut loose) = (Vec::new(), Vec::new());
-        for (card, has_spot) in cards.iter_mut().zip(has_spot) {
-            if has_spot {
-                taken.push(card.guessed_area());
-            } else {
-                loose.push(card);
-            }
-        }
-        let view = View::around(taken.iter().map(|area| Spot {
-            x: area.x,
-            y: area.y,
-        }));
-        let size = window.viewport_size();
-        let visible = Area {
-            x: view.corner.x,
-            y: view.corner.y,
-            w: size.width.into(),
-            h: size.height.into(),
-        };
-        for card in loose {
-            let area = card.guessed_area();
-            card.spot = free_spot(&taken, visible, area.w, area.h);
-            taken.push(card.guessed_area());
-        }
+        let view = View::around(
+            cards
+                .iter()
+                .filter_map(|card| card.position)
+                .map(|(x, y)| Spot { x, y }),
+        );
+        let cards = arrange(cards, view, window.viewport_size());
         cx.observe(&saver, |_, _, cx| cx.notify()).detach();
-        let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |this, cx| this.close(window, cx))
-                .unwrap_or(true)
-        });
         Self {
             folder,
             cards,
             view,
-            origin: Point::default(),
+            bounds: Bounds::default(),
             drag: None,
             editing: None,
             opening: None,
@@ -167,10 +146,22 @@ impl Canvas {
         }
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_card(window, cx);
         self.stop_editing(window, cx);
-        self.saver.update(cx, |saver, cx| saver.close(window, cx))
+    }
+
+    pub fn refresh(&mut self, mut cards: Vec<Card>, window: &Window, cx: &mut Context<Self>) {
+        if self.drag.is_some() || self.editing.is_some() || self.opening.is_some() {
+            return;
+        }
+        let spots: HashMap<_, _> = self.cards.iter().map(|c| (&c.name, c.spot)).collect();
+        for card in &mut cards {
+            let shown = spots.get(&card.name).map(|spot| (spot.x, spot.y));
+            card.position = card.position.or(shown);
+        }
+        self.cards = arrange(cards, self.view, window.viewport_size());
+        cx.notify();
     }
 
     fn file(&self, index: usize) -> File {
@@ -182,8 +173,8 @@ impl Canvas {
 
     fn on_canvas(&self, position: Point<Pixels>) -> Spot {
         Spot {
-            x: (position.x - self.origin.x).into(),
-            y: (position.y - self.origin.y).into(),
+            x: (position.x - self.bounds.origin.x).into(),
+            y: (position.y - self.bounds.origin.y).into(),
         }
     }
 
@@ -208,13 +199,15 @@ impl Canvas {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
-        if self.is_editing(index) {
+        if self.is_editing(index) || index >= self.cards.len() {
             return;
         }
         self.stop_editing(window, cx);
         if event.click_count == 2 && self.cards[index].is_note {
             window.prevent_default();
             self.open_note(index, event.position, window, cx);
+        } else if event.click_count == 2 && self.cards[index].inside.is_some() {
+            cx.emit(OpenBoard(self.cards[index].name.clone()));
         } else {
             self.grab(index, event);
         }
@@ -397,7 +390,7 @@ impl Canvas {
         cx.on_next_frame(window, |_, window, cx| cx.on_next_frame(window, then));
     }
 
-    fn show_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_caret(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let Some(editing) = &self.editing else {
             return;
         };
@@ -413,9 +406,11 @@ impl Canvas {
                 (CARET_MARGIN - start).max(px(0.))
             }
         };
-        let size = window.viewport_size();
-        let dx = room(caret.left(), caret.right(), size.width);
-        let dy = room(caret.top(), caret.bottom(), size.height);
+        let Bounds { origin, size } = self.bounds;
+        let (left, right) = (caret.left() - origin.x, caret.right() - origin.x);
+        let (top, bottom) = (caret.top() - origin.y, caret.bottom() - origin.y);
+        let dx = room(left, right, size.width);
+        let dy = room(top, bottom, size.height);
         if dx != px(0.) || dy != px(0.) {
             self.view.pan(dx.into(), dy.into());
             cx.notify();
@@ -579,6 +574,47 @@ impl Canvas {
     }
 }
 
+fn arrange(cards: Vec<Card>, view: View, size: gpui_kit::Size<Pixels>) -> Vec<Placed> {
+    let has_spot: Vec<_> = cards.iter().map(|card| card.position.is_some()).collect();
+    let mut cards: Vec<_> = cards.into_iter().map(Placed::new).collect();
+    let (mut taken, mut loose) = (Vec::new(), Vec::new());
+    for (card, has_spot) in cards.iter_mut().zip(has_spot) {
+        if has_spot {
+            taken.push(card.guessed_area());
+        } else {
+            loose.push(card);
+        }
+    }
+    let visible = Area {
+        x: view.corner.x,
+        y: view.corner.y,
+        w: size.width.into(),
+        h: size.height.into(),
+    };
+    for card in loose {
+        let area = card.guessed_area();
+        card.spot = free_spot(&taken, visible, area.w, area.h);
+        taken.push(card.guessed_area());
+    }
+    cards
+}
+
+impl EventEmitter<OpenBoard> for Canvas {}
+
+#[cfg(test)]
+impl Canvas {
+    pub fn shown(&self) -> (View, Vec<(String, Spot)>) {
+        let cards = self.cards.iter().map(|card| (card.name.clone(), card.spot));
+        (self.view, cards.collect())
+    }
+
+    pub fn grip(&self, name: &str) -> Point<Pixels> {
+        let card = self.cards.iter().find(|card| card.name == name).unwrap();
+        let at = self.view.to_screen(card.spot);
+        self.bounds.origin + point(px(at.x as f32 + 10.), px(at.y as f32 + 10.))
+    }
+}
+
 impl Render for Canvas {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (this, listening) = (cx.entity(), cx.entity());
@@ -601,7 +637,7 @@ impl Render for Canvas {
             )
             .child(
                 canvas(
-                    move |bounds, _, cx| this.update(cx, |this, _| this.origin = bounds.origin),
+                    move |bounds, _, cx| this.update(cx, |this, _| this.bounds = bounds),
                     move |_, _, window, _| Self::listen_to_mouse(&listening, window),
                 )
                 .absolute()
@@ -757,18 +793,6 @@ mod tests {
 
         assert_eq!(on_disk(&dir), "all");
         assert_eq!(spot(&canvas, 0, cx), (0.0, 0.0));
-    }
-
-    #[gpui_kit::test]
-    fn closing_while_editing_saves_first(cx: &mut TestAppContext) {
-        let (dir, _, cx) = open_file("one", None, cx);
-        double_click(point(px(300.), px(60.)), cx);
-        cx.simulate_input(" two");
-        assert!(!cx.simulate_close());
-        cx.run_until_parked();
-
-        assert_eq!(on_disk(&dir), "one two");
-        assert!(cx.windows().is_empty());
     }
 
     fn conflict(
