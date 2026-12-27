@@ -91,7 +91,6 @@ impl Images {
         slot.map_or(Picture::Loading, |slot| slot.picture.clone())
     }
 
-    #[cfg(test)]
     pub fn is_settled(&self) -> bool {
         let mut wanted = self.slots.values().filter(|slot| slot.is_wanted);
         wanted.all(Slot::is_settled)
