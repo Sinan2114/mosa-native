@@ -7,6 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::boards::{Boards, is_missing};
+use crate::create::{Create, CreateEvent, pick_folder};
 use crate::recent;
 use crate::recent_list::RecentList;
 
@@ -15,6 +16,7 @@ pub struct Start {
     recent: Entity<ListState<RecentList>>,
     recent_file: Option<PathBuf>,
     opening: Option<Task<()>>,
+    create: Option<Entity<Create>>,
     problem: Option<SharedString>,
 }
 
@@ -46,6 +48,7 @@ impl Start {
             recent,
             recent_file,
             opening: None,
+            create: None,
             problem,
         };
         this.find_missing(cx);
@@ -127,29 +130,38 @@ impl Start {
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open".into()),
-        });
+        let answer = pick_folder("Open", cx);
         cx.spawn_in(window, async move |this, cx| {
-            let folder = match answer.await {
-                Ok(Ok(Some(folders))) => folders.into_iter().next(),
-                Ok(Err(error)) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.problem = Some(format!("Could not choose a folder: {error}").into());
-                        cx.notify();
-                    });
-                    None
+            let answer = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| match answer {
+                Ok(Some(folder)) => this.open(folder, window, cx),
+                Ok(None) => {}
+                Err(problem) => {
+                    this.problem = Some(problem);
+                    cx.notify();
                 }
-                _ => None,
-            };
-            if let Some(folder) = folder {
-                let _ = this.update_in(cx, |this, window, cx| this.open(folder, window, cx));
-            }
+            });
         })
         .detach();
+    }
+
+    fn start_creating(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = dirs::document_dir().or_else(dirs::home_dir);
+        let create = cx.new(|cx| Create::new(parent.unwrap_or_default(), window, cx));
+        cx.subscribe_in(&create, window, |this, _, event, window, cx| {
+            this.create = None;
+            match event {
+                CreateEvent::Created(folder) => this.open(folder.clone(), window, cx),
+                CreateEvent::Cancelled => {
+                    this.recent.update(cx, |list, cx| list.focus(window, cx));
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.create = Some(create);
+        self.problem = None;
+        cx.notify();
     }
 
     fn open(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -194,6 +206,28 @@ impl Start {
     }
 }
 
+impl Start {
+    fn render_welcome(cx: &Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_4()
+            .child(div().text_2xl().child("Mosa Native"))
+            .child(
+                Button::new("open-folder")
+                    .primary()
+                    .label("Open folder")
+                    .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
+            )
+            .child(
+                Button::new("create-folder")
+                    .label("Create folder")
+                    .on_click(cx.listener(|this, _, window, cx| this.start_creating(window, cx))),
+            )
+    }
+}
+
 impl Render for Start {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(boards) = &self.boards {
@@ -219,13 +253,10 @@ impl Render for Start {
             .justify_center()
             .gap_4()
             .p_8()
-            .child(div().text_2xl().child("Mosa Native"))
-            .child(
-                Button::new("open-folder")
-                    .primary()
-                    .label("Open folder")
-                    .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
-            )
+            .map(|actions| match &self.create {
+                Some(create) => actions.child(create.clone()),
+                None => actions.child(Self::render_welcome(cx)),
+            })
             .children(self.problem.clone().map(|problem| {
                 div()
                     .max_w(px(560.))
@@ -413,5 +444,44 @@ mod tests {
         let (start, cx) = start(Some(folder.clone()), &file, cx);
         assert!(is_open(&start, cx));
         assert_eq!(recent::read(&file).unwrap(), [folder]);
+    }
+
+    fn click(id: &'static str, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.click(id, cx));
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_new_folder_is_created_and_opened(cx: &mut TestAppContext) {
+        let (dir, file) = prepare();
+        let (start, cx) = start(None, &file, cx);
+        click("create-folder", cx);
+        press("escape", cx);
+        assert!(start.read_with(cx, |start, _| start.create.is_none()));
+        press("down", cx);
+        assert_eq!(selected(&start, cx).unwrap(), "Garden Party");
+
+        click("create-folder", cx);
+        click("choose-location", cx);
+        let parent = dir.path().to_path_buf();
+        cx.simulate_path_prompt_response(|_| Some(vec![parent]));
+        settle(cx);
+        let before = fs::read_dir(dir.path()).unwrap().count();
+        for name in ["", "a/b", "a:b", "..", "Story"] {
+            cx.simulate_input(name);
+            press("enter", cx);
+            assert!(!is_open(&start, cx), "{name}");
+            press("ctrl-a", cx);
+            press("backspace", cx);
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), before);
+        assert!(dir.path().join("Story/Note.md").exists());
+
+        cx.simulate_input(" Diseño de niveles ");
+        click("create", cx);
+        assert!(is_open(&start, cx));
+        let folder = dir.path().join("Diseño de niveles");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(recent::read(&file).unwrap()[0], folder);
     }
 }
