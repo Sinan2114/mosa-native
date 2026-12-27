@@ -413,17 +413,13 @@ impl Frame {
             y: center.y - h / 2.0,
         };
         let corner = zoomed.map_or(middle, |zoomed| zoomed.corner);
-        let place = |corner: f64, middle: f64, size: f64, start: f64, end: f64| {
-            if size <= end - start {
-                middle
-            } else {
-                corner.max(end - size).min(start)
-            }
+        let place = |corner: f64, middle: f64, size: f64| {
+            let reach = (size * (1.0 - self.fit / scale) / 2.0).max(0.0);
+            corner.clamp(middle - reach, middle + reach)
         };
-        let (right, bottom) = (2.0 * center.x - SIDE, 2.0 * center.y - TOP);
         Area {
-            x: place(corner.x, middle.x, w, SIDE, right),
-            y: place(corner.y, middle.y, h, TOP, bottom),
+            x: place(corner.x, middle.x, w),
+            y: place(corner.y, middle.y, h),
             w,
             h,
         }
@@ -567,6 +563,16 @@ mod tests {
             let scale = frame.fit;
             frame.area(Some(Zoomed { scale, corner: at }));
         }
+        let tall = self::frame(300.0, 600.0, false);
+        let corner = tall.area(None);
+        let at = Spot {
+            x: corner.x,
+            y: corner.y + corner.h,
+        };
+        let zoomed = tall.zoom(None, tall.fit * 2.0, Some(at));
+        let Area { x, y, w, h } = tall.area(zoomed);
+        assert!(w < 1000.0 && (x - at.x).abs() < 1e-9 && (y + h - at.y).abs() < 1e-9);
+
         let far = Zoomed {
             scale: 1.0,
             corner: Spot { x: 9e9, y: -9e9 },
