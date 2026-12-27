@@ -100,6 +100,8 @@ impl Placed {
 
 pub struct OpenBoard(pub String);
 
+pub struct TrashedCard(pub PathBuf);
+
 pub struct RenamedBoard {
     pub before: PathBuf,
     pub after: PathBuf,
@@ -126,6 +128,8 @@ struct Naming {
 }
 
 pub struct Canvas {
+    root: PathBuf,
+    focus: FocusHandle,
     folder: PathBuf,
     cards: Vec<Placed>,
     view: View,
@@ -144,6 +148,7 @@ pub struct Canvas {
 
 impl Canvas {
     pub fn new(
+        root: PathBuf,
         folder: PathBuf,
         cards: Vec<Card>,
         saver: Entity<Saver>,
@@ -159,6 +164,8 @@ impl Canvas {
         let cards = arrange(cards, view, window.viewport_size());
         cx.observe(&saver, |_, _, cx| cx.notify()).detach();
         Self {
+            root,
+            focus: cx.focus_handle(),
             folder,
             cards,
             view,
@@ -300,6 +307,7 @@ impl Canvas {
             return;
         }
         self.stop_editing(window, cx);
+        self.focus.focus(window, cx);
         let name = &self.cards[index].name;
         self.may_name = event.click_count == 1 && self.selected.as_ref() == Some(name);
         self.selected = Some(name.clone());
@@ -336,7 +344,9 @@ impl Canvas {
         if !mem::take(&mut self.may_name) || distance > CLICK_DISTANCE {
             return;
         }
-        let name = self.cards[index].name.clone();
+        let Some(name) = self.cards.get(index).map(|card| card.name.clone()) else {
+            return;
+        };
         self.naming_soon = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(DOUBLE_CLICK_WAIT).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -366,6 +376,57 @@ impl Canvas {
             field,
             _enter: enter,
         });
+        cx.notify();
+    }
+
+    fn press_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_occupied() || event.keystroke.modifiers.modified() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "delete" | "backspace" => self.trash_selected(window, cx),
+            "escape" => {
+                self.selected = None;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn trash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_card(window, cx);
+        let selected = self.cards.iter().position(|card| {
+            let is_renaming = card.inside.is_some() && card.text != card.name;
+            self.selected.as_ref() == Some(&card.name) && !is_renaming
+        });
+        let Some(index) = selected else {
+            return;
+        };
+        let file = self.folder.join(&self.cards[index].name);
+        if self.saver.read(cx).has_conflict_in(&file) {
+            self.warn("Choose first which version of the note stays.".into(), cx);
+            return;
+        }
+        self.selected = None;
+        let card = self.cards.remove(index);
+        let (root, name, this) = (self.root.clone(), card.name.clone(), cx.weak_entity());
+        let inside = self.folder.strip_prefix(&root).unwrap_or(&self.folder);
+        let path: Vec<_> = inside
+            .iter()
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        let work = move || board::trash(&root, &path, &name);
+        let done = move |trashed: Result<String, Error>, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| match trashed {
+                Ok(_) => cx.emit(TrashedCard(file)),
+                Err(error) => {
+                    this.cards.push(card);
+                    this.warn(format!("Couldn't move to trash: {error}"), cx);
+                }
+            });
+        };
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
         cx.notify();
     }
 
@@ -513,12 +574,12 @@ impl Canvas {
         if let Some(Naming { index, field, .. }) = self.naming.take() {
             let typed = field.read(cx).value();
             self.rename(index, &typed, window, cx);
-            window.blur(cx);
+            self.focus.focus(window, cx);
         }
         if let Some(Editing { index, editor, .. }) = self.editing.take() {
             editor.update(cx, |editor, cx| editor.save(window, cx));
             self.cards[index].set_text(editor.read(cx).text(cx));
-            window.blur(cx);
+            self.focus.focus(window, cx);
         }
         cx.notify();
     }
@@ -895,6 +956,7 @@ fn arrange(cards: Vec<Card>, view: View, size: gpui_kit::Size<Pixels>) -> Vec<Pl
 
 impl EventEmitter<OpenBoard> for Canvas {}
 impl EventEmitter<RenamedBoard> for Canvas {}
+impl EventEmitter<TrashedCard> for Canvas {}
 
 #[cfg(test)]
 impl Canvas {
@@ -929,6 +991,8 @@ impl Render for Canvas {
             .bg(cx.theme().muted)
             .text_color(cx.theme().foreground)
             .on_scroll(cx.listener(Self::scroll))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::press_key))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -974,7 +1038,7 @@ mod tests {
         let cards = vec![card("Below.md", 0.0, 0.0), card("Above.md", 100.0, 20.0)];
         let (canvas, cx) = cx.add_window_view(|window, cx| {
             let saver = cx.new(|_| Saver::default());
-            Canvas::new(folder, cards, saver, window, cx)
+            Canvas::new(folder.clone(), folder, cards, saver, window, cx)
         });
         cx.update(|window, cx| window.render_frame(cx));
         (canvas, cx)
@@ -1009,10 +1073,10 @@ mod tests {
         std::fs::write(dir.path().join("Note.md"), text).unwrap();
         let mut note = card("Note.md", 0.0, 0.0);
         note.height = height;
-        let (folder, cards) = (dir.path().into(), vec![note]);
+        let (folder, cards) = (dir.path().to_path_buf(), vec![note]);
         let (canvas, cx) = cx.add_window_view(|window, cx| {
             let saver = cx.new(|_| Saver::default());
-            Canvas::new(folder, cards, saver, window, cx)
+            Canvas::new(folder.clone(), folder, cards, saver, window, cx)
         });
         cx.update(|window, cx| window.render_frame(cx));
         (dir, canvas, cx)

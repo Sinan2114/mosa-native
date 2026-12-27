@@ -10,7 +10,7 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::canvas::{Canvas, OpenBoard, RenamedBoard, draw_draft};
+use crate::canvas::{Canvas, OpenBoard, RenamedBoard, TrashedCard, draw_draft};
 use crate::saver::{Saver, moved_path};
 use crate::toolbar::{self, Kind, Tool, ToolEvent};
 use crate::windows;
@@ -53,7 +53,7 @@ impl Boards {
                 .unwrap_or(true)
         });
         let saver = cx.new(|_| Saver::default());
-        let home = Self::canvas(root.clone(), cards, &saver, window, cx);
+        let home = Self::canvas(root.clone(), root.clone(), cards, &saver, window, cx);
         Self {
             visited: HashMap::from([(root.clone(), home.clone())]),
             root,
@@ -67,13 +67,14 @@ impl Boards {
     }
 
     fn canvas(
+        root: PathBuf,
         folder: PathBuf,
         cards: Vec<Card>,
         saver: &Entity<Saver>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Canvas> {
-        let canvas = cx.new(|cx| Canvas::new(folder, cards, saver.clone(), window, cx));
+        let canvas = cx.new(|cx| Canvas::new(root, folder, cards, saver.clone(), window, cx));
         cx.subscribe_in(&canvas, window, |this, _, OpenBoard(name), window, cx| {
             let mut path = this.path.clone();
             path.push(name.clone());
@@ -82,6 +83,10 @@ impl Boards {
         .detach();
         cx.subscribe(&canvas, |this, _, event, cx| this.follow(event, cx))
             .detach();
+        cx.subscribe(&canvas, |this, _, TrashedCard(file), _| {
+            this.visited.retain(|folder, _| !folder.starts_with(file));
+        })
+        .detach();
         canvas
     }
 
@@ -157,7 +162,14 @@ impl Boards {
                         canvas.update(cx, |canvas, cx| canvas.refresh(cards, window, cx));
                     }
                 } else {
-                    let canvas = Self::canvas(folder.clone(), cards, &self.saver, window, cx);
+                    let canvas = Self::canvas(
+                        self.root.clone(),
+                        folder.clone(),
+                        cards,
+                        &self.saver,
+                        window,
+                        cx,
+                    );
                     self.visited.insert(folder, canvas.clone());
                     self.show(path, Page::Board(canvas), window, cx);
                 }
@@ -903,5 +915,66 @@ mod tests {
             assert!(names(&boards, cx).contains(&"Menu".into()));
         }
         assert!(dir.path().join("Menu/Drinks.md").exists());
+    }
+
+    #[gpui_kit::test]
+    fn the_selected_card_goes_to_the_trash_with_its_last_changes(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = spot(&boards, "Welcome.md", cx);
+        enter(&boards, "Welcome.md", cx);
+        cx.simulate_input("last ");
+        cx.simulate_keystrokes("backspace escape");
+        drag(&boards, "Welcome.md", (40., 0.), cx);
+        cx.simulate_keystrokes("delete");
+        assert!(!names(&boards, cx).contains(&"Welcome.md".into()));
+        go_home(cx);
+        settle(cx);
+
+        assert!(!names(&boards, cx).contains(&"Welcome.md".into()));
+        assert!(!dir.path().join("Welcome.md").exists());
+        let trashed = board::read_trash(dir.path()).unwrap();
+        assert!(matches!(&trashed[0].content, board::Content::Note(text) if text.contains("last")));
+        board::restore(dir.path(), &trashed[0].id).unwrap();
+        let cards = board::read(dir.path()).unwrap();
+        let card = cards.iter().find(|card| card.name == "Welcome.md").unwrap();
+        assert_eq!(card.position, Some((before.0 + 40., before.1)));
+    }
+
+    #[gpui_kit::test]
+    fn deleting_needs_a_selected_card(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = names(&boards, cx);
+        cx.simulate_keystrokes("delete");
+        click_card(&boards, "Menu", cx);
+        cx.simulate_keystrokes("escape delete");
+        click_card(&boards, "Menu", cx);
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        cx.simulate_keystrokes("backspace");
+        settle(cx);
+        assert_eq!(names(&boards, cx), before);
+
+        fs::write(dir.path().join(".trash"), "in the way").unwrap();
+        click_card(&boards, "Menu", cx);
+        cx.simulate_keystrokes("delete");
+        settle(cx);
+        assert!(names(&boards, cx).contains(&"Menu".into()));
+        assert!(dir.path().join("Menu/Drinks.md").exists());
+    }
+
+    #[gpui_kit::test]
+    fn a_deleted_board_is_not_confused_with_a_new_one(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        enter(&boards, "Menu", cx);
+        click_card(&boards, "Drinks.md", cx);
+        cx.simulate_keystrokes("delete");
+        settle(cx);
+        let path = board::read_trash(dir.path()).unwrap()[0].path.clone();
+        assert_eq!(path, ["Menu"]);
+        go_home(cx);
+        settle(cx);
+        click_card(&boards, "Menu", cx);
+        cx.simulate_keystrokes("delete");
+        settle(cx);
+        boards.read_with(cx, |boards, _| assert_eq!(boards.visited.len(), 1));
     }
 }

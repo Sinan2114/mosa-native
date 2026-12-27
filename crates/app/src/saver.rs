@@ -206,7 +206,6 @@ impl Saver {
         self.start(window, cx);
     }
 
-    #[allow(dead_code)]
     pub fn has_conflict_in(&self, path: &Path) -> bool {
         let mut files = self.conflicts.keys();
         files.any(|file| file.folder.join(&file.name).starts_with(path))
