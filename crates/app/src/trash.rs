@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use board::{Error, Restored, Trashed};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
-use gpui_kit::component::{Disableable, Sizable, WindowExt};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use jiff::ZonedDateTime;
@@ -12,8 +12,6 @@ use crate::canvas::Preview;
 use crate::saver::Saver;
 use crate::theme::palette;
 use crate::toolbar;
-
-const TALLEST_CARD: Pixels = px(200.);
 
 pub enum TrashEvent {
     Close,
@@ -148,6 +146,7 @@ impl TrashPanel {
             dialog
                 .confirm()
                 .width(px(320.))
+                .centered()
                 .title(title)
                 .description(text.clone())
                 .ok_text(ok)
@@ -212,12 +211,7 @@ impl TrashPanel {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(
-                div()
-                    .max_h(TALLEST_CARD)
-                    .overflow_hidden()
-                    .child(preview.draw(cx)),
-            )
+            .child(preview.draw(cx))
             .child(
                 div()
                     .text_size(px(11.))
@@ -340,7 +334,11 @@ impl Render for TrashPanel {
             .rounded(px(6.))
             .border_1()
             .border_color(colors.rule)
-            .bg(colors.panel)
+            .bg(if cx.theme().is_dark() {
+                colors.canvas
+            } else {
+                colors.panel
+            })
             .text_color(colors.text)
             .shadow_lg()
             .child(

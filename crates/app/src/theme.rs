@@ -32,6 +32,7 @@ const PRIMARY: u32 = 0x4169e1;
 const PRIMARY_HOVER: u32 = 0x3559c7;
 const FOCUS: u32 = 0x4b9cf5;
 const DANGER: u32 = 0xe04a4a;
+const DANGER_HOVER: u32 = 0xc93d3d;
 
 pub fn palette(cx: &App) -> Palette {
     if cx.theme().is_dark() {
@@ -128,10 +129,15 @@ fn apply(window: &mut Window, cx: &mut App) {
         colors.accent_foreground = palette.text;
         colors.ring = rgb(FOCUS).into();
         colors.danger = rgb(DANGER).into();
+        colors.danger_foreground = white();
         colors.button = palette.button;
         colors.button_foreground = palette.text;
         colors.button_hover = palette.button.blend(palette.hover);
         colors.button_active = colors.button_hover;
+        colors.button_danger = rgb(DANGER).into();
+        colors.button_danger_foreground = white();
+        colors.button_danger_hover = rgb(DANGER_HOVER).into();
+        colors.button_danger_active = rgb(DANGER_HOVER).into();
         colors.button_primary = rgb(PRIMARY).into();
         colors.button_primary_foreground = white();
         colors.button_primary_hover = rgb(PRIMARY_HOVER).into();

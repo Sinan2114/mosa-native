@@ -1093,4 +1093,31 @@ mod tests {
         go_home(cx);
         assert!(!is_open(cx));
     }
+
+    #[gpui_kit::test]
+    fn a_zoomed_board_places_and_names_at_its_own_size(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        cx.simulate_event(ScrollEvent {
+            position: point(px(300.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-150.))),
+            modifiers: Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let (view, _) = shown(&boards, cx);
+        assert!(view.zoom < 0.8);
+        drag_tool("Board", point(px(700.), px(620.)), cx);
+        let expected = view.to_canvas(Spot {
+            x: 700. - 73.,
+            y: 620. - 44.,
+        });
+        let expected = ((expected.x - 150.).round(), (expected.y - 30.).round());
+        assert_eq!(spot(&boards, "Untitled", cx), expected);
+
+        let height = cx.update(|window, _| window.find("board-name").bounds().size.height);
+        let line = 20. * view.zoom as f32;
+        assert!((f32::from(height) - line).abs() < 1., "{height:?} {line}");
+    }
 }

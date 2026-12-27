@@ -810,16 +810,15 @@ impl Canvas {
         let scaled = |length: f64| px((length * self.view.zoom) as f32);
         let naming = self.naming.as_ref().filter(|naming| naming.index == index);
         if let Some(naming) = naming {
-            return Input::new(&naming.field)
+            let field = Input::new(&naming.field)
                 .id("board-name")
                 .aria_label("Board name")
                 .appearance(false)
                 .p_0()
-                .h(scaled(LINE_HEIGHT))
                 .bg(cx.theme().background)
                 .text_size(scaled(TEXT_SIZE))
-                .line_height(scaled(LINE_HEIGHT))
-                .into_any_element();
+                .line_height(scaled(LINE_HEIGHT));
+            return Styled::h(field, scaled(LINE_HEIGHT)).into_any_element();
         }
         div()
             .id("name")
