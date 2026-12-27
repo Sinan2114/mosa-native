@@ -1,0 +1,139 @@
+# Mosa Native: how to work on the boards of this folder
+
+This folder is a project of **Mosa Native**, a moodboard app. Each folder is a board and each file
+in it is a card on a canvas. What you change here shows up in the app on its own.
+
+Mosa Native rewrites this file: do not edit it. The user's own rules go in `.claude/CLAUDE.md`.
+
+## If `mosa.md` is next to this file
+
+It belongs to Mosa, another app that opens the same folders and can show more than this one:
+columns, lines, tags, images, colored notes. Its rules about files are valid too. When both files
+are here, create only what both apps show, which is what this file describes, and use the rest
+only if the user asks for it. Take pictures of the board as explained here.
+
+## How to work with the user
+
+The user thinks out loud. Turn it into cards on a board, not into a long answer in the chat.
+
+- **Build while they talk.** Do not ask for permission to add cards: fixing something visible is
+  easier. Ask only what changes the direction of the idea, one question at a time.
+- **They are their ideas.** Organize what they said. If you add an idea of your own, say in the
+  chat which cards are yours.
+- **Respect what is there.** Read the board first and add in free space. Do not move, rewrite or
+  delete existing cards unless they ask.
+- **Write the cards in the user's language**, with their words and names.
+- **One idea per note**, 40 words at most. A topic with a life of its own, or a board with more
+  than about 25 cards, asks for a board inside.
+- **Say little in the chat:** which board, what you added, and the next question.
+
+## Files
+
+- **Board:** a folder. Its name is the name of the board. This folder is the first board, "Home".
+- **Note:** a `.md` file. The name of the file is not shown on the card, so the text must make
+  sense without it.
+- Any other file is a card that shows only its name, images included.
+- Not shown: names that start with `.`, `board.json`, `CLAUDE.md` and `CLAUDE.local.md`. Any other
+  file you leave here becomes a card, so keep your working files out of this folder.
+- Names can have spaces and accents, but not `\ / : * ? " < > |`.
+
+Notes show headings (`#`, `##`), bold, italic, strikethrough, links, lists, and tasks (`- [ ]`,
+`- [x]`). Every line break is kept. Other Markdown, such as tables, quotes or code, shows as plain
+text with its symbols.
+
+## `board.json`
+
+Each folder has its own, with the position of **its** cards:
+
+```json
+{
+  "cards": [
+    { "name": "The old lighthouse.md", "x": 0, "y": 0, "w": 300 },
+    { "name": "Characters", "x": 340, "y": 0, "icon": "users", "color": "#99D98C" }
+  ]
+}
+```
+
+- `name`: the exact name of the file, with its extension, or of the folder.
+- `x`, `y`: the top left corner, in whole numbers. `x` grows to the right and `y` grows down. They
+  can be negative. A card without them is drawn in any free spot, so always write them.
+- `w`: the width of a note. Without it, 300. The least is 160.
+- `h`: a fixed height for a note, which cuts the text that does not fit. Leave it out, and the
+  note is as tall as its text.
+- `icon` and `color`, only for boards. Give every new board both. The icon is a name from Phosphor
+  Icons (`sword`, `crown`, `map-trifold`, `book-open`) or up to four capital letters or digits:
+  `text:REC`. The color is always `#rrggbb`.
+
+The order of `cards` is the order of the layers: the last one is on top.
+
+**Keep everything else you find**, such as `columns`, `lines`, `tags` or `comment`, even though
+this app does not show it.
+
+## Arranging without overlaps
+
+Work out the sizes before you write the positions:
+
+- **Note:** 24 of height plus 20 for each line on the card, 28 for a `#` heading and 24 for a `##`.
+  Blank lines count too. With a width of 300 a line fits about 36 letters, and a longer one takes
+  two or more: `ceil(letters / 36)`. For other widths, `(w - 24) / 7.5` letters.
+- **Board:** 144 × 124, always.
+- **Any other file:** `w` or 300 of width, 44 of height.
+
+Then:
+
+- Leave 40 or more between cards. Round heights up.
+- Put new cards in a block, to the right of what exists or below it.
+- For notes in rows, start each row below the tallest note of the previous one.
+
+## Looking at the result
+
+**Whenever you add, move or resize cards, look at a picture of the board before you finish.** It
+works whether the app is open or not, and changes nothing:
+
+```sh
+"{{mosa}}" picture "<this folder>" "<temporary folder>/board.png"
+```
+
+In PowerShell, write `&` before the command. Then open the image to look at it.
+
+- Use full paths, and save the image outside this folder: the command refuses to save it inside.
+- For a board inside, add `--board "Characters/Villains"`.
+- A big board is made smaller to fit. To read a part, add `--area "x,y,width,height"`, with the
+  same numbers as `board.json`.
+- Fix what you added if it overlaps, is cut or is too far away, and look again.
+- If the command is not found, read this file again: the path may have changed. If it still fails,
+  tell the user that you could not check the picture, and that opening this folder in Mosa Native
+  writes the right path here.
+
+## Saving without breaking anything
+
+1. Create the files first and write `board.json` last, so no card shows up out of place.
+2. **Read `board.json` again right before you write it.** The user may have moved something while
+   you worked. Change only what is yours.
+3. Then check that it is valid JSON and that every `name` you wrote exists in the folder. If it is
+   damaged, the board can't be opened: fix it right away.
+
+**Renaming or moving:** rename or move the file or the whole folder at once, never by copying it
+and deleting the old one. When you rename, change the name everywhere in `board.json`: `cards`,
+and also `columns` and `lines` if they are there. When you move a card to another board, take its
+entry in `cards` to that board's `board.json` with a new position.
+
+**Deleting**, only if the user asks: never delete for good. Move the file or folder to
+`.trash/<id>/` in the project folder, with a new `id`, and take it out of `board.json`. Then add an
+entry to the list in `.trash/index.json` (create it with `[]` if it is not there), so the user can
+restore it from the app:
+
+```json
+{
+  "id": "1767000000000-a1b2c3d4",
+  "name": "The old lighthouse.md",
+  "type": "note",
+  "path": ["Characters"],
+  "layout": { "name": "The old lighthouse.md", "x": 0, "y": 0, "w": 300 },
+  "deletedAt": "2026-01-01T12:00:00.000Z"
+}
+```
+
+`type` is `note`, `board`, `image` or `file`. `path` is the list of folders from the project folder
+to the board, `[]` for Home. `layout` is the entry it had in `cards`. If `lines` had lines to that
+card, move them to a `lines` list in this entry.
