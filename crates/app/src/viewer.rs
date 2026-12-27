@@ -1,14 +1,16 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use board::Image;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::canvas::Canvas;
 use crate::geometry::{Area, Spot};
-use crate::images::{Images, Picture, Want};
+use crate::images::{self, Images, Picture, Want};
 
 const SIDE: f64 = 60.0;
 const TOP: f64 = 48.0;
@@ -17,6 +19,8 @@ const MAX_ZOOM: f64 = 5.0;
 const ZOOM_STEP: f64 = 1.5;
 const ZOOM_SPEED: f64 = 0.003;
 const WHEEL_LINE: Pixels = px(20.);
+const NOTICE_TIME: Duration = Duration::from_secs(2);
+const FAILURE_TIME: Duration = Duration::from_secs(8);
 
 pub struct CloseViewer;
 
@@ -40,6 +44,8 @@ pub struct Viewer {
     focus: FocusHandle,
     zoomed: Option<Zoomed>,
     held: Option<Point<Pixels>>,
+    notice: Option<SharedString>,
+    hiding: Option<Task<()>>,
 }
 
 impl Viewer {
@@ -69,6 +75,8 @@ impl Viewer {
             focus,
             zoomed: None,
             held: None,
+            notice: None,
+            hiding: None,
         }
     }
 
@@ -180,6 +188,44 @@ impl Viewer {
         }
     }
 
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        let Some((path, image)) = self.image(cx) else {
+            return;
+        };
+        self.notice = Some("Copying the image…".into());
+        self.hiding = None;
+        cx.notify();
+        let renderer = cx.svg_renderer();
+        let copying = cx.background_spawn(async move { images::copy(&path, &image, &renderer) });
+        let canvas = self.canvas.downgrade();
+        cx.spawn(async move |this, cx| {
+            let failure = copying.await.err();
+            let failure = failure.map(|error| format!("The image could not be copied: {error}"));
+            let shown = this.update(cx, |this, cx| this.copied(failure.clone(), cx));
+            if let (Err(_), Some(failure)) = (shown, failure) {
+                let _ = canvas.update(cx, |canvas, cx| canvas.warn(failure, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn copied(&mut self, failure: Option<String>, cx: &mut Context<Self>) {
+        let shown_for = if failure.is_none() {
+            NOTICE_TIME
+        } else {
+            FAILURE_TIME
+        };
+        self.notice = Some(failure.map_or("Image copied".into(), SharedString::from));
+        self.hiding = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(shown_for).await;
+            let _ = this.update(cx, |this, cx| {
+                this.notice = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn render_image(
         &self,
         path: &Path,
@@ -194,6 +240,7 @@ impl Viewer {
             ),
             _ => None,
         };
+        let viewer = cx.weak_entity();
         div()
             .id("large-image")
             .test_support()
@@ -218,7 +265,22 @@ impl Viewer {
                     cx.notify();
                 }),
             )
-            .children(shown)
+            .child(
+                div()
+                    .id("image-menu")
+                    .size_full()
+                    .children(shown)
+                    .context_menu(move |menu, _, _| {
+                        let viewer = viewer.clone();
+                        let copy = PopupMenuItem::new("Copy image")
+                            .icon(Icon::default().path("icons/copy.svg"))
+                            .on_click(move |_, _, cx| {
+                                let _ = viewer.update(cx, |viewer, cx| viewer.copy(cx));
+                            });
+                        menu.item(copy)
+                    })
+                    .occlude(true),
+            )
     }
 
     fn render_tools(&self, frame: &Frame, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -279,13 +341,29 @@ impl Viewer {
                         cx.notify();
                     })),
             );
+        let notice = self.notice.clone().map(|notice| {
+            div()
+                .id("viewer-notice")
+                .role(Role::Status)
+                .px(px(12.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(cx.theme().popover)
+                .text_color(cx.theme().popover_foreground)
+                .text_size(px(13.))
+                .shadow_lg()
+                .child(notice)
+        });
         div()
             .absolute()
             .left_0()
             .bottom(px(16.))
             .w_full()
             .flex()
-            .justify_center()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .children(notice)
             .child(tools)
     }
 }

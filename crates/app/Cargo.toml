@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+arboard = "3"
 async-channel = "2"
 board = { path = "../board" }
 dirs = "6"

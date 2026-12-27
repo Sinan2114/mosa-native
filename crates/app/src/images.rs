@@ -11,11 +11,13 @@ use async_channel::{Receiver, Sender};
 use board::{Image, Stamp};
 use gpui_kit::*;
 use image::codecs::gif::GifDecoder;
+use image::metadata::Orientation;
 use image::{AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageReader, RgbaImage};
 
 const LOADERS: usize = 3;
 const CACHE: usize = if cfg!(test) { 1 << 20 } else { 64 << 20 };
 const MAX_SIDE: f64 = 8192.0;
+const COPIED_VECTOR: f64 = 2048.0;
 const SHORTEST_DELAY: Duration = Duration::from_millis(20);
 const USUAL_DELAY: Duration = Duration::from_millis(100);
 
@@ -286,6 +288,37 @@ pub fn pasted(image: gpui_kit::Image) -> Option<(String, Vec<u8>)> {
     Some((format!("Pasted image.{extension}"), bytes))
 }
 
+pub fn copy(path: &Path, image: &Image, renderer: &SvgRenderer) -> Result<(), String> {
+    let pixels = whole(path, image, renderer).ok_or("it could not be read")?;
+    let data = arboard::ImageData {
+        width: pixels.width() as usize,
+        height: pixels.height() as usize,
+        bytes: pixels.into_raw().into(),
+    };
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_image(data))
+        .map_err(|error| error.to_string())
+}
+
+fn whole(path: &Path, image: &Image, renderer: &SvgRenderer) -> Option<RgbaImage> {
+    if !image.is_vector {
+        let (mut pixels, orientation) = decode(path)?;
+        pixels.apply_orientation(orientation);
+        return Some(pixels.into_rgba8());
+    }
+    let growth = COPIED_VECTOR / image.width.max(image.height);
+    let width = level(image, image.width * growth.max(1.0));
+    let drawing = draw_vector(path, width, renderer)?;
+    let size = drawing.size(0);
+    let (width, height) = (i32::from(size.width), i32::from(size.height));
+    let bytes = drawing.as_bytes(0)?.to_vec();
+    let mut pixels = RgbaImage::from_raw(width as u32, height as u32, bytes)?;
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(pixels)
+}
+
 fn is_gif(path: &Path) -> bool {
     path.extension()
         .is_some_and(|end| end.eq_ignore_ascii_case("gif"))
@@ -326,12 +359,16 @@ fn draw_vector(path: &Path, width: u32, renderer: &SvgRenderer) -> Option<Arc<Re
     renderer.render_parsed(&drawing, size).ok()
 }
 
-fn read_pixels(path: &Path, natural: (f64, f64), width: u32) -> Option<Arc<RenderImage>> {
+fn decode(path: &Path) -> Option<(DynamicImage, Orientation)> {
     let bytes = Cursor::new(fs::read(path).ok()?);
     let reader = ImageReader::new(bytes).with_guessed_format().ok()?;
     let mut decoder = reader.into_decoder().ok()?;
     let orientation = decoder.orientation().ok()?;
-    let image = DynamicImage::from_decoder(decoder).ok()?;
+    Some((DynamicImage::from_decoder(decoder).ok()?, orientation))
+}
+
+fn read_pixels(path: &Path, natural: (f64, f64), width: u32) -> Option<Arc<RenderImage>> {
+    let (image, orientation) = decode(path)?;
     let mut image = shrink(image, scale(natural, width));
     image.apply_orientation(orientation);
     Some(render_image(image.into_rgba8()))
@@ -389,6 +426,39 @@ mod tests {
             panic!("{name} is not an image");
         };
         Want::new(dir.join(name), &image, width)
+    }
+
+    #[gpui_kit::test]
+    fn a_copy_has_every_pixel_of_the_original(cx: &mut TestAppContext) {
+        let renderer = cx.update(|cx| cx.svg_renderer());
+        let dir = tempfile::tempdir().unwrap();
+        let copied = |name: &str| {
+            let path = dir.path().join(name);
+            let image = board::read(dir.path())
+                .unwrap()
+                .into_iter()
+                .find_map(|card| match card.content {
+                    board::Content::Image(image) if card.name == name => Some(image),
+                    _ => None,
+                });
+            whole(&path, &image.unwrap(), &renderer).unwrap()
+        };
+        let photo = RgbaImage::from_fn(9000, 3, |x, y| Rgba([x as u8, y as u8, 9, 200]));
+        photo.save(dir.path().join("photo.png")).unwrap();
+        assert_eq!(copied("photo.png"), photo);
+
+        write_gif(&dir.path().join("wave.gif"), &[50, 150]);
+        let still = copied("wave.gif");
+        assert_eq!(still.dimensions(), (40, 20));
+        assert_eq!(still.get_pixel(5, 5).0, [50, 0, 0, 255]);
+
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="50" height="50" fill="#ff8000" fill-opacity="0.5"/></svg>"##;
+        fs::write(dir.path().join("half.svg"), svg).unwrap();
+        let drawing = copied("half.svg");
+        assert_eq!(drawing.dimensions(), (2048, 1024));
+        let [red, green, blue, alpha] = drawing.get_pixel(100, 100).0;
+        assert!(red > 250 && green.abs_diff(128) < 3 && blue < 3 && alpha.abs_diff(128) < 3);
+        assert_eq!(drawing.get_pixel(2000, 100).0[3], 0);
     }
 
     #[test]
