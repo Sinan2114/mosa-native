@@ -70,7 +70,11 @@ fn a_board_comes_back_with_everything() {
     assert_eq!(layout(&dir)["lines"], json!([before["lines"][0]]));
 
     let listed = read_trash(dir.path()).unwrap();
-    assert_eq!(listed[0].content, Content::Board(1));
+    let Content::Board(menu) = &listed[0].content else {
+        panic!("{:?}", listed[0]);
+    };
+    assert_eq!((menu.cards, menu.color), (1, Some(0x7fc8a9)));
+    assert_eq!(menu.icon.as_deref(), Some("cooking-pot"));
     assert!(listed[0].deleted_at.is_some());
 
     let restored = restore(dir.path(), &id).unwrap();

@@ -15,22 +15,25 @@ fn new_cards_never_take_a_name_in_use() {
     let old = json!({ "cards": [{ "name": "Note 2.md", "color": "#fff" }], "extra": [1.50] });
     fs::write(dir.path().join("board.json"), old.to_string()).unwrap();
 
-    assert_eq!(create_note(dir.path(), 5, -6).unwrap(), "Note 2.md");
-    assert_eq!(create_note(dir.path(), 1, 2).unwrap(), "Note 3.md");
-    assert_eq!(create_board(dir.path(), 3, 4).unwrap(), "Untitled 2");
+    assert_eq!(create_note(dir.path(), 5, -6).unwrap().name, "Note 2.md");
+    assert_eq!(create_note(dir.path(), 1, 2).unwrap().name, "Note 3.md");
+    let board = create_board(dir.path(), 3, 4).unwrap();
+    assert_eq!(board.name, "Untitled 2");
+    let color = layout(&dir)["cards"][2]["color"].clone();
 
     let expected = json!({
         "cards": [
             { "name": "Note 2.md", "x": 5, "y": -6, "w": 300 },
             { "name": "Note 3.md", "x": 1, "y": 2, "w": 300 },
-            { "name": "Untitled 2", "x": 3, "y": 4 },
+            { "name": "Untitled 2", "x": 3, "y": 4, "color": color },
         ],
         "extra": [1.50],
     });
     assert_eq!(layout(&dir), expected);
     assert_eq!(fs::read(dir.path().join("note.MD")).unwrap(), b"mine");
     let cards = read(dir.path()).unwrap();
-    assert_eq!(cards[2].content, Content::Board(0));
+    assert!(matches!(&cards[2].content, Content::Board(board) if board.color.is_some()));
+    assert_eq!(cards[2], board);
 }
 
 #[test]

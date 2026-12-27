@@ -3,7 +3,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Card, Content, Error, Move};
+use board::{Board, Card, Content, Error, Move};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
@@ -51,9 +51,8 @@ impl Placed {
                 let text = text.trim_start_matches('\u{feff}');
                 (text.replace("\r\n", "\n"), true)
             }
-            Content::Board(count) => {
-                let noun = if count == 1 { "card" } else { "cards" };
-                inside = Some(format!("{count} {noun}").into());
+            Content::Board(board) => {
+                inside = Some(count_label(&board).into());
                 (card.name.clone(), false)
             }
             Content::Other => (card.name.clone(), false),
@@ -96,6 +95,18 @@ impl Placed {
             w: self.width,
             h: self.height.unwrap_or(lines * LINE_HEIGHT + 2.0 * PADDING),
         }
+    }
+}
+
+fn count_label(board: &Board) -> String {
+    let count = |count: usize, noun: &str| {
+        let plural = if count == 1 { "" } else { "s" };
+        format!("{count} {noun}{plural}")
+    };
+    match (board.boards, board.cards) {
+        (0, cards) => count(cards, "card"),
+        (boards, 0) => count(boards, "board"),
+        (boards, cards) => format!("{}, {}", count(boards, "board"), count(cards, "card")),
     }
 }
 
@@ -219,9 +230,9 @@ impl Canvas {
             Kind::Note => board::create_note(&folder, x, y),
             Kind::Board => board::create_board(&folder, x, y),
         };
-        let done = move |created: Result<String, Error>, window: &mut Window, cx: &mut App| {
+        let done = move |created: Result<Card, Error>, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| match created {
-                Ok(name) => this.created(new_card(kind, name, x, y), window, cx),
+                Ok(card) => this.created(card, window, cx),
                 Err(error) => this.warn(format!("The card could not be created: {error}"), cx),
             });
         };
@@ -917,7 +928,7 @@ impl Preview {
 }
 
 pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
-    let card = Placed::new(new_card(kind, String::new(), 0, 0));
+    let card = Placed::new(draft(kind));
     let scaled = |length: f32| px(length * zoom as f32);
     let shade = palette(cx).shade;
     card_box(&card, None, None, zoom, cx)
@@ -929,19 +940,15 @@ pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
         ])
 }
 
-fn new_card(kind: Kind, name: String, x: i64, y: i64) -> Card {
-    let (content, default) = match kind {
+fn draft(kind: Kind) -> Card {
+    let (content, name) = match kind {
         Kind::Note => (Content::Note(String::new()), "Note.md"),
-        Kind::Board => (Content::Board(0), "Untitled"),
+        Kind::Board => (Content::Board(Board::default()), "Untitled"),
     };
     Card {
-        name: if name.is_empty() {
-            default.into()
-        } else {
-            name
-        },
+        name: name.into(),
         content,
-        position: Some((x as f64, y as f64)),
+        position: None,
         width: None,
         height: None,
     }
