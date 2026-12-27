@@ -6,6 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::canvas::Canvas;
+use crate::saver::Saver;
 
 pub struct Start {
     board: Option<Entity<Canvas>>,
@@ -59,7 +60,8 @@ impl Start {
             let _ = this.update_in(cx, |this, window, cx| {
                 match cards {
                     Ok(cards) => {
-                        let board = cx.new(|cx| Canvas::new(folder, cards, window, cx));
+                        let saver = cx.new(|_| Saver::default());
+                        let board = cx.new(|cx| Canvas::new(folder, cards, saver, window, cx));
                         this.board = Some(board);
                     }
                     Err(error) => {
