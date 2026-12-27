@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
+use std::mem;
 use std::path::{Path, PathBuf};
 
 use board::{Card, Error};
@@ -9,8 +10,8 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::canvas::{Canvas, OpenBoard, draw_draft};
-use crate::saver::Saver;
+use crate::canvas::{Canvas, OpenBoard, RenamedBoard, draw_draft};
+use crate::saver::{Saver, moved_path};
 use crate::toolbar::{self, Kind, Tool, ToolEvent};
 use crate::windows;
 
@@ -79,7 +80,24 @@ impl Boards {
             this.go(path, window, cx);
         })
         .detach();
+        cx.subscribe(&canvas, |this, _, event, cx| this.follow(event, cx))
+            .detach();
         canvas
+    }
+
+    fn follow(&mut self, RenamedBoard { before, after }: &RenamedBoard, cx: &mut Context<Self>) {
+        self.visited = mem::take(&mut self.visited)
+            .into_iter()
+            .map(
+                |(folder, canvas)| match moved_path(&folder, before, after) {
+                    Some(folder) => {
+                        canvas.update(cx, |canvas, _| canvas.folder_moved(&folder));
+                        (folder, canvas)
+                    }
+                    None => (folder, canvas),
+                },
+            )
+            .collect();
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -765,6 +783,7 @@ mod tests {
         }
         assert_eq!(names(&boards, cx)[count..], ["Untitled", "Untitled 2"]);
         assert!(dir.path().join("Untitled 2").is_dir());
+        cx.simulate_keystrokes("enter");
         enter(&boards, "Untitled 2", cx);
         assert_eq!(path(&boards, cx), "Untitled 2");
     }
@@ -789,5 +808,100 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    fn wait_for_double_click(cx: &mut VisualTestContext) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        settle(cx);
+    }
+
+    fn click_card(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) {
+        let at = grip(boards, name, cx) + point(px(10.), px(10.));
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_new_board_asks_for_its_name(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        drag_tool("Board", point(px(700.), px(620.)), cx);
+        cx.simulate_input("Música y luces");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert!(dir.path().join("Música y luces").is_dir());
+        assert!(!dir.path().join("Untitled").exists());
+
+        enter(&boards, "Música y luces", cx);
+        assert_eq!(path(&boards, cx), "Música y luces");
+        go_home(cx);
+        settle(cx);
+
+        drag_tool("Board", point(px(700.), px(420.)), cx);
+        cx.simulate_input("what");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(dir.path().join("Untitled").is_dir() && !dir.path().join("what").exists());
+    }
+
+    #[gpui_kit::test]
+    fn a_renamed_board_keeps_what_was_open_inside(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        enter(&boards, "Menu", cx);
+        let drinks = spot(&boards, "Drinks.md", cx);
+        go_home(cx);
+        settle(cx);
+
+        click_card(&boards, "Menu", cx);
+        wait_for_double_click(cx);
+        cx.simulate_input("ignored");
+        settle(cx);
+        assert!(dir.path().join("Menu").exists());
+
+        click_card(&boards, "Menu", cx);
+        wait_for_double_click(cx);
+        cx.simulate_input("Food");
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        settle(cx);
+        drag(&boards, "Food", (20., 0.), cx);
+        settle(cx);
+        assert!(names(&boards, cx).contains(&"Food".into()));
+        assert!(dir.path().join("Food/Drinks.md").exists());
+
+        enter(&boards, "Food", cx);
+        drag(&boards, "Drinks.md", (30., 10.), cx);
+        enter(&boards, "Drinks.md", cx);
+        cx.simulate_input("cold ");
+        go_home(cx);
+        settle(cx);
+        let inside = dir.path().join("Food");
+        assert_eq!(
+            board::read(&inside).unwrap()[0].position,
+            Some((drinks.0 + 30., drinks.1 + 10.))
+        );
+        let text = fs::read_to_string(inside.join("Drinks.md")).unwrap();
+        assert!(text.contains("cold "));
+        assert!(!dir.path().join("Menu").exists());
+    }
+
+    #[gpui_kit::test]
+    fn a_name_that_cannot_be_used_is_refused(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        for (typed, reason) in [("a/b", "can't"), ("welcome.md", "already exists")] {
+            for _ in 0..2 {
+                click_card(&boards, "Menu", cx);
+            }
+            wait_for_double_click(cx);
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            let notice = boards.read_with(cx, |boards, cx| match &boards.page {
+                Page::Board(canvas) => canvas.read(cx).notice(),
+                Page::Problem(_) => None,
+            });
+            assert!(notice.unwrap().contains(reason));
+            assert!(names(&boards, cx).contains(&"Menu".into()));
+        }
+        assert!(dir.path().join("Menu/Drinks.md").exists());
     }
 }

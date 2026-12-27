@@ -212,7 +212,6 @@ impl Saver {
         files.any(|file| file.folder.join(&file.name).starts_with(path))
     }
 
-    #[allow(dead_code)]
     pub fn renamed(&mut self, folder: &Path, from: &str, to: &str) {
         let (before, after) = (folder.join(from), folder.join(to));
         let follow = |file: File| File {
@@ -366,7 +365,6 @@ impl Saver {
     }
 }
 
-#[allow(dead_code)]
 pub fn moved_path(path: &Path, before: &Path, after: &Path) -> Option<PathBuf> {
     let inside = path.strip_prefix(before).ok()?;
     Some(after.components().chain(inside.components()).collect())
