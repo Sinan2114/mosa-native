@@ -8,6 +8,7 @@ mod format;
 mod geometry;
 mod history;
 mod icons;
+mod image_editor;
 mod images;
 mod instructions;
 mod note;

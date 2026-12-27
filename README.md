@@ -117,6 +117,7 @@ On a board:
 | Double click a note              | Edits its text                              |
 | Double click a board             | Opens it                                    |
 | Double click an image            | Shows it large                              |
+| Select an image, click **Edit**  | Opens it to crop, rotate or flip it         |
 | Click a name in the path         | Goes back to that board                     |
 | `Ctrl` + `O`, or the folder icon | Opens another project                       |
 | `Enter`, while naming a board    | Keeps the new name. `Escape` discards it    |
@@ -128,10 +129,25 @@ On a large image:
 | -------------------------------- | ------------------------------------------- |
 | Wheel, or the buttons below      | Zooms in and out                            |
 | Drag                             | Moves the image when it is zoomed in        |
+| **Edit**                         | Crops, rotates or flips it, and comes back  |
 | Click the percentage             | Shows it at its real size                   |
 | Left and right arrows            | Go to the previous and next image           |
 | Right click, **Copy image**      | Copies it at full size                      |
 | `Escape`, or click outside       | Goes back to the board                      |
+
+While you edit an image:
+
+| Control                          | What it does                                |
+| -------------------------------- | ------------------------------------------- |
+| **Crop**                         | Shows the whole image and the part to keep  |
+| Drag a handle or an edge         | Changes the part that stays                 |
+| Drag inside, or arrow keys       | Moves that part. `Shift` moves it more      |
+| Drag outside of it               | Starts a new one                            |
+| **Rotate left**, or a **Flip**   | Turns or mirrors the image                  |
+| **Save**                         | Applies everything, as one step to undo     |
+| `Escape`, or **Cancel**          | Leaves the image as it was                  |
+
+Editing an image never changes its file: the crop, the rotation and the flip are saved in `board.json`.
 
 The path at the top, such as `Home / Menu`, starts at the folder that was opened. The app never
 goes above it. A board that was already visited keeps its position and zoom until the app closes.
@@ -140,7 +156,8 @@ The trash, at the bottom left, lists what was deleted. **Restore** returns a car
 position, or to Home if that board no longer exists. **Delete forever** and **Empty trash** ask
 first. Deleted cards are kept in the `.trash` folder of the project.
 
-Undo and redo cover creating, deleting, moving, resizing and renaming, and change the files back too.
+Undo and redo cover creating, deleting, moving, resizing, renaming and editing images, and change the
+files back too.
 They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
 program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
 the board is open. While you edit a note, the shortcuts act on its text.

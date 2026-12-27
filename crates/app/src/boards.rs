@@ -15,11 +15,12 @@ use crate::canvas::{
     Canvas, OpenBoard, OpenImage, Released, RenamedBoard, TrashedCard, draw_draft,
 };
 use crate::history::Way;
+use crate::image_editor::{CloseImageEditor, ImageEditor};
 use crate::images::Images;
 use crate::saver::{Saver, moved_path};
 use crate::toolbar::{self, Kind, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
-use crate::viewer::{CloseViewer, Viewer};
+use crate::viewer::{CloseViewer, EditShown, Viewer};
 use crate::watcher::{self, Change};
 use crate::windows;
 
@@ -57,6 +58,7 @@ pub struct Boards {
     hovered: Option<Kind>,
     trash: Option<Entity<TrashPanel>>,
     viewer: Option<Entity<Viewer>>,
+    image_editor: Option<Entity<ImageEditor>>,
 }
 
 impl Boards {
@@ -91,6 +93,7 @@ impl Boards {
             hovered: None,
             trash: None,
             viewer: None,
+            image_editor: None,
         }
     }
 
@@ -167,7 +170,7 @@ impl Boards {
         }
         self.path = path;
         self.page = page;
-        if self.viewer.take().is_some() {
+        if self.viewer.take().is_some() | self.image_editor.take().is_some() {
             self.focus_page(window, cx);
         }
         cx.notify();
@@ -324,8 +327,44 @@ impl Boards {
                 self.create(kind, None, window, cx);
             }
             ToolEvent::AddImages => self.choose_images(window, cx),
+            ToolEvent::EditImage => {
+                if let Page::Board(canvas) = &self.page
+                    && let Some(name) = canvas.read(cx).selected_image(cx)
+                {
+                    self.edit_image(name, window, cx);
+                }
+            }
+            ToolEvent::Back => {
+                self.leave(window, cx);
+                self.focus_page(window, cx);
+            }
             ToolEvent::Trash => self.toggle_trash(window, cx),
         }
+        cx.notify();
+    }
+
+    fn edit_image(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let Some((_, image)) = canvas.read(cx).image(&name) else {
+            return;
+        };
+        let editor = cx.new(|cx| ImageEditor::new(canvas.clone(), name, image.edit, window, cx));
+        cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, _: &CloseImageEditor, window, cx| {
+                this.image_editor = None;
+                match this.viewer.clone() {
+                    Some(viewer) => viewer.update(cx, |viewer, cx| viewer.focus(window, cx)),
+                    None => this.focus_page(window, cx),
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        self.image_editor = Some(editor);
         cx.notify();
     }
 
@@ -385,6 +424,10 @@ impl Boards {
             this.viewer = None;
             this.focus_page(window, cx);
             cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&viewer, window, |this, _, EditShown(name), window, cx| {
+            this.edit_image(name.clone(), window, cx);
         })
         .detach();
         self.viewer = Some(viewer);
@@ -589,7 +632,8 @@ impl Render for Boards {
                 };
                 let draft = self.render_draft(canvas, cx);
                 let page = canvas.clone().into_any_element();
-                let toolbar = toolbar::draw(self.hovered, on_event, window, cx);
+                let has_image = canvas.read(cx).selected_image(cx).is_some();
+                let toolbar = toolbar::draw(has_image, self.hovered, on_event, window, cx);
                 (page, Some(toolbar), draft)
             }
             Page::Problem(problem) => {
@@ -623,7 +667,8 @@ impl Render for Boards {
                 ),
             )
             .children(draft)
-            .children(self.viewer.clone())
+            .children(self.viewer.clone().filter(|_| self.image_editor.is_none()))
+            .children(self.image_editor.clone())
     }
 }
 
@@ -1388,6 +1433,172 @@ mod tests {
             (center - point(px(150.), px(40.))).magnitude() < 1.5,
             "{center:?}"
         );
+    }
+
+    fn lantern(dir: &TempDir) -> board::Image {
+        let cards = board::read(dir.path()).unwrap();
+        let mut images = cards.into_iter().filter_map(|card| match card.content {
+            board::Content::Image(image) => Some(image),
+            _ => None,
+        });
+        images.next().unwrap()
+    }
+
+    fn has_tool(label: &'static str, cx: &mut VisualTestContext) -> bool {
+        slide(cx);
+        cx.update(|window, _| window.try_find(label).is_some())
+    }
+
+    fn slide(cx: &mut VisualTestContext) {
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        settle(cx);
+    }
+
+    fn use_tool(label: &'static str, cx: &mut VisualTestContext) {
+        slide(cx);
+        let at = tool(label, cx);
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+    }
+
+    fn pull(id: &'static str, by: (f32, f32), cx: &mut VisualTestContext) {
+        settle(cx);
+        cx.update(|window, cx| {
+            let from = window.find(id).bounds().center();
+            window.drag(from, from + point(px(by.0), px(by.1)), cx);
+        });
+        settle(cx);
+    }
+
+    fn press(id: &'static str, cx: &mut VisualTestContext) {
+        settle(cx);
+        cx.update(|window, cx| window.click(id, cx));
+        settle(cx);
+    }
+
+    fn is_editing(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> bool {
+        settle(cx);
+        boards.read_with(cx, |boards, _| boards.image_editor.is_some())
+    }
+
+    #[gpui_kit::test]
+    fn the_bar_offers_to_edit_only_one_image(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        assert!(!has_tool("Edit", cx));
+        let at = grip(&boards, "Welcome.md", cx);
+        cx.simulate_click(at, Modifiers::default());
+        assert!(!has_tool("Edit", cx) && has_tool("Note", cx));
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
+        assert!(has_tool("Edit", cx) && !has_tool("Note", cx));
+        use_tool("Back", cx);
+        assert!(!has_tool("Edit", cx) && has_tool("Note", cx));
+        cx.simulate_keystrokes("secondary-a");
+        assert!(!has_tool("Edit", cx));
+    }
+
+    #[gpui_kit::test]
+    fn an_image_is_edited_and_saved_at_once(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        let (layout, original) = (read("board.json"), read("Lantern.svg"));
+        let bounds = |id: &'static str, cx: &mut VisualTestContext| {
+            settle(cx);
+            cx.update(|window, _| window.find(id).bounds())
+        };
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
+
+        use_tool("Edit", cx);
+        press("rotate-left", cx);
+        cx.simulate_keystrokes("delete secondary-z left");
+        press("edit-cancel", cx);
+        assert!(!is_editing(&boards, cx));
+        use_tool("Edit", cx);
+        press("flip-vertical", cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!is_editing(&boards, cx));
+        use_tool("Edit", cx);
+        press("edit-save", cx);
+        assert!(is_editing(&boards, cx));
+        assert_eq!(read("board.json"), layout);
+
+        press("crop", cx);
+        let whole = bounds("edited-image", cx);
+        assert_eq!(bounds("crop-selection", cx), whole);
+        let half = |length: Pixels| f32::from(length) / 2.;
+        let (across, down) = (half(whole.size.width), half(whole.size.height));
+        pull("crop-top-left", (across, down), cx);
+        press("rotate-left", cx);
+        let (image, selection) = (bounds("edited-image", cx), bounds("crop-selection", cx));
+        assert!((selection.right() - image.right()).abs() < px(1.));
+        assert!((selection.top() - image.top()).abs() < px(1.));
+        press("flip-horizontal", cx);
+        press("crop", cx);
+        assert!(cx.update(|window, _| window.try_find("crop-selection").is_none()));
+        assert_eq!(read("board.json"), layout);
+
+        press("edit-save", cx);
+        assert!(!is_editing(&boards, cx));
+        let edit = lantern(&dir).edit;
+        assert_eq!((edit.rotate, edit.flip), (90, true));
+        let crop = edit.crop.unwrap();
+        for part in [crop.x, crop.y, crop.w, crop.h] {
+            assert!((part - 0.5).abs() < 0.001, "{crop:?}");
+        }
+        cx.simulate_keystrokes("secondary-z");
+        settle(cx);
+        assert_eq!(read("board.json"), layout);
+        cx.simulate_keystrokes("secondary-y");
+        settle(cx);
+        assert_eq!(lantern(&dir).edit, edit);
+        assert_eq!(read("Lantern.svg"), original);
+    }
+
+    #[gpui_kit::test]
+    fn the_large_image_is_edited_and_shown_again(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        add_photo(&dir, "photo.png", (120, 80), (300, 600), &boards, cx);
+        open_lantern(&boards, cx);
+        cx.simulate_keystrokes("right");
+        let rotate = |name: &str| {
+            let cards = board::read(dir.path()).unwrap();
+            let card = cards.into_iter().find(|card| card.name == name).unwrap();
+            board::Place::of(&card).edit.rotate
+        };
+        let is_large = |cx: &mut VisualTestContext| {
+            settle(cx);
+            cx.update(|window, _| window.try_find("large-image").is_some())
+        };
+        press("edit-shown", cx);
+        assert!(is_editing(&boards, cx) && !is_large(cx));
+        press("rotate-left", cx);
+        press("edit-save", cx);
+        assert!(!is_editing(&boards, cx) && is_large(cx));
+        assert_eq!((rotate("photo.png"), rotate("Lantern.svg")), (270, 0));
+
+        press("edit-shown", cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!is_editing(&boards, cx) && is_large(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!is_viewing(&boards, cx));
+        cx.simulate_keystrokes("secondary-z");
+        settle(cx);
+        assert_eq!(rotate("photo.png"), 0);
+    }
+
+    #[gpui_kit::test]
+    fn editing_an_image_ends_when_the_image_is_gone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
+        use_tool("Edit", cx);
+        fs::remove_file(dir.path().join("Lantern.svg")).unwrap();
+        look(&boards, cx);
+        wait(cx);
+        settle(cx);
+        assert!(boards.read_with(cx, |boards, _| boards.image_editor.is_none()));
     }
 
     fn drag_tool(label: &'static str, to: Point<Pixels>, cx: &mut VisualTestContext) {

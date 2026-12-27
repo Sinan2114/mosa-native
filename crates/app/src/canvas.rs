@@ -3,7 +3,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Board, Card, Content, Error, Height, Image, Move, Place, Removed};
+use board::{Board, Card, Content, Edit, Error, Height, Image, Move, Place, Removed};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
@@ -145,6 +145,9 @@ impl Placed {
     fn sit(&mut self, seat: Seat) {
         self.spot = seat.spot;
         self.place = seat.place;
+        if let Some(image) = &mut self.image {
+            image.edit = seat.place.edit;
+        }
         if self.look.is_none() {
             self.width = seat.place.width.unwrap_or(CARD_WIDTH);
             self.height = seat.place.height.filter(|_| self.image.is_none());
@@ -185,7 +188,8 @@ impl Placed {
         };
         let title = image.title.as_ref();
         let caption = title.map(|title| lines(title, CAPTION_SIDE) + CAPTION_TOP + CAPTION_BOTTOM);
-        self.width * image.height / image.width + caption.unwrap_or_default()
+        let (width, height) = image.seen_size();
+        self.width * height / width + caption.unwrap_or_default()
     }
 
     fn guessed_area(&self) -> Area {
@@ -421,6 +425,42 @@ impl Canvas {
         let card = &self.cards[index];
         let picture = self.picture(&self.folder.join(&card.name), cx);
         card.image.is_some() && !matches!(picture, Picture::Failed)
+    }
+
+    pub fn selected_image(&self, cx: &App) -> Option<String> {
+        let mut names = self.selected.iter();
+        let (Some(name), None) = (names.next(), names.next()) else {
+            return None;
+        };
+        let index = self.index_of(name)?;
+        self.is_shown(index, cx).then(|| name.clone())
+    }
+
+    pub fn edit_image(
+        &mut self,
+        name: &str,
+        edit: Edit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_drag(window, cx);
+        self.stop_editing(window, cx);
+        self.focus(window, cx);
+        let Some(index) = self.index_of(name) else {
+            return;
+        };
+        let from = self.cards[index].seat();
+        if from.place.edit == edit {
+            return;
+        }
+        let place = Place { edit, ..from.place };
+        let moved = Moved {
+            name: name.into(),
+            from,
+            to: Seat { place, ..from },
+        };
+        self.put_back(vec![moved], None, window, cx);
+        cx.notify();
     }
 
     pub fn center(&self) -> Point<Pixels> {
@@ -891,7 +931,7 @@ impl Canvas {
         };
         self.notice = None;
         match step {
-            Step::Move(moved) => self.put_back(moved, way, window, cx),
+            Step::Move(moved) => self.put_back(moved, Some(way), window, cx),
             Step::Rename { from, to } => self.send_name(from, to, Some(way), window, cx),
             Step::Trash(names) if self.has_conflict(&names, cx) => {
                 self.history.keep(way, Step::Trash(names));
@@ -919,7 +959,7 @@ impl Canvas {
     fn put_back(
         &mut self,
         moved: Vec<Moved>,
-        way: Way,
+        way: Option<Way>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -938,14 +978,15 @@ impl Canvas {
                     Err(error) => {
                         this.refuse(&moved);
                         let verb = match way {
-                            Way::Undo => "undo",
-                            Way::Redo => "redo",
+                            Some(Way::Undo) => "undo",
+                            Some(Way::Redo) => "redo",
+                            None => "change the image",
                         };
                         this.warn(format!("Couldn't {verb}: {error}"), cx);
                         None
                     }
                 };
-                this.finish(Some(way), step, window, cx);
+                this.finish(way, step, window, cx);
             });
         };
         self.history.start();
@@ -999,6 +1040,7 @@ impl Canvas {
                 Some(Height::Auto) => None,
                 None => card.place.height,
             },
+            edit: card.place.edit,
         };
         let step = Moved {
             name: card.name.clone(),
@@ -1587,8 +1629,9 @@ impl Canvas {
                 };
                 let card = &mut self.cards[*index];
                 if let Some(image) = &card.image {
+                    let (seen_width, seen_height) = image.seen_size();
                     let across = cursor.x - drag.from.x;
-                    let down = (cursor.y - drag.from.y) * image.width / image.height;
+                    let down = (cursor.y - drag.from.y) * seen_width / seen_height;
                     let by = match side {
                         Side::Right => across,
                         Side::Bottom => down,
@@ -1964,7 +2007,8 @@ fn draw_picture(card: &Placed, picture: Picture, is_selected: bool, zoom: f64, c
         return div();
     };
     let size = |element: Div| {
-        let height = card.width * image.height / image.width;
+        let (width, height) = image.seen_size();
+        let height = card.width * height / width;
         element.w(scaled(card.width)).h(scaled(height))
     };
     let shown = match picture {
@@ -1972,11 +2016,7 @@ fn draw_picture(card: &Placed, picture: Picture, is_selected: bool, zoom: f64, c
             return card_box(card, None, zoom, cx).relative().children(ring);
         }
         Picture::Loading => size(div()).bg(cx.theme().secondary),
-        Picture::Ready(data) => size(div()).child(
-            img(ImageSource::Render(data))
-                .size_full()
-                .object_fit(ObjectFit::Fill),
-        ),
+        Picture::Ready(data) => size(div()).child(images::draw(data, &image.edit)),
     };
     let caption = image.title.clone().map(|title| {
         div()
@@ -3104,7 +3144,10 @@ mod tests {
             [(5.0, 0.0), (10.0, 100.0), (5.0, 200.0)]
         );
         let notice = canvas.read_with(cx, |canvas, _| canvas.notice()).unwrap();
-        assert!(notice.contains("Couldn't undo: C.md was moved"), "{notice}");
+        assert!(
+            notice.contains("Couldn't undo: C.md was changed"),
+            "{notice}"
+        );
         keys("secondary-shift-z", cx);
         assert_eq!(layout(&dir), theirs);
     }

@@ -1,4 +1,5 @@
 mod create;
+mod edit;
 mod image;
 mod trash;
 
@@ -16,7 +17,10 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
+use edit::number;
+
 pub use create::{clean_name, copy_image, create_board, create_note, rename_board, save_image};
+pub use edit::{Crop, Edit};
 pub use image::{Image, Stamp, is_image};
 pub use trash::{
     Removed, Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash, undo_trash,
@@ -81,6 +85,7 @@ pub struct Place {
     pub position: Option<(f64, f64)>,
     pub width: Option<f64>,
     pub height: Option<f64>,
+    pub edit: Edit,
 }
 
 impl Place {
@@ -89,6 +94,10 @@ impl Place {
             position: card.position,
             width: card.width,
             height: card.height,
+            edit: match &card.content {
+                Content::Image(image) => image.edit,
+                _ => Edit::default(),
+            },
         }
     }
 
@@ -159,7 +168,7 @@ impl fmt::Display for Error {
             Error::DamagedTrash(reason) => write!(f, "the trash index is damaged: {reason}"),
             Error::Changed => write!(f, "the file was changed by another program"),
             Error::Moved(name) => {
-                write!(f, "{name} was moved, resized or deleted by another program")
+                write!(f, "{name} was changed or deleted by another program")
             }
             Error::NotText => write!(f, "the file is not UTF-8 text"),
             Error::BadName => write!(
@@ -301,7 +310,9 @@ fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
         return Content::Other;
     }
     if image::is_image(name) {
-        return image::read(path, text("title")).map_or(Content::Other, Content::Image);
+        let edit = entry.and_then(Value::as_object).map(Edit::read);
+        return image::read(path, text("title"), edit.unwrap_or_default())
+            .map_or(Content::Other, Content::Image);
     }
     if !name.to_lowercase().ends_with(".md") {
         return Content::Other;
@@ -318,6 +329,13 @@ fn normalized(name: &str) -> String {
 
 fn entry_name(entry: &Value) -> Option<String> {
     entry.get("name")?.as_str().map(normalized)
+}
+
+fn set(entry: &mut Map<String, Value>, key: &str, value: Option<Value>) {
+    match value {
+        Some(value) => entry.insert(key.into(), value),
+        None => entry.shift_remove(key),
+    };
 }
 
 fn end_name(line: &mut Value, end: &str) -> Option<String> {
@@ -404,11 +422,18 @@ impl Layout {
             if entry.get(key).and_then(Value::as_f64) != from {
                 return Err(moved());
             }
-            match to {
-                Some(to) if to.fract() == 0.0 => entry.insert(key.into(), (to as i64).into()),
-                Some(to) => entry.insert(key.into(), to.into()),
-                None => entry.shift_remove(key),
-            };
+            set(entry, key, to.map(number));
+        }
+        let shown = Edit::read(entry).values();
+        let edits = from.edit.values().into_iter().zip(to.edit.values());
+        for (((key, from), (_, to)), (_, shown)) in edits.zip(shown) {
+            if from == to {
+                continue;
+            }
+            if shown != from {
+                return Err(moved());
+            }
+            set(entry, key, to);
         }
         if entry.len() == 1
             && let Some(cards) = self.array("cards")
