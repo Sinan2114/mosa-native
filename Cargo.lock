@@ -4384,6 +4384,7 @@ dependencies = [
  "markdown",
  "serde_json",
  "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]

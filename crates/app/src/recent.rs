@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf, absolute};
 use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
+
+use crate::saver::board_name;
 
 pub fn default_file() -> Option<PathBuf> {
     Some(dirs::data_local_dir()?.join("mosa-native/recent.json"))
@@ -36,6 +40,26 @@ pub fn add(file: &Path, folder: &Path) -> io::Result<()> {
 
 pub fn remove(file: &Path, folder: &Path) -> io::Result<()> {
     change(file, |folders| folders.retain(|other| other != folder))
+}
+
+pub fn search<T>(folders: &[T], typed: &str, path: impl Fn(&T) -> &Path) -> Vec<usize> {
+    let wanted = plain(typed.trim());
+    let (mut by_name, mut by_path) = (Vec::new(), Vec::new());
+    for (index, folder) in folders.iter().enumerate() {
+        let path = path(folder);
+        if plain(&board_name(path)).contains(&wanted) {
+            by_name.push(index);
+        } else if plain(&path.to_string_lossy()).contains(&wanted) {
+            by_path.push(index);
+        }
+    }
+    by_name.extend(by_path);
+    by_name
+}
+
+fn plain(text: &str) -> String {
+    let letters: String = text.nfd().filter(|c| !is_combining_mark(*c)).collect();
+    letters.to_lowercase()
 }
 
 fn change(file: &Path, edit: impl FnOnce(&mut Vec<PathBuf>)) -> io::Result<()> {
@@ -95,5 +119,15 @@ mod tests {
         }
         add(&file, dir.path()).unwrap();
         assert_eq!(read(&file).unwrap(), [dir.path()]);
+    }
+
+    #[test]
+    fn searching_ignores_accents_and_puts_names_first() {
+        let folders = ["ideas/Story", "Daños/Two", "x/IDÉAS"].map(PathBuf::from);
+        let found = |typed| search(&folders, typed, PathBuf::as_path);
+        assert_eq!(found(""), [0, 1, 2]);
+        assert_eq!(found(" ideas "), [2, 0]);
+        assert_eq!(found("danos"), [1]);
+        assert!(found("nothing").is_empty());
     }
 }
