@@ -42,6 +42,7 @@ const EDGE: Pixels = px(6.);
 const GRIP_SIZE: f64 = 14.0;
 const MIN_GRIP: Pixels = px(10.);
 const GRIP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round"><path d="M11 3 3 11M11 7 7 11"/></svg>"##;
+const VIEW_MARGIN: f64 = 200.0;
 const NUDGE: f64 = 5.0;
 const BIG_NUDGE: f64 = 20.0;
 const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(250);
@@ -1081,6 +1082,18 @@ impl Canvas {
         });
     }
 
+    fn is_in_view(&self, index: usize) -> bool {
+        let card = &self.cards[index];
+        let Size { width, height } = self.bounds.size;
+        let view = Area {
+            x: self.view.corner.x - VIEW_MARGIN,
+            y: self.view.corner.y - VIEW_MARGIN,
+            w: f64::from(width) / self.view.zoom + 2.0 * VIEW_MARGIN,
+            h: f64::from(height) / self.view.zoom + 2.0 * VIEW_MARGIN,
+        };
+        card.drawn_height == 0.0 || self.is_naming(index) || view.overlaps(&card.drawn_area())
+    }
+
     fn render_card(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let card = &self.cards[index];
         let at = self.view.to_screen(card.spot);
@@ -1485,7 +1498,7 @@ impl Render for Canvas {
         let (this, listening) = (cx.entity(), cx.entity());
         let edited = self.editing.as_ref().map(|editing| editing.index);
         let order = (0..self.cards.len())
-            .filter(|index| Some(*index) != edited)
+            .filter(|index| Some(*index) != edited && self.is_in_view(*index))
             .chain(edited);
         div()
             .id("canvas")
@@ -1872,6 +1885,23 @@ mod tests {
         let height = canvas.read_with(cx, |canvas, _| canvas.cards[0].height);
         assert_eq!(height, Some(100.0));
         assert!(!dir.path().join("board.json").exists());
+    }
+
+    #[gpui_kit::test]
+    fn cards_out_of_view_come_back(cx: &mut TestAppContext) {
+        let (canvas, cx) = open(cx);
+        let at = point(px(500.), px(400.));
+        let in_view = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.render_frame(cx));
+            canvas.read_with(cx, |canvas, _| [0, 1].map(|index| canvas.is_in_view(index)))
+        };
+        assert_eq!(in_view(cx), [true, true]);
+        scroll(cx, at, -5000.0, false);
+        assert_eq!(in_view(cx), [false, false]);
+        scroll(cx, at, 5000.0, false);
+        assert_eq!(in_view(cx), [true, true]);
+        cx.simulate_click(point(px(150.), px(70.)), Modifiers::default());
+        assert_eq!(selected(&canvas, cx), ["Above.md"]);
     }
 
     #[gpui_kit::test]
