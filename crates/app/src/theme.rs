@@ -22,10 +22,14 @@ pub struct Palette {
     pub tool_rule: Hsla,
     pub tool_shadow: Hsla,
     pub tool_lift: Hsla,
+    pub tint: Hsla,
     pub can: Hsla,
     pub can_shade: Hsla,
 }
 
+pub const BOARD: u32 = 0xa6dba0;
+const BOARD_INK: u32 = 0x25402a;
+const DARK: f32 = 0.179;
 pub const LOGO: u32 = 0x5882f8;
 pub const CLOSE: u32 = 0xc42b1c;
 const PRIMARY: u32 = 0x4169e1;
@@ -57,6 +61,7 @@ pub fn palette(cx: &App) -> Palette {
             tool_rule: rgba(0xffffff14).into(),
             tool_shadow: rgba(0x00000040).into(),
             tool_lift: rgba(0x00000033).into(),
+            tint: rgba(0x0000001f).into(),
             can: rgb(0x4d4d4d).into(),
             can_shade: rgb(0x333333).into(),
         }
@@ -82,9 +87,26 @@ pub fn palette(cx: &App) -> Palette {
             tool_rule: rgba(0x00000014).into(),
             tool_shadow: rgba(0x333d4e4d).into(),
             tool_lift: rgba(0x333d4e33).into(),
+            tint: rgba(0x0000000a).into(),
             can: rgb(0xbbbec3).into(),
             can_shade: rgb(0xa3a7ae).into(),
         }
+    }
+}
+
+pub fn ink_on(color: u32) -> Hsla {
+    let light = |shift: u32| {
+        let part = ((color >> shift) & 0xff) as f32 / 255.;
+        if part <= 0.04045 {
+            part / 12.92
+        } else {
+            ((part + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    if 0.2126 * light(16) + 0.7152 * light(8) + 0.0722 * light(0) < DARK {
+        white()
+    } else {
+        rgb(BOARD_INK).into()
     }
 }
 

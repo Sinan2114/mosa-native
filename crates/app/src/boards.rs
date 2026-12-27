@@ -869,6 +869,12 @@ mod tests {
         settle(cx);
     }
 
+    fn click_board_name(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) {
+        let at = grip(boards, name, cx) + point(px(62.), px(84.));
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+    }
+
     fn click_card(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) {
         let at = grip(boards, name, cx) + point(px(10.), px(10.));
         cx.simulate_click(at, Modifiers::default());
@@ -905,13 +911,13 @@ mod tests {
         go_home(cx);
         settle(cx);
 
-        click_card(&boards, "Menu", cx);
+        click_board_name(&boards, "Menu", cx);
         wait_for_double_click(cx);
         cx.simulate_input("ignored");
         settle(cx);
         assert!(dir.path().join("Menu").exists());
 
-        click_card(&boards, "Menu", cx);
+        click_board_name(&boards, "Menu", cx);
         wait_for_double_click(cx);
         cx.simulate_input("Food");
         cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
@@ -942,7 +948,7 @@ mod tests {
         let (dir, boards, cx) = open(cx);
         for (typed, reason) in [("a/b", "can't"), ("welcome.md", "already exists")] {
             for _ in 0..2 {
-                click_card(&boards, "Menu", cx);
+                click_board_name(&boards, "Menu", cx);
             }
             wait_for_double_click(cx);
             cx.simulate_input(typed);
@@ -986,16 +992,16 @@ mod tests {
         let (dir, boards, cx) = open(cx);
         let before = names(&boards, cx);
         cx.simulate_keystrokes("delete");
-        click_card(&boards, "Menu", cx);
+        click_board_name(&boards, "Menu", cx);
         cx.simulate_keystrokes("escape delete");
-        click_card(&boards, "Menu", cx);
+        click_board_name(&boards, "Menu", cx);
         cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
         cx.simulate_keystrokes("backspace");
         settle(cx);
         assert_eq!(names(&boards, cx), before);
 
         fs::write(dir.path().join(".trash"), "in the way").unwrap();
-        click_card(&boards, "Menu", cx);
+        click_board_name(&boards, "Menu", cx);
         cx.simulate_keystrokes("delete");
         settle(cx);
         assert!(names(&boards, cx).contains(&"Menu".into()));
@@ -1013,7 +1019,7 @@ mod tests {
         assert_eq!(path, ["Menu"]);
         go_home(cx);
         settle(cx);
-        click_card(&boards, "Menu", cx);
+        click_board_name(&boards, "Menu", cx);
         cx.simulate_keystrokes("delete");
         settle(cx);
         boards.read_with(cx, |boards, _| assert_eq!(boards.visited.len(), 1));
@@ -1113,7 +1119,7 @@ mod tests {
             x: 700. - 73.,
             y: 620. - 44.,
         });
-        let expected = ((expected.x - 150.).round(), (expected.y - 30.).round());
+        let expected = ((expected.x - 72.).round(), (expected.y - 40.).round());
         assert_eq!(spot(&boards, "Untitled", cx), expected);
 
         let height = cx.update(|window, _| window.find("board-name").bounds().size.height);
