@@ -55,10 +55,17 @@ impl Placed {
     }
 }
 
+struct Drag {
+    index: usize,
+    grabbed_at: Spot,
+    cursor: Point<Pixels>,
+}
+
 pub struct Canvas {
     cards: Vec<Placed>,
     view: View,
     origin: Point<Pixels>,
+    drag: Option<Drag>,
 }
 
 impl Canvas {
@@ -93,6 +100,7 @@ impl Canvas {
             cards,
             view,
             origin: Point::default(),
+            drag: None,
         }
     }
 
@@ -112,7 +120,70 @@ impl Canvas {
         } else {
             self.view.pan(dx, dy);
         }
+        self.follow_cursor();
         cx.notify();
+    }
+
+    fn grab(&mut self, index: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let cursor = self.view.to_canvas(self.on_canvas(event.position));
+        let spot = self.cards[index].spot;
+        self.drag = Some(Drag {
+            index,
+            grabbed_at: Spot {
+                x: cursor.x - spot.x,
+                y: cursor.y - spot.y,
+            },
+            cursor: event.position,
+        });
+        cx.stop_propagation();
+    }
+
+    fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(drag) = &mut self.drag
+            && drag.cursor != position
+        {
+            drag.cursor = position;
+            self.follow_cursor();
+            cx.notify();
+        }
+    }
+
+    fn follow_cursor(&mut self) {
+        if let Some(drag) = &self.drag {
+            let cursor = self.view.to_canvas(self.on_canvas(drag.cursor));
+            self.cards[drag.index].spot = Spot {
+                x: (cursor.x - drag.grabbed_at.x).round(),
+                y: (cursor.y - drag.grabbed_at.y).round(),
+            };
+        }
+    }
+
+    fn drop_card(&mut self) {
+        self.drag = None;
+    }
+
+    fn listen_to_mouse(this: &Entity<Self>, window: &mut Window) {
+        let entity = this.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                entity.update(cx, |this, cx| {
+                    if event.dragging() {
+                        this.drag_to(event.position, cx);
+                    } else {
+                        this.drop_card();
+                    }
+                });
+            }
+        });
+        let entity = this.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                entity.update(cx, |this, cx| {
+                    this.drag_to(event.position, cx);
+                    this.drop_card();
+                });
+            }
+        });
     }
 
     fn render_card(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -143,12 +214,16 @@ impl Canvas {
                 cx.theme().secondary
             })
             .child(card.text.clone())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, _, cx| this.grab(index, event, cx)),
+            )
     }
 }
 
 impl Render for Canvas {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity();
+        let (this, listening) = (cx.entity(), cx.entity());
         div()
             .id("canvas")
             .size_full()
@@ -160,11 +235,103 @@ impl Render for Canvas {
             .child(
                 canvas(
                     move |bounds, _, cx| this.update(cx, |this, _| this.origin = bounds.origin),
-                    |_, _, _, _| {},
+                    move |_, _, window, _| Self::listen_to_mouse(&listening, window),
                 )
                 .absolute()
                 .size_full(),
             )
             .children((0..self.cards.len()).map(|index| self.render_card(index, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::prelude::v1::test;
+
+    use gpui_kit::test::TestWindowExt;
+
+    use super::*;
+
+    fn card(name: &str, x: f64, y: f64) -> Card {
+        Card {
+            name: name.into(),
+            content: Content::Note("A note".into()),
+            position: Some((x, y)),
+            width: None,
+            height: None,
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let cards = vec![card("Below.md", 0.0, 0.0), card("Above.md", 100.0, 20.0)];
+        let (canvas, cx) = cx.add_window_view(|window, _| Canvas::new(cards, window));
+        cx.update(|window, cx| window.render_frame(cx));
+        (canvas, cx)
+    }
+
+    fn spot(canvas: &Entity<Canvas>, index: usize, cx: &mut VisualTestContext) -> (f64, f64) {
+        canvas.read_with(cx, |canvas, _| {
+            let spot = canvas.cards[index].spot;
+            (spot.x, spot.y)
+        })
+    }
+
+    fn scroll(cx: &mut VisualTestContext, at: Point<Pixels>, y: f32, control: bool) {
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+            modifiers: Modifiers {
+                control,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
+
+    #[gpui_kit::test]
+    fn dragging_five_times_follows_the_cursor(cx: &mut TestAppContext) {
+        let (canvas, cx) = open(cx);
+        let mut from = point(px(150.), px(70.));
+        for step in 1..=5 {
+            let to = from + point(px(31.), px(17.));
+            cx.update(|window, cx| window.drag(from, to, cx));
+            let moved = f64::from(step);
+            assert_eq!(
+                spot(&canvas, 1, cx),
+                (100.0 + 31.0 * moved, 20.0 + 17.0 * moved)
+            );
+            from = to;
+        }
+        assert_eq!(spot(&canvas, 0, cx), (0.0, 0.0));
+    }
+
+    #[gpui_kit::test]
+    fn a_dropped_card_ignores_the_mouse(cx: &mut TestAppContext) {
+        let (canvas, cx) = open(cx);
+        cx.update(|window, cx| window.drag(point(px(150.), px(70.)), point(px(250.), px(90.)), cx));
+        cx.simulate_mouse_move(point(px(400.), px(400.)), None, Modifiers::default());
+        assert_eq!(spot(&canvas, 1, cx), (200.0, 40.0));
+    }
+
+    #[gpui_kit::test]
+    fn dragging_keeps_up_with_zoom_and_pan(cx: &mut TestAppContext) {
+        let (canvas, cx) = open(cx);
+        let start = point(px(150.), px(70.));
+        scroll(cx, start, 200.0, true);
+        let zoom = canvas.read_with(cx, |canvas, _| canvas.view.zoom);
+        assert!(zoom > 1.5);
+
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        let to = start + point(px(90.), px(60.));
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        scroll(cx, to, -120.0, false);
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+
+        let expected = (100.0 + 90.0 / zoom, 20.0 + (60.0 + 120.0) / zoom);
+        assert_eq!(
+            spot(&canvas, 1, cx),
+            (expected.0.round(), expected.1.round())
+        );
     }
 }
