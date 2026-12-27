@@ -71,6 +71,35 @@ impl Move {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Place {
+    pub position: Option<(f64, f64)>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+}
+
+impl Place {
+    pub fn of(card: &Card) -> Self {
+        Self {
+            position: card.position,
+            width: card.width,
+            height: card.height,
+        }
+    }
+
+    fn numbers(&self) -> [(&'static str, Option<f64>); 4] {
+        let (x, y) = self.position.unzip();
+        [("x", x), ("y", y), ("w", self.width), ("h", self.height)]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shift {
+    pub name: String,
+    pub from: Place,
+    pub to: Place,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
     text: String,
@@ -111,6 +140,7 @@ pub enum Error {
     Damaged(String),
     DamagedTrash(String),
     Changed,
+    Moved(String),
     NotText,
     BadName,
     Taken,
@@ -123,6 +153,9 @@ impl fmt::Display for Error {
             Error::Damaged(reason) => write!(f, "{LAYOUT_FILE} is damaged: {reason}"),
             Error::DamagedTrash(reason) => write!(f, "the trash index is damaged: {reason}"),
             Error::Changed => write!(f, "the file was changed by another program"),
+            Error::Moved(name) => {
+                write!(f, "{name} was moved, resized or deleted by another program")
+            }
             Error::NotText => write!(f, "the file is not UTF-8 text"),
             Error::BadName => write!(
                 f,
@@ -179,6 +212,14 @@ pub fn save_moves(dir: &Path, moves: &[Move]) -> Result<(), Error> {
     let mut layout = Layout::read(dir)?;
     for moved in moves {
         layout.place(dir, moved);
+    }
+    layout.write(dir)
+}
+
+pub fn shift(dir: &Path, shifts: &[Shift]) -> Result<(), Error> {
+    let mut layout = Layout::read(dir)?;
+    for shift in shifts {
+        layout.shift(dir, shift)?;
     }
     layout.write(dir)
 }
@@ -323,20 +364,50 @@ impl Layout {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn place(&mut self, dir: &Path, moved: &Move) {
-        let name = normalized(&moved.name);
+    fn entry(&mut self, dir: &Path, name: &str) -> Option<&mut Map<String, Value>> {
+        let id = normalized(name);
         let cards = self.root.entry("cards").or_insert_with(|| json!([]));
-        let Some(cards) = cards.as_array_mut() else {
-            return;
-        };
+        let cards = cards.as_array_mut()?;
         let mut index = cards
             .iter()
-            .position(|entry| entry_name(entry).as_ref() == Some(&name));
-        if index.is_none() && dir.join(&moved.name).exists() {
+            .position(|entry| entry_name(entry).as_ref() == Some(&id));
+        if index.is_none() && dir.join(name).exists() {
             index = Some(cards.len());
-            cards.push(json!({ "name": name }));
+            cards.push(json!({ "name": id }));
         }
-        let Some(entry) = index.and_then(|index| cards[index].as_object_mut()) else {
+        cards[index?].as_object_mut()
+    }
+
+    fn shift(&mut self, dir: &Path, Shift { name, from, to }: &Shift) -> Result<(), Error> {
+        let moved = || Error::Moved(name.clone());
+        if !dir.join(name).exists() {
+            return Err(moved());
+        }
+        let entry = self.entry(dir, name).ok_or_else(moved)?;
+        for ((key, from), (_, to)) in from.numbers().into_iter().zip(to.numbers()) {
+            if from == to {
+                continue;
+            }
+            if entry.get(key).and_then(Value::as_f64) != from {
+                return Err(moved());
+            }
+            match to {
+                Some(to) if to.fract() == 0.0 => entry.insert(key.into(), (to as i64).into()),
+                Some(to) => entry.insert(key.into(), to.into()),
+                None => entry.shift_remove(key),
+            };
+        }
+        if entry.len() == 1
+            && let Some(cards) = self.array("cards")
+        {
+            let id = Some(normalized(name));
+            cards.retain(|card| entry_name(card) != id);
+        }
+        Ok(())
+    }
+
+    fn place(&mut self, dir: &Path, moved: &Move) {
+        let Some(entry) = self.entry(dir, &moved.name) else {
             return;
         };
         entry.insert("x".into(), moved.x.into());
