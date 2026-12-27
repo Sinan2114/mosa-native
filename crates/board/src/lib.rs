@@ -1,3 +1,5 @@
+mod create;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
@@ -11,6 +13,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
+
+pub use create::{clean_name, create_board, create_note, rename_board};
 
 const LAYOUT_FILE: &str = "board.json";
 const BYTE_ORDER_MARK: char = '\u{feff}';
@@ -79,6 +83,8 @@ pub enum Error {
     Damaged(String),
     Changed,
     NotText,
+    BadName,
+    Taken,
 }
 
 impl fmt::Display for Error {
@@ -88,6 +94,11 @@ impl fmt::Display for Error {
             Error::Damaged(reason) => write!(f, "{LAYOUT_FILE} is damaged: {reason}"),
             Error::Changed => write!(f, "the file was changed by another program"),
             Error::NotText => write!(f, "the file is not UTF-8 text"),
+            Error::BadName => write!(
+                f,
+                "a name can't be empty, start or end with a dot, or have \\ / : * ? \" < > |"
+            ),
+            Error::Taken => write!(f, "something with that name already exists"),
         }
     }
 }
@@ -215,6 +226,29 @@ fn entry_name(entry: &Value) -> Option<String> {
     entry.get("name")?.as_str().map(normalized)
 }
 
+fn end_name(line: &mut Value, end: &str) -> Option<String> {
+    end_card(line, end)?.as_str().map(normalized)
+}
+
+fn end_card<'a>(line: &'a mut Value, end: &str) -> Option<&'a mut Value> {
+    let end = line.get_mut(end)?;
+    if end.is_string() {
+        Some(end)
+    } else {
+        end.get_mut("card")
+    }
+}
+
+fn rename_ends(line: &mut Value, from: &str, to: &str) {
+    for end in ["from", "to"] {
+        if end_name(line, end).as_deref() == Some(from)
+            && let Some(card) = end_card(line, end)
+        {
+            *card = to.into();
+        }
+    }
+}
+
 struct Layout {
     root: Map<String, Value>,
     ends_with_newline: bool,
@@ -262,6 +296,43 @@ impl Layout {
             entry["y"] = moved.y.into();
         } else if dir.join(&moved.name).exists() {
             cards.push(json!({ "name": name, "x": moved.x, "y": moved.y }));
+        }
+    }
+
+    fn list(&mut self, key: &str) -> impl Iterator<Item = &mut Value> {
+        let list = self.root.get_mut(key).and_then(Value::as_array_mut);
+        list.into_iter().flatten()
+    }
+
+    fn add(&mut self, entry: Value) {
+        let name = entry_name(&entry);
+        let cards = self.root.entry("cards").or_insert_with(|| json!([]));
+        if let Some(cards) = cards.as_array_mut() {
+            cards.retain(|card| entry_name(card) != name);
+            cards.push(entry);
+        }
+    }
+
+    fn rename(&mut self, from: &str, to: &str) {
+        let rename = |value: Option<&mut Value>| {
+            if let Some(value) = value
+                && value.as_str().map(normalized).as_deref() == Some(from)
+            {
+                *value = to.into();
+            }
+        };
+        self.list("cards")
+            .for_each(|card| rename(card.get_mut("name")));
+        for column in self.list("columns") {
+            rename(column.get_mut("above"));
+            let cards = column.get_mut("cards").and_then(Value::as_array_mut);
+            cards
+                .into_iter()
+                .flatten()
+                .for_each(|card| rename(Some(card)));
+        }
+        for line in self.list("lines") {
+            rename_ends(line, from, to);
         }
     }
 

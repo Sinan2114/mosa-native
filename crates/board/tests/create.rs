@@ -1,0 +1,111 @@
+use std::fs;
+
+use board::{Content, Error, clean_name, create_board, create_note, read, rename_board};
+use serde_json::{Value, json};
+
+fn layout(dir: &tempfile::TempDir) -> Value {
+    serde_json::from_slice(&fs::read(dir.path().join("board.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn new_cards_never_take_a_name_in_use() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("note.MD"), "mine").unwrap();
+    fs::write(dir.path().join("Untitled"), "a file").unwrap();
+    let old = json!({ "cards": [{ "name": "Note 2.md", "color": "#fff" }], "extra": [1.50] });
+    fs::write(dir.path().join("board.json"), old.to_string()).unwrap();
+
+    assert_eq!(create_note(dir.path(), 5, -6).unwrap(), "Note 2.md");
+    assert_eq!(create_note(dir.path(), 1, 2).unwrap(), "Note 3.md");
+    assert_eq!(create_board(dir.path(), 3, 4).unwrap(), "Untitled 2");
+
+    let expected = json!({
+        "cards": [
+            { "name": "Note 2.md", "x": 5, "y": -6, "w": 300 },
+            { "name": "Note 3.md", "x": 1, "y": 2, "w": 300 },
+            { "name": "Untitled 2", "x": 3, "y": 4 },
+        ],
+        "extra": [1.50],
+    });
+    assert_eq!(layout(&dir), expected);
+    assert_eq!(fs::read(dir.path().join("note.MD")).unwrap(), b"mine");
+    let cards = read(dir.path()).unwrap();
+    assert_eq!(cards[2].content, Content::Board(0));
+}
+
+#[test]
+fn a_damaged_layout_creates_and_renames_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("Menu")).unwrap();
+    fs::write(dir.path().join("board.json"), "{").unwrap();
+    assert!(matches!(
+        create_note(dir.path(), 0, 0),
+        Err(Error::Damaged(_))
+    ));
+    assert!(create_board(dir.path(), 0, 0).is_err());
+    assert!(rename_board(dir.path(), "Menu", "Food").is_err());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    assert!(dir.path().join("Menu").exists());
+}
+
+#[test]
+fn renaming_a_board_follows_it_everywhere_in_its_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("Menu")).unwrap();
+    fs::write(dir.path().join("Menu/Drinks.md"), "tea").unwrap();
+    let with = |name: &str| {
+        json!({
+            "cards": [{ "name": name, "x": 1, "icon": "cooking-pot" }, { "name": "Menu.md" }],
+            "columns": [{ "id": "c", "above": name, "cards": ["Other.md", name] }],
+            "lines": [
+                { "id": "a", "from": name, "to": { "card": name, "x": 1, "y": 0.187 } },
+                { "id": "b", "from": { "x": 4, "y": 5 }, "to": { "column": "c" } },
+            ],
+        })
+    };
+    fs::write(dir.path().join("board.json"), with("Menu").to_string()).unwrap();
+
+    let name = rename_board(dir.path(), "Menu", " Música y luces ").unwrap();
+    assert_eq!(name, "Música y luces");
+    assert_eq!(layout(&dir), with("Música y luces"));
+    let drinks = dir.path().join("Música y luces/Drinks.md");
+    assert_eq!(fs::read(drinks).unwrap(), b"tea");
+
+    rename_board(dir.path(), &name, "música Y LUCES").unwrap();
+    assert_eq!(layout(&dir), with("música Y LUCES"));
+}
+
+#[test]
+fn a_bad_or_taken_name_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("Menu")).unwrap();
+    fs::write(dir.path().join("Plan"), "").unwrap();
+    for bad in [
+        "",
+        " ",
+        "a/b",
+        "a\\b",
+        "a:b",
+        "what?",
+        ".a",
+        "a.",
+        "CLAUDE.md",
+    ] {
+        assert_eq!(clean_name(bad), None, "{bad}");
+    }
+    for bad in ["nul", "COM1", "aux.txt", &"a".repeat(121)] {
+        assert_eq!(clean_name(bad), None, "{bad}");
+    }
+    for good in ["Año 1", "Console", "COM10", "v1.2"] {
+        assert_eq!(clean_name(good).as_deref(), Some(good));
+    }
+    assert!(matches!(
+        rename_board(dir.path(), "Menu", "a?"),
+        Err(Error::BadName)
+    ));
+    assert!(matches!(
+        rename_board(dir.path(), "Menu", "PLAN"),
+        Err(Error::Taken)
+    ));
+    assert!(dir.path().join("Menu").exists() && !dir.path().join("board.json").exists());
+}
