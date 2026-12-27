@@ -25,6 +25,8 @@ pub struct Palette {
     pub tint: Hsla,
     pub can: Hsla,
     pub can_shade: Hsla,
+    pub box_fill: Hsla,
+    pub box_edge: Hsla,
 }
 
 pub const BOARD: u32 = 0xa6dba0;
@@ -64,6 +66,8 @@ pub fn palette(cx: &App) -> Palette {
             tint: rgba(0x0000001f).into(),
             can: rgb(0x4d4d4d).into(),
             can_shade: rgb(0x333333).into(),
+            box_fill: rgba(0xc8c8dc14).into(),
+            box_edge: rgba(0xc8c8dccc).into(),
         }
     } else {
         Palette {
@@ -90,6 +94,8 @@ pub fn palette(cx: &App) -> Palette {
             tint: rgba(0x0000000a).into(),
             can: rgb(0xbbbec3).into(),
             can_shade: rgb(0xa3a7ae).into(),
+            box_fill: rgba(0x0059dc14).into(),
+            box_edge: rgba(0x0059dccc).into(),
         }
     }
 }

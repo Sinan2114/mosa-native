@@ -8,8 +8,8 @@ account, no database, no cloud.
 
 ![The example board, with formatted notes](docs/board.png)
 
-> **Status:** early. You can open a board and the boards inside it, move, create and delete
-> cards, and edit notes.
+> **Status:** early. You can open a board and the boards inside it, move, resize, create
+> and delete cards, and edit notes.
 
 ## Download
 
@@ -91,11 +91,17 @@ On a board:
 | -------------------------------- | ------------------------------------------- |
 | Wheel                            | Moves around the board                      |
 | `Ctrl` + wheel                   | Zooms at the cursor                         |
-| Drag a card                      | Moves it and saves it                       |
+| Drag a card                      | Moves it, or all the selected ones          |
 | Drag Note or Board from the left | Creates it where it is dropped              |
 | Click Note or Board              | Creates it in the middle of the view        |
 | Click a card                     | Selects it                                  |
-| `Delete` or `Backspace`          | Sends the selected card to the trash        |
+| `Shift` + click a card           | Adds it to the selection, or takes it off   |
+| Drag on an empty spot            | Selects the cards that the box touches      |
+| `Ctrl` + `A`                     | Selects every card                          |
+| `Escape`, or click an empty spot | Clears the selection                        |
+| Arrow keys, `Shift` for more     | Move the selected cards                     |
+| Drag the edge of a card          | Changes its size and saves it               |
+| `Delete` or `Backspace`          | Sends the selected cards to the trash       |
 | Click a selected board's name    | Renames it and its folder                   |
 | Double click a note              | Edits its text                              |
 | Double click a board             | Opens it                                    |
@@ -113,6 +119,10 @@ first. Deleted cards are kept in the `.trash` folder of the project.
 
 A note is saved when you pause typing and when you stop editing. If another program changed
 its file in the meantime, the app asks which version to keep.
+
+To resize a card, drag its right edge, its bottom edge or the corner between them. A note grows with
+its text until you change its height. From then on that height stays, and the note grows again only
+when what you type no longer fits. Boards inside a board always have the same size.
 
 Notes show headings, bold, italic, strikethrough, links, lists and tasks. Any other Markdown
 stays as plain text.

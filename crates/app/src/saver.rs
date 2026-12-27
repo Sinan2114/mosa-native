@@ -30,6 +30,15 @@ pub fn board_name(folder: &Path) -> Cow<'_, str> {
 }
 
 type Moves = BTreeMap<String, Move>;
+
+fn add_move(moves: &mut Moves, moved: Move) {
+    let moved = match moves.get(&moved.name) {
+        Some(earlier) => moved.after(earlier),
+        None => moved,
+    };
+    moves.insert(moved.name.clone(), moved);
+}
+
 type Done = Box<dyn FnOnce(&mut Window, &mut App) + Send>;
 type Work = Box<dyn FnOnce() -> Done + Send>;
 
@@ -187,7 +196,7 @@ impl Saver {
     ) {
         self.changes += 1;
         let moves = self.waiting.moves.entry(folder.into()).or_default();
-        moves.insert(moved.name.clone(), moved);
+        add_move(moves, moved);
         self.start(window, cx);
     }
 
@@ -311,7 +320,9 @@ impl Saver {
             if let Err(error) = result {
                 self.problem = Some(format!("{}: {error}", board_name(&folder)).into());
                 let waiting = self.waiting.moves.entry(folder).or_default();
-                moves.append(waiting);
+                for moved in mem::take(waiting).into_values() {
+                    add_move(&mut moves, moved);
+                }
                 *waiting = moves;
             }
         }
@@ -404,7 +415,12 @@ mod tests {
     fn save(dir: &TempDir, saver: &Entity<Saver>, x: i64, cx: &mut VisualTestContext) {
         let name = "Note.md".into();
         saver.update_in(cx, |saver, window, cx| {
-            saver.save_move(dir.path(), Move { name, x, y: 0 }, window, cx);
+            let moved = Move {
+                name,
+                x,
+                ..Default::default()
+            };
+            saver.save_move(dir.path(), moved, window, cx);
         });
     }
 
@@ -424,6 +440,32 @@ mod tests {
 
         assert_eq!(saved(&dir), Some((5.0, 0.0)));
         assert!(cx.windows().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_move_keeps_the_size_that_waits(cx: &mut TestAppContext) {
+        let (dir, saver, cx) = open(cx);
+        let layout = dir.path().join("board.json");
+        fs::write(&layout, "{").unwrap();
+        let resized = Move {
+            name: "Note.md".into(),
+            width: Some(200),
+            height: Some(board::Height::Fixed(90)),
+            ..Default::default()
+        };
+        saver.update_in(cx, |saver, window, cx| {
+            saver.save_move(dir.path(), resized, window, cx);
+        });
+        save(&dir, &saver, 7, cx);
+        let job = saver.update(cx, |saver, _| saver.take());
+        save(&dir, &saver, 8, cx);
+        saver.update(cx, |saver, _| saver.collect(job.run()));
+        fs::write(&layout, "{}").unwrap();
+        cx.run_until_parked();
+
+        let card = &board::read(dir.path()).unwrap()[0];
+        assert_eq!(card.position, Some((8.0, 0.0)));
+        assert_eq!((card.width, card.height), (Some(200.0), Some(90.0)));
     }
 
     fn type_text(dir: &TempDir, saver: &Entity<Saver>, text: &str, cx: &mut VisualTestContext) {
@@ -567,7 +609,12 @@ mod tests {
         let move_menu = |x: i64, cx: &mut VisualTestContext| {
             let name = "Menu".into();
             saver.update_in(cx, |saver, window, cx| {
-                saver.save_move(dir.path(), Move { name, x, y: 0 }, window, cx);
+                let moved = Move {
+                    name,
+                    x,
+                    ..Default::default()
+                };
+                saver.save_move(dir.path(), moved, window, cx);
             });
         };
         type_inside("first", cx);

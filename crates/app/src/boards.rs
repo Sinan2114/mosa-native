@@ -542,7 +542,12 @@ mod tests {
 
     fn write_position(folder: &Path, name: &str, x: i64) {
         let name = name.into();
-        board::save_moves(folder, &[board::Move { name, x, y: 0 }]).unwrap();
+        let moved = board::Move {
+            name,
+            x,
+            ..Default::default()
+        };
+        board::save_moves(folder, &[moved]).unwrap();
     }
 
     #[gpui_kit::test]

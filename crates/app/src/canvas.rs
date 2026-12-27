@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Board, Card, Content, Error, Move};
+use board::{Board, Card, Content, Error, Height, Move};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
@@ -36,6 +36,15 @@ const CARET_MARGIN: Pixels = px(24.);
 const ZOOM_SPEED: f64 = 0.003;
 const SELECTION_WIDTH: Pixels = px(2.);
 const CLICK_DISTANCE: f64 = 3.0;
+const MIN_WIDTH: f64 = 160.0;
+const MIN_HEIGHT: f64 = 64.0;
+const EDGE: Pixels = px(6.);
+const GRIP_SIZE: f64 = 14.0;
+const MIN_GRIP: Pixels = px(10.);
+const GRIP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round"><path d="M11 3 3 11M11 7 7 11"/></svg>"##;
+const VIEW_MARGIN: f64 = 200.0;
+const NUDGE: f64 = 5.0;
+const BIG_NUDGE: f64 = 20.0;
 const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(250);
 
 struct Placed {
@@ -47,6 +56,7 @@ struct Placed {
     spot: Spot,
     width: f64,
     height: Option<f64>,
+    drawn_height: f64,
 }
 
 struct BoardLook {
@@ -91,6 +101,7 @@ impl Placed {
             spot: Spot { x, y },
             width,
             height,
+            drawn_height: 0.0,
         };
         placed.set_text(text);
         placed
@@ -102,6 +113,20 @@ impl Placed {
             self.lines = Format::new(shown).lines(shown);
         }
         self.text = text;
+    }
+
+    fn text_height(&self) -> Option<f64> {
+        let height = self.height? - 2.0 * PADDING;
+        Some(height.max(LINE_HEIGHT))
+    }
+
+    fn drawn_area(&self) -> Area {
+        Area {
+            x: self.spot.x,
+            y: self.spot.y,
+            w: self.width,
+            h: self.drawn_height,
+        }
     }
 
     fn guessed_area(&self) -> Area {
@@ -145,16 +170,41 @@ pub struct RenamedBoard {
 }
 
 struct Drag {
-    index: usize,
-    started_at: Spot,
-    grabbed_at: Spot,
+    from: Spot,
     cursor: Point<Pixels>,
+    adds: bool,
+    action: Action,
+}
+
+enum Action {
+    Move {
+        pressed: usize,
+        started_at: Vec<(usize, Spot)>,
+    },
+    Resize {
+        index: usize,
+        side: Side,
+        drawn_height: f64,
+        width: f64,
+        height: Option<f64>,
+    },
+    Select {
+        before: HashSet<String>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Right,
+    Bottom,
+    Corner,
 }
 
 struct Editing {
     index: usize,
     editor: Entity<Editor>,
     caret: usize,
+    may_grow: bool,
     _moves: Subscription,
 }
 
@@ -176,7 +226,7 @@ pub struct Canvas {
     opening: Option<Task<()>>,
     notice: Option<SharedString>,
     waits_for_new: bool,
-    selected: Option<String>,
+    selected: HashSet<String>,
     naming: Option<Naming>,
     may_name: bool,
     naming_soon: Option<Task<()>>,
@@ -212,7 +262,7 @@ impl Canvas {
             opening: None,
             notice: None,
             waits_for_new: false,
-            selected: None,
+            selected: HashSet::new(),
             naming: None,
             may_name: false,
             naming_soon: None,
@@ -222,9 +272,9 @@ impl Canvas {
 
     pub fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.waits_for_new = false;
-        self.drop_card(window, cx);
+        self.drop_drag(window, cx);
         self.stop_editing(window, cx);
-        self.selected = None;
+        self.selected.clear();
     }
 
     pub fn zoom(&self) -> f64 {
@@ -270,7 +320,7 @@ impl Canvas {
         let index = self.cards.len();
         self.cards.push(Placed::new(card));
         if mem::take(&mut self.waits_for_new) {
-            self.selected = Some(self.cards[index].name.clone());
+            self.select_only(index);
             if self.cards[index].is_note {
                 self.open_note(index, Point::default(), window, cx);
             } else {
@@ -278,6 +328,10 @@ impl Canvas {
             }
         }
         cx.notify();
+    }
+
+    fn select_only(&mut self, index: usize) {
+        self.selected = HashSet::from([self.cards[index].name.clone()]);
     }
 
     fn warn(&mut self, notice: String, cx: &mut Context<Self>) {
@@ -347,8 +401,22 @@ impl Canvas {
         self.stop_editing(window, cx);
         self.focus.focus(window, cx);
         let name = &self.cards[index].name;
-        self.may_name = event.click_count == 1 && self.selected.as_ref() == Some(name);
-        self.selected = Some(name.clone());
+        let was_selected = self.selected.contains(name);
+        if adds_to_selection(event) {
+            self.may_name = false;
+            if was_selected {
+                self.selected.remove(name);
+            } else {
+                self.selected.insert(name.clone());
+                self.grab(index, event);
+            }
+            cx.notify();
+            return;
+        }
+        self.may_name = event.click_count == 1 && was_selected && self.selected.len() == 1;
+        if !was_selected || event.click_count == 2 {
+            self.select_only(index);
+        }
         if event.click_count == 2 && self.cards[index].is_note {
             window.prevent_default();
             self.open_note(index, event.position, window, cx);
@@ -418,35 +486,103 @@ impl Canvas {
     }
 
     fn press_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_occupied() || event.keystroke.modifiers.modified() {
+        let Keystroke { modifiers, key, .. } = &event.keystroke;
+        if self.is_occupied() {
             return;
         }
-        match event.keystroke.key.as_str() {
+        if *modifiers == Modifiers::secondary_key(cx) && key == "a" {
+            self.selected = self.cards.iter().map(|card| card.name.clone()).collect();
+            cx.notify();
+            return;
+        }
+        let is_shifted = *modifiers == Modifiers::shift();
+        if modifiers.modified() && !is_shifted {
+            return;
+        }
+        let step = if is_shifted { BIG_NUDGE } else { NUDGE };
+        match key.as_str() {
+            "left" => self.nudge(-step, 0.0, window, cx),
+            "right" => self.nudge(step, 0.0, window, cx),
+            "up" => self.nudge(0.0, -step, window, cx),
+            "down" => self.nudge(0.0, step, window, cx),
+            _ if is_shifted => {}
             "delete" | "backspace" => self.trash_selected(window, cx),
             "escape" => {
-                self.selected = None;
+                self.drop_drag(window, cx);
+                self.selected.clear();
                 cx.notify();
             }
             _ => {}
         }
     }
 
-    fn trash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drop_card(window, cx);
-        let selected = self.cards.iter().position(|card| {
-            let is_renaming = card.look.is_some() && card.text != card.name;
-            self.selected.as_ref() == Some(&card.name) && !is_renaming
-        });
-        let Some(index) = selected else {
+    fn nudge(&mut self, dx: f64, dy: f64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_some() {
             return;
+        }
+        for (index, spot) in self.selected_spots() {
+            self.cards[index].spot = spot.moved(dx, dy);
+            self.save_card(index, None, None, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn selected_spots(&self) -> Vec<(usize, Spot)> {
+        let cards = self.cards.iter().enumerate();
+        cards
+            .filter(|(_, card)| self.selected.contains(&card.name))
+            .map(|(index, card)| (index, card.spot))
+            .collect()
+    }
+
+    fn save_card(
+        &self,
+        index: usize,
+        width: Option<f64>,
+        height: Option<Height>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let card = &self.cards[index];
+        let moved = Move {
+            name: card.name.clone(),
+            x: card.spot.x as i64,
+            y: card.spot.y as i64,
+            width: width.map(|width| width as i64),
+            height,
         };
-        let file = self.folder.join(&self.cards[index].name);
-        if self.saver.read(cx).has_conflict_in(&file) {
+        self.saver.update(cx, |saver, cx| {
+            saver.save_move(&self.folder, moved, window, cx)
+        });
+    }
+
+    fn trash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_drag(window, cx);
+        let is_chosen = |card: &Placed| {
+            let is_renaming = card.look.is_some() && card.text != card.name;
+            self.selected.contains(&card.name) && !is_renaming
+        };
+        let saver = self.saver.read(cx);
+        let has_conflict = self
+            .cards
+            .iter()
+            .any(|card| is_chosen(card) && saver.has_conflict_in(&self.folder.join(&card.name)));
+        if has_conflict {
             self.warn("Choose first which version of the note stays.".into(), cx);
             return;
         }
-        self.selected = None;
-        let card = self.cards.remove(index);
+        let (chosen, kept) = mem::take(&mut self.cards).into_iter().partition(is_chosen);
+        self.cards = kept;
+        let chosen: Vec<_> = chosen;
+        for card in chosen {
+            self.selected.remove(&card.name);
+            self.trash(card, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn trash(&mut self, card: Placed, window: &mut Window, cx: &mut Context<Self>) {
+        let file = self.folder.join(&card.name);
         let (root, name, this) = (self.root.clone(), card.name.clone(), cx.weak_entity());
         let inside = self.folder.strip_prefix(&root).unwrap_or(&self.folder);
         let path: Vec<_> = inside
@@ -465,7 +601,6 @@ impl Canvas {
         };
         self.saver
             .update(cx, |saver, cx| saver.run(work, done, window, cx));
-        cx.notify();
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -513,8 +648,8 @@ impl Canvas {
         if name != from {
             self.saver
                 .update(cx, |saver, _| saver.renamed(&self.folder, from, &name));
-            if self.selected.as_deref() == Some(from) {
-                self.selected = Some(name.clone());
+            if self.selected.remove(from) {
+                self.selected.insert(name.clone());
             }
             cx.emit(RenamedBoard {
                 before: self.folder.join(from),
@@ -583,17 +718,26 @@ impl Canvas {
                 && editing.caret != caret
             {
                 editing.caret = caret;
-                Self::after_layout(window, cx, Self::show_caret);
+                Self::after_layout(window, cx, |this, window, cx| {
+                    if this.grow_note(window, cx) {
+                        Self::after_layout(window, cx, Self::show_caret);
+                    } else {
+                        this.show_caret(window, cx);
+                    }
+                });
             }
         });
         self.editing = Some(Editing {
             index,
             editor,
             caret: 0,
+            may_grow: false,
             _moves: moves,
         });
         Self::after_layout(window, cx, move |this, _, cx| {
-            if let Some(editing) = &this.editing {
+            let fits = !this.is_cut(cx);
+            if let Some(editing) = &mut this.editing {
+                editing.may_grow = fits;
                 let field = editing.editor.read(cx).field().clone();
                 field.update(cx, |field, cx| {
                     let (caret, _) = field.index_for_mouse_position(at);
@@ -602,6 +746,31 @@ impl Canvas {
             }
         });
         cx.notify();
+    }
+
+    fn is_cut(&self, cx: &App) -> bool {
+        let Some(editing) = &self.editing else {
+            return false;
+        };
+        let height = self.cards[editing.index].text_height();
+        let content = editing.editor.read(cx).content_height(cx);
+        height.is_some_and(|height| content > height * self.view.zoom + 1.0)
+    }
+
+    fn grow_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(editing) = &self.editing else {
+            return false;
+        };
+        let (index, editor) = (editing.index, editing.editor.clone());
+        let is_changed = editor.read(cx).text(cx) != self.cards[index].text;
+        if !editing.may_grow || !is_changed || !self.is_cut(cx) {
+            return false;
+        }
+        self.cards[index].height = None;
+        editor.update(cx, |editor, cx| editor.grow(cx));
+        self.save_card(index, None, Some(Height::Auto), window, cx);
+        cx.notify();
+        true
     }
 
     fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -736,17 +905,53 @@ impl Canvas {
     }
 
     fn grab(&mut self, index: usize, event: &MouseDownEvent) {
-        let cursor = self.view.to_canvas(self.on_canvas(event.position));
-        let spot = self.cards[index].spot;
-        self.drag = Some(Drag {
+        let action = Action::Move {
+            pressed: index,
+            started_at: self.selected_spots(),
+        };
+        self.start_drag(event, action);
+    }
+
+    fn press_side(
+        &mut self,
+        index: usize,
+        side: Side,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        self.stop_editing(window, cx);
+        self.focus.focus(window, cx);
+        let Some(card) = self.cards.get(index) else {
+            return;
+        };
+        let action = Action::Resize {
             index,
-            started_at: spot,
-            grabbed_at: Spot {
-                x: cursor.x - spot.x,
-                y: cursor.y - spot.y,
-            },
+            side,
+            drawn_height: card.drawn_height,
+            width: card.width,
+            height: card.height,
+        };
+        self.start_drag(event, action);
+    }
+
+    fn start_drag(&mut self, event: &MouseDownEvent, action: Action) {
+        self.drag = Some(Drag {
+            from: self.view.to_canvas(self.on_canvas(event.position)),
             cursor: event.position,
+            adds: adds_to_selection(event),
+            action,
         });
+    }
+
+    fn press_empty(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_editing(window, cx);
+        if !adds_to_selection(event) {
+            self.selected.clear();
+        }
+        let before = self.selected.clone();
+        self.start_drag(event, Action::Select { before });
     }
 
     fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -760,31 +965,90 @@ impl Canvas {
     }
 
     fn follow_cursor(&mut self) {
-        if let Some(drag) = &self.drag {
-            let cursor = self.view.to_canvas(self.on_canvas(drag.cursor));
-            self.cards[drag.index].spot = Spot {
-                x: (cursor.x - drag.grabbed_at.x).round(),
-                y: (cursor.y - drag.grabbed_at.y).round(),
-            };
+        let Some(drag) = &self.drag else {
+            return;
+        };
+        let cursor = self.view.to_canvas(self.on_canvas(drag.cursor));
+        match &drag.action {
+            Action::Move { started_at, .. } => {
+                let dx = (cursor.x - drag.from.x).round();
+                let dy = (cursor.y - drag.from.y).round();
+                for (index, spot) in started_at {
+                    self.cards[*index].spot = spot.moved(dx, dy);
+                }
+            }
+            Action::Resize {
+                index,
+                side,
+                drawn_height,
+                width,
+                height,
+            } => {
+                let resized = |size: f64, by: f64, min: f64| {
+                    let is_moved = by.round() != 0.0;
+                    is_moved.then(|| (size + by).max(min.min(size)).round())
+                };
+                let card = &mut self.cards[*index];
+                if *side != Side::Bottom {
+                    let by = cursor.x - drag.from.x;
+                    card.width = resized(*width, by, MIN_WIDTH).unwrap_or(*width);
+                }
+                if *side != Side::Right {
+                    let by = cursor.y - drag.from.y;
+                    card.height = resized(*drawn_height, by, MIN_HEIGHT).or(*height);
+                }
+            }
+            Action::Select { before } => {
+                let area = Area::between(drag.from, cursor);
+                self.selected = self
+                    .cards
+                    .iter()
+                    .filter(|card| before.contains(&card.name) || area.overlaps(&card.drawn_area()))
+                    .map(|card| card.name.clone())
+                    .collect();
+            }
         }
     }
 
-    fn drop_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn drop_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        let card = &self.cards[drag.index];
-        if card.spot == drag.started_at {
+        cx.notify();
+        let (pressed, started_at) = match drag.action {
+            Action::Move {
+                pressed,
+                started_at,
+            } => (pressed, started_at),
+            Action::Resize {
+                index,
+                width,
+                height,
+                ..
+            } => {
+                let card = &self.cards[index];
+                let new_width = (card.width != width).then_some(card.width);
+                let new_height = card.height.filter(|_| card.height != height);
+                if new_width.is_some() || new_height.is_some() {
+                    let fixed = new_height.map(|height| Height::Fixed(height as i64));
+                    self.save_card(index, new_width, fixed, window, cx);
+                }
+                return;
+            }
+            Action::Select { .. } => return,
+        };
+        let is_still = started_at
+            .iter()
+            .all(|(index, spot)| self.cards[*index].spot == *spot);
+        if is_still {
+            if !drag.adds {
+                self.select_only(pressed);
+            }
             return;
         }
-        let moved = Move {
-            name: card.name.clone(),
-            x: card.spot.x as i64,
-            y: card.spot.y as i64,
-        };
-        self.saver.update(cx, |saver, cx| {
-            saver.save_move(&self.folder, moved, window, cx)
-        });
+        for (index, _) in started_at {
+            self.save_card(index, None, None, window, cx);
+        }
     }
 
     fn listen_to_mouse(this: &Entity<Self>, window: &mut Window) {
@@ -795,7 +1059,7 @@ impl Canvas {
                     if event.dragging() {
                         this.drag_to(event.position, cx);
                     } else {
-                        this.drop_card(window, cx);
+                        this.drop_drag(window, cx);
                     }
                 });
             }
@@ -812,10 +1076,22 @@ impl Canvas {
             if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                 entity.update(cx, |this, cx| {
                     this.drag_to(event.position, cx);
-                    this.drop_card(window, cx);
+                    this.drop_drag(window, cx);
                 });
             }
         });
+    }
+
+    fn is_in_view(&self, index: usize) -> bool {
+        let card = &self.cards[index];
+        let Size { width, height } = self.bounds.size;
+        let view = Area {
+            x: self.view.corner.x - VIEW_MARGIN,
+            y: self.view.corner.y - VIEW_MARGIN,
+            w: f64::from(width) / self.view.zoom + 2.0 * VIEW_MARGIN,
+            h: f64::from(height) / self.view.zoom + 2.0 * VIEW_MARGIN,
+        };
+        card.drawn_height == 0.0 || self.is_naming(index) || view.overlaps(&card.drawn_area())
     }
 
     fn render_card(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -826,7 +1102,7 @@ impl Canvas {
             .as_ref()
             .filter(|editing| editing.index == index)
             .map(|editing| editing.editor.read(cx));
-        let is_selected = self.selected.as_ref() == Some(&card.name) && editor.is_none();
+        let is_selected = self.selected.contains(&card.name) && editor.is_none();
         let ring = BoxShadow::new(px(0.), px(0.), palette(cx).text).spread_radius(SELECTION_WIDTH);
         let shadow = if is_selected { vec![ring] } else { Vec::new() };
         let zoom = self.view.zoom;
@@ -834,8 +1110,24 @@ impl Canvas {
             Some(look) => draw_board(look, self.render_name(index, cx), shadow, zoom, cx),
             None => card_box(card, editor, zoom, cx).shadow(shadow),
         };
-        drawn
+        let this = cx.entity();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                this.update(cx, |this, _| {
+                    if let Some(card) = this.cards.get_mut(index) {
+                        card.drawn_height = f64::from(bounds.size.height) / zoom;
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        );
+        let sides = card.look.is_none().then(|| self.render_sides(index, cx));
+        div()
             .id(index)
+            .group("card")
+            .child(drawn)
+            .children(sides.into_iter().flatten())
+            .child(measure.absolute().size_full())
             .absolute()
             .left(px(at.x as f32))
             .top(px(at.y as f32))
@@ -843,6 +1135,74 @@ impl Canvas {
                 MouseButton::Left,
                 cx.listener(move |this, event, window, cx| this.press(index, event, window, cx)),
             )
+    }
+
+    fn render_sides(&self, index: usize, cx: &Context<Self>) -> [Stateful<Div>; 3] {
+        let is_selected = self.selected.contains(&self.cards[index].name);
+        let side = |name: &'static str, side: Side| {
+            div().id(name).absolute().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, window, cx| {
+                    this.press_side(index, side, event, window, cx);
+                }),
+            )
+        };
+        let size = px((GRIP_SIZE * self.view.zoom) as f32);
+        let hit = size.max(MIN_GRIP);
+        [
+            side("right", Side::Right)
+                .top_0()
+                .bottom_0()
+                .right(-EDGE / 2.)
+                .w(EDGE)
+                .cursor_ew_resize(),
+            side("bottom", Side::Bottom)
+                .left_0()
+                .right_0()
+                .bottom(-EDGE / 2.)
+                .h(EDGE)
+                .cursor_ns_resize(),
+            side("corner", Side::Corner)
+                .right_0()
+                .bottom_0()
+                .size(hit)
+                .flex()
+                .items_end()
+                .justify_end()
+                .cursor_nwse_resize()
+                .child(
+                    svg()
+                        .data(GRIP)
+                        .size(size)
+                        .text_color(palette(cx).subtle)
+                        .when(!is_selected, |grip| {
+                            grip.opacity(0.)
+                                .group_hover("card", |grip| grip.opacity(1.))
+                        }),
+                ),
+        ]
+    }
+
+    fn render_box(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let drag = self.drag.as_ref()?;
+        let Action::Select { .. } = drag.action else {
+            return None;
+        };
+        let Area { x, y, w, h } =
+            Area::between(self.view.to_screen(drag.from), self.on_canvas(drag.cursor));
+        let colors = palette(cx);
+        Some(
+            div()
+                .absolute()
+                .left(px(x as f32))
+                .top(px(y as f32))
+                .w(px(w as f32))
+                .h(px(h as f32))
+                .border_1()
+                .border_dashed()
+                .border_color(colors.box_edge)
+                .bg(colors.box_fill),
+        )
     }
 
     fn render_name(&self, index: usize, cx: &Context<Self>) -> AnyElement {
@@ -891,6 +1251,16 @@ impl Canvas {
     }
 }
 
+fn adds_to_selection(event: &MouseDownEvent) -> bool {
+    let Modifiers {
+        shift,
+        control,
+        platform,
+        ..
+    } = event.modifiers;
+    shift || control || platform
+}
+
 fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div {
     let scaled = |length: f64| px((length * zoom) as f32);
     let padding = scaled(PADDING) - BORDER;
@@ -924,10 +1294,7 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         })
         .map(|card_box| {
             if let Some(editor) = editor {
-                let height = card
-                    .height
-                    .map(|height| (height - 2.0 * PADDING).max(LINE_HEIGHT));
-                card_box.child(editor.draw(height, zoom))
+                card_box.child(editor.draw(card.text_height(), zoom))
             } else if card.is_note {
                 card_box.children(card.lines.iter().map(|line| draw_line(line, zoom, cx)))
             } else {
@@ -1131,7 +1498,7 @@ impl Render for Canvas {
         let (this, listening) = (cx.entity(), cx.entity());
         let edited = self.editing.as_ref().map(|editing| editing.index);
         let order = (0..self.cards.len())
-            .filter(|index| Some(*index) != edited)
+            .filter(|index| Some(*index) != edited && self.is_in_view(*index))
             .chain(edited);
         div()
             .id("canvas")
@@ -1144,13 +1511,7 @@ impl Render for Canvas {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::press_key))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.stop_editing(window, cx);
-                    this.selected = None;
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press_empty))
             .child(
                 canvas(
                     move |bounds, _, cx| this.update(cx, |this, _| this.bounds = bounds),
@@ -1160,6 +1521,7 @@ impl Render for Canvas {
                 .size_full(),
             )
             .children(order.map(|index| self.render_card(index, cx)))
+            .children(self.render_box(cx))
             .child(self.render_messages(cx))
     }
 }
@@ -1436,5 +1798,231 @@ mod tests {
             spot(&canvas, 1, cx),
             (expected.0.round(), expected.1.round())
         );
+    }
+
+    fn selected(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Vec<String> {
+        canvas.read_with(cx, |canvas, _| {
+            let mut names: Vec<_> = canvas.selected.iter().cloned().collect();
+            names.sort();
+            names
+        })
+    }
+
+    fn size_on_disk(dir: &tempfile::TempDir) -> (Option<f64>, Option<f64>) {
+        let card = &board::read(dir.path()).unwrap()[0];
+        (card.width, card.height)
+    }
+
+    #[gpui_kit::test]
+    fn the_sides_change_the_size(cx: &mut TestAppContext) {
+        let text = "word ".repeat(30);
+        let (dir, canvas, cx) = open_file(text.trim(), None, cx);
+        let shown = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.render_frame(cx));
+            cx.run_until_parked();
+            canvas.read_with(cx, |canvas, _| canvas.cards[0].drawn_area())
+        };
+        let drag = |x: f64, y: f64, dx: f32, dy: f32, cx: &mut VisualTestContext| {
+            let from = point(px(x as f32 + 40.), px(y as f32 + 40.));
+            cx.update(|window, cx| window.drag(from, from + point(px(dx), px(dy)), cx));
+        };
+        let start = shown(cx);
+        drag(start.w, 20.0, 0.0, 30.0, cx);
+        shown(cx);
+        assert_eq!(size_on_disk(&dir), (None, None));
+
+        drag(start.w, 20.0, -100.0, 30.0, cx);
+        let narrow = shown(cx);
+        assert_eq!(narrow.w, 200.0);
+        assert_eq!(size_on_disk(&dir), (Some(200.0), None));
+
+        drag(50.0, narrow.h, 40.0, 25.0, cx);
+        let tall = shown(cx);
+        assert_eq!((tall.w, tall.h), (200.0, narrow.h + 25.0));
+        assert_eq!(size_on_disk(&dir), (Some(200.0), Some(tall.h)));
+
+        drag(tall.w - 4.0, tall.h - 4.0, -500.0, -900.0, cx);
+        let least = shown(cx);
+        assert_eq!((least.w, least.h), (MIN_WIDTH, MIN_HEIGHT));
+        assert_eq!(size_on_disk(&dir), (Some(MIN_WIDTH), Some(MIN_HEIGHT)));
+        assert_eq!(spot(&canvas, 0, cx), (0.0, 0.0));
+    }
+
+    #[gpui_kit::test]
+    fn a_note_grows_only_if_its_text_used_to_fit(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_file("one", Some(100.0), cx);
+        let resized = Move {
+            name: "Note.md".into(),
+            height: Some(Height::Fixed(100)),
+            ..Default::default()
+        };
+        board::save_moves(dir.path(), &[resized]).unwrap();
+        let mut type_lines = |count: usize| {
+            double_click(point(px(300.), px(60.)), cx);
+            cx.simulate_input(&"\n".repeat(count));
+            settle(cx);
+            settle(cx);
+            cx.simulate_input("end");
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            settle(cx);
+            let height = canvas.read_with(cx, |canvas, _| canvas.cards[0].drawn_height);
+            (size_on_disk(&dir).1, height)
+        };
+        assert_eq!(type_lines(2), (Some(100.0), 100.0));
+        assert_eq!(type_lines(6), (None, 9.0 * LINE_HEIGHT + 2.0 * PADDING));
+        assert!(on_disk(&dir).ends_with("end"));
+    }
+
+    #[gpui_kit::test]
+    fn a_cut_note_keeps_its_height(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_file(&"line\n".repeat(20), Some(100.0), cx);
+        double_click(point(px(60.), px(60.)), cx);
+        cx.simulate_input("\n\n\n");
+        settle(cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let height = canvas.read_with(cx, |canvas, _| canvas.cards[0].height);
+        assert_eq!(height, Some(100.0));
+        assert!(!dir.path().join("board.json").exists());
+    }
+
+    #[gpui_kit::test]
+    fn cards_out_of_view_come_back(cx: &mut TestAppContext) {
+        let (canvas, cx) = open(cx);
+        let at = point(px(500.), px(400.));
+        let in_view = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.render_frame(cx));
+            canvas.read_with(cx, |canvas, _| [0, 1].map(|index| canvas.is_in_view(index)))
+        };
+        assert_eq!(in_view(cx), [true, true]);
+        scroll(cx, at, -5000.0, false);
+        assert_eq!(in_view(cx), [false, false]);
+        scroll(cx, at, 5000.0, false);
+        assert_eq!(in_view(cx), [true, true]);
+        cx.simulate_click(point(px(150.), px(70.)), Modifiers::default());
+        assert_eq!(selected(&canvas, cx), ["Above.md"]);
+    }
+
+    #[gpui_kit::test]
+    fn selected_cards_move_together(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_three(cx);
+        let spots = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let cards = board::read(dir.path()).unwrap();
+            let saved: Vec<_> = cards.iter().map(|card| card.position.unwrap()).collect();
+            let shown: Vec<_> = (0..3).map(|index| spot(&canvas, index, cx)).collect();
+            assert_eq!(saved, shown);
+            shown
+        };
+        let (a, b) = (point(px(60.), px(60.)), point(px(60.), px(160.)));
+        cx.simulate_click(a, Modifiers::default());
+        cx.simulate_click(b, Modifiers::shift());
+        cx.simulate_modifiers_change(Modifiers::default());
+        cx.update(|window, cx| window.drag(b, b + point(px(33.), px(-7.)), cx));
+        assert_eq!(spots(cx), [(33.0, -7.0), (33.0, 93.0), (0.0, 200.0)]);
+
+        cx.simulate_keystrokes("right down shift-left shift-up");
+        assert_eq!(spots(cx), [(18.0, -22.0), (18.0, 78.0), (0.0, 200.0)]);
+
+        cx.simulate_click(point(px(80.), px(140.)), Modifiers::default());
+        assert_eq!(selected(&canvas, cx), ["B.md"]);
+        cx.simulate_keystrokes("escape right");
+        assert_eq!(spots(cx), [(18.0, -22.0), (18.0, 78.0), (0.0, 200.0)]);
+    }
+
+    #[gpui_kit::test]
+    fn clicks_and_keys_choose_the_cards(cx: &mut TestAppContext) {
+        let (canvas, cx) = open(cx);
+        let (above, below) = (point(px(150.), px(70.)), point(px(50.), px(50.)));
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        cx.simulate_click(above, Modifiers::default());
+        cx.simulate_click(below, shift);
+        assert_eq!(selected(&canvas, cx), ["Above.md", "Below.md"]);
+        cx.simulate_click(above, shift);
+        assert_eq!(selected(&canvas, cx), ["Below.md"]);
+        cx.simulate_keystrokes("escape");
+        assert!(selected(&canvas, cx).is_empty());
+        cx.simulate_keystrokes("secondary-a");
+        assert_eq!(selected(&canvas, cx), ["Above.md", "Below.md"]);
+        cx.simulate_click(point(px(700.), px(500.)), Modifiers::default());
+        assert!(selected(&canvas, cx).is_empty());
+        assert_eq!(spot(&canvas, 0, cx), (0.0, 0.0));
+    }
+
+    #[gpui_kit::test]
+    fn a_box_selects_what_it_touches(cx: &mut TestAppContext) {
+        let (canvas, cx) = open(cx);
+        for zoom in [0.0, 200.0, -500.0] {
+            scroll(cx, point(px(0.), px(0.)), zoom, true);
+            cx.simulate_modifiers_change(Modifiers::default());
+            cx.update(|window, cx| window.render_frame(cx));
+            let view = canvas.read_with(cx, |canvas, _| canvas.view);
+            let at = |x, y| {
+                let spot = view.to_screen(Spot { x, y });
+                point(px(spot.x as f32), px(spot.y as f32))
+            };
+            let mut select = |from, to| {
+                cx.update(|window, cx| window.drag(from, to, cx));
+                selected(&canvas, cx)
+            };
+            assert_eq!(select(at(-30.0, 90.0), at(30.0, 40.0)), ["Below.md"]);
+            assert!(select(at(-30.0, 90.0), at(30.0, 46.0)).is_empty());
+            assert_eq!(
+                select(at(-30.0, 90.0), at(120.0, 30.0)),
+                ["Above.md", "Below.md"]
+            );
+            assert_eq!(select(at(420.0, 90.0), at(390.0, 30.0)), ["Above.md"]);
+        }
+        assert!(canvas.read_with(cx, |canvas, _| canvas.drag.is_none()));
+    }
+
+    fn open_three(
+        cx: &mut TestAppContext,
+    ) -> (tempfile::TempDir, Entity<Canvas>, &mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let mut moves = Vec::new();
+        for (name, y) in [("A.md", 0), ("B.md", 100), ("C.md", 200)] {
+            std::fs::write(dir.path().join(name), "A note").unwrap();
+            moves.push(Move {
+                name: name.into(),
+                y,
+                ..Default::default()
+            });
+        }
+        board::save_moves(dir.path(), &moves).unwrap();
+        let folder = dir.path().to_path_buf();
+        let cards = board::read(&folder).unwrap();
+        let (canvas, cx) = cx.add_window_view(|window, cx| {
+            let saver = cx.new(|_| Saver::default());
+            Canvas::new(folder.clone(), folder, cards, saver, window, cx)
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        (dir, canvas, cx)
+    }
+
+    #[gpui_kit::test]
+    fn all_the_selected_cards_go_to_the_trash(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_three(cx);
+        let before = std::fs::read(dir.path().join("board.json")).unwrap();
+        cx.update(|window, cx| window.drag(point(px(20.), px(20.)), point(px(60.), px(150.)), cx));
+        cx.run_until_parked();
+        assert_eq!(selected(&canvas, cx), ["A.md", "B.md"]);
+        assert_eq!(
+            std::fs::read(dir.path().join("board.json")).unwrap(),
+            before
+        );
+
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        let left = board::read(dir.path()).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].name, "C.md");
+        assert_eq!(board::read_trash(dir.path()).unwrap().len(), 2);
+        assert!(selected(&canvas, cx).is_empty());
     }
 }

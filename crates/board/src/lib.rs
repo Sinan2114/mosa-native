@@ -46,11 +46,29 @@ pub struct Board {
     pub color: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Height {
+    Fixed(i64),
+    Auto,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Move {
     pub name: String,
     pub x: i64,
     pub y: i64,
+    pub width: Option<i64>,
+    pub height: Option<Height>,
+}
+
+impl Move {
+    pub fn after(self, earlier: &Move) -> Self {
+        Self {
+            width: self.width.or(earlier.width),
+            height: self.height.or(earlier.height),
+            ..self
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -311,14 +329,29 @@ impl Layout {
         let Some(cards) = cards.as_array_mut() else {
             return;
         };
-        let entry = cards
-            .iter_mut()
-            .find(|entry| entry_name(entry).as_ref() == Some(&name));
-        if let Some(entry) = entry {
-            entry["x"] = moved.x.into();
-            entry["y"] = moved.y.into();
-        } else if dir.join(&moved.name).exists() {
-            cards.push(json!({ "name": name, "x": moved.x, "y": moved.y }));
+        let mut index = cards
+            .iter()
+            .position(|entry| entry_name(entry).as_ref() == Some(&name));
+        if index.is_none() && dir.join(&moved.name).exists() {
+            index = Some(cards.len());
+            cards.push(json!({ "name": name }));
+        }
+        let Some(entry) = index.and_then(|index| cards[index].as_object_mut()) else {
+            return;
+        };
+        entry.insert("x".into(), moved.x.into());
+        entry.insert("y".into(), moved.y.into());
+        if let Some(width) = moved.width {
+            entry.insert("w".into(), width.into());
+        }
+        match moved.height {
+            Some(Height::Fixed(height)) => {
+                entry.insert("h".into(), height.into());
+            }
+            Some(Height::Auto) => {
+                entry.shift_remove("h");
+            }
+            None => {}
         }
     }
 

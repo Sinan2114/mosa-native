@@ -72,6 +72,15 @@ impl Editor {
         });
     }
 
+    pub fn content_height(&self, cx: &App) -> f64 {
+        self.field.read(cx).content_height_f64()
+    }
+
+    pub fn grow(&self, cx: &mut Context<Self>) {
+        self.field
+            .update(cx, |field, cx| field.set_auto_grow(1, NO_LIMIT, cx));
+    }
+
     pub fn side_padding() -> Pixels {
         FIELD_SIZE.input_px()
     }
