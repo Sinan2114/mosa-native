@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use gpui_kit::base::motion::{Transition, transition};
+use board::Edit;
+use gpui_kit::base::motion::{Easing, Transition, transition};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -10,6 +11,14 @@ use crate::theme::{LOGO, Palette, palette};
 pub const WIDTH: Pixels = px(73.);
 const LIFT: f32 = 5.0;
 const LIFT_TIME: Duration = Duration::from_millis(100);
+const SLIDE_TIME: Duration = Duration::from_millis(350);
+const SLIDE_EASING: Easing = Easing::CubicBezier {
+    x1: 0.2,
+    y1: 0.65,
+    x2: 0.3,
+    y2: 1.0,
+};
+const BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8h-9M6 5.5 3.5 8 6 10.5"/></svg>"##;
 const NOTE_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"><path d="M5.75 5.75h20.5M5.75 10.75h20.5M5.75 15.75h18.1"/></svg>"##;
 
 const PICTURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="7.75" y="7.75" width="16.5" height="16.5" rx="2.5"/><circle cx="13" cy="13" r="1.75"/><path d="m24.25 18-3.7-3.6a1.2 1.2 0 0 0-1.7 0L9.5 23.5"/></svg>"##;
@@ -35,6 +44,57 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ImageTool {
+    RotateLeft,
+    FlipHorizontal,
+    FlipVertical,
+    Reset,
+}
+
+impl ImageTool {
+    const ALL: [ImageTool; 4] = [
+        ImageTool::RotateLeft,
+        ImageTool::FlipHorizontal,
+        ImageTool::FlipVertical,
+        ImageTool::Reset,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            ImageTool::RotateLeft => "Rotate left",
+            ImageTool::FlipHorizontal => "Flip horizontal",
+            ImageTool::FlipVertical => "Flip vertical",
+            ImageTool::Reset => "Reset",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            ImageTool::Reset => "Go back to the original image",
+            _ => self.label(),
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            ImageTool::RotateLeft => "icons/rotate-ccw-square.svg",
+            ImageTool::FlipHorizontal => "icons/square-centerline-dashed-horizontal.svg",
+            ImageTool::FlipVertical => "icons/square-centerline-dashed-vertical.svg",
+            ImageTool::Reset => "icons/rotate-ccw.svg",
+        }
+    }
+
+    pub fn apply(self, edit: Edit) -> Edit {
+        match self {
+            ImageTool::RotateLeft => edit.rotated_left(),
+            ImageTool::FlipHorizontal => edit.flipped_across(),
+            ImageTool::FlipVertical => edit.flipped_down(),
+            ImageTool::Reset => Edit::default(),
+        }
+    }
+}
+
 pub struct Tool {
     pub kind: Kind,
     pub pressed_at: Point<Pixels>,
@@ -47,64 +107,46 @@ pub enum ToolEvent {
     Press(Kind, Point<Pixels>),
     Create(Kind),
     AddImages,
+    Image(ImageTool),
+    Back,
     Trash,
 }
 
 pub fn draw(
+    image: Option<Edit>,
     hovered: Option<Kind>,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let colors = palette(cx);
-    let tools: Vec<_> = Kind::ALL
-        .into_iter()
-        .map(|kind| {
-            let target = if hovered == Some(kind) { 1.0 } else { 0.0 };
-            let id = SharedString::from(format!("lift-{}", kind.label()));
-            let lift = transition(id, target, Transition::new(LIFT_TIME), window, cx);
-            draw_tool(kind, lift, &colors, on_event.clone())
-        })
-        .collect();
-    let add_images = on_event.clone();
+    let slide = Transition::new(SLIDE_TIME).easing(SLIDE_EASING);
+    let target = if image.is_some() { 1.0 } else { 0.0 };
+    let slide = transition("slide", target, slide, window, cx);
+    let create = (slide < 1.0)
+        .then(|| create_tools(hovered, &colors, on_event.clone(), window, cx).left(-WIDTH * slide));
+    let image = (slide > 0.0).then(|| {
+        image_tools(image.unwrap_or_default(), &colors, on_event.clone())
+            .left(WIDTH * (1.0 - slide))
+    });
     div()
         .flex_none()
         .w(WIDTH)
         .h_full()
         .flex()
         .flex_col()
-        .pt(px(10.))
         .pb(px(20.))
         .border_r_1()
         .border_color(colors.tool_rule)
         .bg(colors.canvas)
-        .children(tools)
         .child(
             div()
-                .mx(px(20.))
-                .mt(px(11.))
-                .mb(px(10.))
-                .border_t_1()
-                .border_color(colors.tool_rule),
+                .relative()
+                .flex_1()
+                .when(slide > 0.0 && slide < 1.0, |tools| tools.overflow_hidden())
+                .children(create)
+                .children(image),
         )
-        .child(
-            button("Add image", &colors)
-                .test_support()
-                .tooltip(|window, cx| {
-                    let text = "Add image (you can also drag it from your computer)";
-                    Tooltip::new(text).build(window, cx)
-                })
-                .on_click(move |_, window, cx| add_images(ToolEvent::AddImages, window, cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(picture_icon(&colors))
-                        .child(name("Add image", &colors)),
-                ),
-        )
-        .child(div().flex_1())
         .child(
             button("Trash", &colors)
                 .test_support()
@@ -118,6 +160,112 @@ pub fn draw(
                         .child(name("Trash", &colors)),
                 ),
         )
+}
+
+fn create_tools(
+    hovered: Option<Kind>,
+    colors: &Palette,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let tools: Vec<_> = Kind::ALL
+        .into_iter()
+        .map(|kind| {
+            let target = if hovered == Some(kind) { 1.0 } else { 0.0 };
+            let id = SharedString::from(format!("lift-{}", kind.label()));
+            let lift = transition(id, target, Transition::new(LIFT_TIME), window, cx);
+            draw_tool(kind, lift, colors, on_event.clone())
+        })
+        .collect();
+    div()
+        .absolute()
+        .top_0()
+        .w_full()
+        .pt(px(10.))
+        .children(tools)
+        .child(
+            div()
+                .mx(px(20.))
+                .mt(px(11.))
+                .mb(px(10.))
+                .border_t_1()
+                .border_color(colors.tool_rule),
+        )
+        .child(
+            button("Add image", colors)
+                .test_support()
+                .tooltip(|window, cx| {
+                    let text = "Add image (you can also drag it from your computer)";
+                    Tooltip::new(text).build(window, cx)
+                })
+                .on_click(move |_, window, cx| on_event(ToolEvent::AddImages, window, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(picture_icon(colors))
+                        .child(name("Add image", colors)),
+                ),
+        )
+}
+
+fn image_tools(
+    edit: Edit,
+    colors: &Palette,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    let is_offered = |tool: &ImageTool| *tool != ImageTool::Reset || edit != Edit::default();
+    let tools = ImageTool::ALL.into_iter().filter(is_offered).map(|tool| {
+        let on_event = on_event.clone();
+        button(tool.label(), colors)
+            .test_support()
+            .tooltip(move |window, cx| Tooltip::new(tool.hint()).build(window, cx))
+            .on_click(move |_, window, cx| on_event(ToolEvent::Image(tool), window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(tile(tool.icon(), colors))
+                    .child(name(tool.label(), colors)),
+            )
+    });
+    let (focus, text) = (colors.focus, colors.text);
+    let back = on_event.clone();
+    div()
+        .absolute()
+        .top_0()
+        .w_full()
+        .child(
+            div()
+                .id("Back")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Back")
+                .tab_index(0)
+                .group("back")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(25.))
+                .mb(px(10.))
+                .border_b_1()
+                .border_color(colors.tool_rule)
+                .focus_visible(move |button| button.border_color(focus))
+                .cursor_pointer()
+                .tooltip(|window, cx| Tooltip::new("Back").build(window, cx))
+                .on_click(move |_, window, cx| back(ToolEvent::Back, window, cx))
+                .child(
+                    svg()
+                        .data(BACK)
+                        .size(px(16.))
+                        .text_color(colors.muted)
+                        .group_hover("back", move |icon| icon.text_color(text)),
+                ),
+        )
+        .children(tools)
 }
 
 fn draw_tool(
@@ -238,6 +386,17 @@ fn picture_icon(colors: &Palette) -> impl IntoElement + use<> {
         .child(svg().data(PICTURE).size_full().text_color(colors.text))
 }
 
+fn tile(icon: &'static str, colors: &Palette) -> impl IntoElement + use<> {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(32.))
+        .rounded(px(4.))
+        .bg(colors.tool_tile)
+        .child(svg().path(icon).size(px(20.)).text_color(colors.text))
+}
+
 fn trash_icon(colors: &Palette) -> impl IntoElement + use<> {
     let layer = |data, color| {
         svg()
@@ -254,4 +413,20 @@ fn trash_icon(colors: &Palette) -> impl IntoElement + use<> {
         .child(layer(CAN, colors.can))
         .child(layer(CAN_SHADE, colors.can_shade))
         .child(layer(CAN_LID, colors.can))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::AssetSource;
+
+    use super::ImageTool;
+    use crate::icons::Assets;
+
+    #[test]
+    fn every_image_tool_has_its_icon() {
+        for tool in ImageTool::ALL {
+            let icon = Assets.load(tool.icon()).ok().flatten();
+            assert!(icon.is_some(), "{tool:?}");
+        }
+    }
 }

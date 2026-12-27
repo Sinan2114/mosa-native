@@ -17,7 +17,7 @@ use crate::canvas::{
 use crate::history::Way;
 use crate::images::Images;
 use crate::saver::{Saver, moved_path};
-use crate::toolbar::{self, Kind, Tool, ToolEvent};
+use crate::toolbar::{self, ImageTool, Kind, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
 use crate::viewer::{CloseViewer, Viewer};
 use crate::watcher::{self, Change};
@@ -324,9 +324,24 @@ impl Boards {
                 self.create(kind, None, window, cx);
             }
             ToolEvent::AddImages => self.choose_images(window, cx),
+            ToolEvent::Image(tool) => self.edit_image(tool, window, cx),
+            ToolEvent::Back => {
+                self.leave(window, cx);
+                self.focus_page(window, cx);
+            }
             ToolEvent::Trash => self.toggle_trash(window, cx),
         }
         cx.notify();
+    }
+
+    fn edit_image(&self, tool: ImageTool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Page::Board(canvas) = &self.page {
+            canvas.update(cx, |canvas, cx| {
+                if let Some((name, edit)) = canvas.selected_image(cx) {
+                    canvas.edit_image(&name, tool.apply(edit), window, cx);
+                }
+            });
+        }
     }
 
     fn choose_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -589,7 +604,8 @@ impl Render for Boards {
                 };
                 let draft = self.render_draft(canvas, cx);
                 let page = canvas.clone().into_any_element();
-                let toolbar = toolbar::draw(self.hovered, on_event, window, cx);
+                let image = canvas.read(cx).selected_image(cx).map(|(_, edit)| edit);
+                let toolbar = toolbar::draw(image, self.hovered, on_event, window, cx);
                 (page, Some(toolbar), draft)
             }
             Page::Problem(problem) => {
@@ -1388,6 +1404,77 @@ mod tests {
             (center - point(px(150.), px(40.))).magnitude() < 1.5,
             "{center:?}"
         );
+    }
+
+    fn lantern(dir: &TempDir) -> board::Image {
+        let cards = board::read(dir.path()).unwrap();
+        let mut images = cards.into_iter().filter_map(|card| match card.content {
+            board::Content::Image(image) => Some(image),
+            _ => None,
+        });
+        images.next().unwrap()
+    }
+
+    fn has_tool(label: &'static str, cx: &mut VisualTestContext) -> bool {
+        slide(cx);
+        cx.update(|window, _| window.try_find(label).is_some())
+    }
+
+    fn slide(cx: &mut VisualTestContext) {
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        settle(cx);
+    }
+
+    fn use_tool(label: &'static str, cx: &mut VisualTestContext) {
+        slide(cx);
+        let at = tool(label, cx);
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn an_image_is_rotated_and_flipped_with_one_click_each(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        let (layout, original) = (read("board.json"), read("Lantern.svg"));
+        assert!(!has_tool("Rotate left", cx));
+        let at = grip(&boards, "Welcome.md", cx);
+        cx.simulate_click(at, Modifiers::default());
+        assert!(!has_tool("Rotate left", cx) && has_tool("Note", cx));
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
+        assert!(has_tool("Rotate left", cx) && !has_tool("Note", cx));
+        assert!(!has_tool("Reset", cx));
+
+        let look = || {
+            let edit = lantern(&dir).edit;
+            (edit.rotate, edit.flip)
+        };
+        for (label, after) in [
+            ("Rotate left", (270, false)),
+            ("Flip horizontal", (90, true)),
+            ("Flip vertical", (90, false)),
+            ("Reset", (0, false)),
+        ] {
+            use_tool(label, cx);
+            assert_eq!(look(), after, "{label}");
+        }
+        assert!(!has_tool("Reset", cx));
+        assert_eq!(read("board.json"), layout);
+        for after in [(90, false), (90, true), (270, false), (0, false)] {
+            cx.simulate_keystrokes("secondary-z");
+            settle(cx);
+            assert_eq!(look(), after);
+        }
+        assert_eq!(read("board.json"), layout);
+        cx.simulate_keystrokes("secondary-y");
+        settle(cx);
+        assert_eq!(look(), (270, false));
+        assert_eq!(read("Lantern.svg"), original);
+
+        use_tool("Back", cx);
+        assert!(!has_tool("Rotate left", cx) && has_tool("Note", cx));
     }
 
     fn drag_tool(label: &'static str, to: Point<Pixels>, cx: &mut VisualTestContext) {

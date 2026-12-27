@@ -117,6 +117,7 @@ On a board:
 | Double click a note              | Edits its text                              |
 | Double click a board             | Opens it                                    |
 | Double click an image            | Shows it large                              |
+| Select an image                  | Shows its tools: rotate, flip and reset     |
 | Click a name in the path         | Goes back to that board                     |
 | `Ctrl` + `O`, or the folder icon | Opens another project                       |
 | `Enter`, while naming a board    | Keeps the new name. `Escape` discards it    |
@@ -140,7 +141,8 @@ The trash, at the bottom left, lists what was deleted. **Restore** returns a car
 position, or to Home if that board no longer exists. **Delete forever** and **Empty trash** ask
 first. Deleted cards are kept in the `.trash` folder of the project.
 
-Undo and redo cover creating, deleting, moving, resizing and renaming, and change the files back too.
+Undo and redo cover creating, deleting, moving, resizing, renaming and editing images, and change the
+files back too.
 They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
 program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
 the board is open. While you edit a note, the shortcuts act on its text.

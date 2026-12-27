@@ -3,7 +3,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Board, Card, Content, Error, Height, Image, Move, Place, Removed};
+use board::{Board, Card, Content, Edit, Error, Height, Image, Move, Place, Removed};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
@@ -425,6 +425,43 @@ impl Canvas {
         let card = &self.cards[index];
         let picture = self.picture(&self.folder.join(&card.name), cx);
         card.image.is_some() && !matches!(picture, Picture::Failed)
+    }
+
+    pub fn selected_image(&self, cx: &App) -> Option<(String, Edit)> {
+        let mut names = self.selected.iter();
+        let (Some(name), None) = (names.next(), names.next()) else {
+            return None;
+        };
+        let index = self.index_of(name)?;
+        self.is_shown(index, cx)
+            .then(|| (name.clone(), self.cards[index].place.edit))
+    }
+
+    pub fn edit_image(
+        &mut self,
+        name: &str,
+        edit: Edit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_drag(window, cx);
+        self.stop_editing(window, cx);
+        self.focus(window, cx);
+        let Some(index) = self.index_of(name) else {
+            return;
+        };
+        let from = self.cards[index].seat();
+        if from.place.edit == edit {
+            return;
+        }
+        let place = Place { edit, ..from.place };
+        let moved = Moved {
+            name: name.into(),
+            from,
+            to: Seat { place, ..from },
+        };
+        self.put_back(vec![moved], None, window, cx);
+        cx.notify();
     }
 
     pub fn center(&self) -> Point<Pixels> {
@@ -895,7 +932,7 @@ impl Canvas {
         };
         self.notice = None;
         match step {
-            Step::Move(moved) => self.put_back(moved, way, window, cx),
+            Step::Move(moved) => self.put_back(moved, Some(way), window, cx),
             Step::Rename { from, to } => self.send_name(from, to, Some(way), window, cx),
             Step::Trash(names) if self.has_conflict(&names, cx) => {
                 self.history.keep(way, Step::Trash(names));
@@ -923,7 +960,7 @@ impl Canvas {
     fn put_back(
         &mut self,
         moved: Vec<Moved>,
-        way: Way,
+        way: Option<Way>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -942,14 +979,15 @@ impl Canvas {
                     Err(error) => {
                         this.refuse(&moved);
                         let verb = match way {
-                            Way::Undo => "undo",
-                            Way::Redo => "redo",
+                            Some(Way::Undo) => "undo",
+                            Some(Way::Redo) => "redo",
+                            None => "change the image",
                         };
                         this.warn(format!("Couldn't {verb}: {error}"), cx);
                         None
                     }
                 };
-                this.finish(Some(way), step, window, cx);
+                this.finish(way, step, window, cx);
             });
         };
         self.history.start();

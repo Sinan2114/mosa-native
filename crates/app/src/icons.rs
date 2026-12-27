@@ -8,12 +8,25 @@ const FOLDER: &str = "phosphor/";
 const DEFAULT: &str = "squares-four";
 const LETTERS: &str = "text:";
 
+gpui_kit::assets::icon_assets!(
+    ToolIcons,
+    [
+        RotateCcw,
+        RotateCcwSquare,
+        SquareCenterlineDashedHorizontal,
+        SquareCenterlineDashedVertical,
+    ]
+);
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let Some(name) = path.strip_prefix(FOLDER) else {
-            return gpui_kit::assets::Assets.load(path);
+            return match ToolIcons.load(path)? {
+                Some(icon) => Ok(Some(icon)),
+                None => gpui_kit::assets::Assets.load(path),
+            };
         };
         Ok(find(name).map(|shapes| {
             let svg = format!(
