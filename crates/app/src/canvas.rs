@@ -114,6 +114,11 @@ impl Placed {
         self.text = text;
     }
 
+    fn text_height(&self) -> Option<f64> {
+        let height = self.height? - 2.0 * PADDING;
+        Some(height.max(LINE_HEIGHT))
+    }
+
     fn drawn_area(&self) -> Area {
         Area {
             x: self.spot.x,
@@ -198,6 +203,7 @@ struct Editing {
     index: usize,
     editor: Entity<Editor>,
     caret: usize,
+    may_grow: bool,
     _moves: Subscription,
 }
 
@@ -711,17 +717,26 @@ impl Canvas {
                 && editing.caret != caret
             {
                 editing.caret = caret;
-                Self::after_layout(window, cx, Self::show_caret);
+                Self::after_layout(window, cx, |this, window, cx| {
+                    if this.grow_note(window, cx) {
+                        Self::after_layout(window, cx, Self::show_caret);
+                    } else {
+                        this.show_caret(window, cx);
+                    }
+                });
             }
         });
         self.editing = Some(Editing {
             index,
             editor,
             caret: 0,
+            may_grow: false,
             _moves: moves,
         });
         Self::after_layout(window, cx, move |this, _, cx| {
-            if let Some(editing) = &this.editing {
+            let fits = !this.is_cut(cx);
+            if let Some(editing) = &mut this.editing {
+                editing.may_grow = fits;
                 let field = editing.editor.read(cx).field().clone();
                 field.update(cx, |field, cx| {
                     let (caret, _) = field.index_for_mouse_position(at);
@@ -730,6 +745,31 @@ impl Canvas {
             }
         });
         cx.notify();
+    }
+
+    fn is_cut(&self, cx: &App) -> bool {
+        let Some(editing) = &self.editing else {
+            return false;
+        };
+        let height = self.cards[editing.index].text_height();
+        let content = editing.editor.read(cx).content_height(cx);
+        height.is_some_and(|height| content > height * self.view.zoom + 1.0)
+    }
+
+    fn grow_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(editing) = &self.editing else {
+            return false;
+        };
+        let (index, editor) = (editing.index, editing.editor.clone());
+        let is_changed = editor.read(cx).text(cx) != self.cards[index].text;
+        if !editing.may_grow || !is_changed || !self.is_cut(cx) {
+            return false;
+        }
+        self.cards[index].height = None;
+        editor.update(cx, |editor, cx| editor.grow(cx));
+        self.save_card(index, None, Some(Height::Auto), window, cx);
+        cx.notify();
+        true
     }
 
     fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1241,10 +1281,7 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         })
         .map(|card_box| {
             if let Some(editor) = editor {
-                let height = card
-                    .height
-                    .map(|height| (height - 2.0 * PADDING).max(LINE_HEIGHT));
-                card_box.child(editor.draw(height, zoom))
+                card_box.child(editor.draw(card.text_height(), zoom))
             } else if card.is_note {
                 card_box.children(card.lines.iter().map(|line| draw_line(line, zoom, cx)))
             } else {
@@ -1796,6 +1833,45 @@ mod tests {
         assert_eq!((least.w, least.h), (MIN_WIDTH, MIN_HEIGHT));
         assert_eq!(size_on_disk(&dir), (Some(MIN_WIDTH), Some(MIN_HEIGHT)));
         assert_eq!(spot(&canvas, 0, cx), (0.0, 0.0));
+    }
+
+    #[gpui_kit::test]
+    fn a_note_grows_only_if_its_text_used_to_fit(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_file("one", Some(100.0), cx);
+        let resized = Move {
+            name: "Note.md".into(),
+            height: Some(Height::Fixed(100)),
+            ..Default::default()
+        };
+        board::save_moves(dir.path(), &[resized]).unwrap();
+        let mut type_lines = |count: usize| {
+            double_click(point(px(300.), px(60.)), cx);
+            cx.simulate_input(&"\n".repeat(count));
+            settle(cx);
+            settle(cx);
+            cx.simulate_input("end");
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            settle(cx);
+            let height = canvas.read_with(cx, |canvas, _| canvas.cards[0].drawn_height);
+            (size_on_disk(&dir).1, height)
+        };
+        assert_eq!(type_lines(2), (Some(100.0), 100.0));
+        assert_eq!(type_lines(6), (None, 9.0 * LINE_HEIGHT + 2.0 * PADDING));
+        assert!(on_disk(&dir).ends_with("end"));
+    }
+
+    #[gpui_kit::test]
+    fn a_cut_note_keeps_its_height(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_file(&"line\n".repeat(20), Some(100.0), cx);
+        double_click(point(px(60.), px(60.)), cx);
+        cx.simulate_input("\n\n\n");
+        settle(cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let height = canvas.read_with(cx, |canvas, _| canvas.cards[0].height);
+        assert_eq!(height, Some(100.0));
+        assert!(!dir.path().join("board.json").exists());
     }
 
     #[gpui_kit::test]
