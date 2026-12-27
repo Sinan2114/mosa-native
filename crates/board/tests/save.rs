@@ -153,12 +153,14 @@ fn a_shift_goes_and_comes_back() {
             from: Place {
                 position: Some((80.0, 60.0)),
                 width: Some(340.0),
+                color: Some(0xffe08a),
                 ..Default::default()
             },
             to: Place {
                 position: Some((-5.0, 60.5)),
                 width: Some(200.0),
                 height: Some(90.0),
+                color: Some(0xffe08a),
                 ..Default::default()
             },
         },

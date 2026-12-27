@@ -3,7 +3,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Board, Card, Content, Edit, Error, Height, Image, Move, Place, Removed};
+use board::{Board, Card, Content, Edit, Error, Height, Image, Move, Place, Removed, Trashed};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
@@ -91,7 +91,7 @@ impl Placed {
                 look = Some(BoardLook {
                     count: count_label(&board).into(),
                     glyph: Glyph::new(board.icon.as_deref()),
-                    color: board.color.unwrap_or(theme::BOARD),
+                    color: card.color.unwrap_or(theme::BOARD),
                 });
                 (card.name.clone(), false)
             }
@@ -1040,7 +1040,7 @@ impl Canvas {
                 Some(Height::Auto) => None,
                 None => card.place.height,
             },
-            edit: card.place.edit,
+            ..card.place
         };
         let step = Moved {
             name: card.name.clone(),
@@ -2095,13 +2095,15 @@ fn draw_board(
 pub struct Preview(Placed);
 
 impl Preview {
-    pub fn new(name: &str, content: &Content) -> Self {
+    pub fn new(card: &Trashed) -> Self {
         Self(Placed::new(Card {
-            name: name.into(),
-            content: content.clone(),
+            name: card.name.clone(),
+            content: card.content.clone(),
             position: None,
             width: Some(PREVIEW_WIDTH),
             height: None,
+            color: card.color,
+            style: card.style,
         }))
     }
 
@@ -2185,6 +2187,8 @@ fn draft(kind: Kind) -> Card {
         position: None,
         width: None,
         height: None,
+        color: None,
+        style: None,
     }
 }
 
@@ -2299,6 +2303,8 @@ mod tests {
             position: Some((x, y)),
             width: None,
             height: None,
+            color: None,
+            style: None,
         }
     }
 
