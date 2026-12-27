@@ -62,8 +62,14 @@ fn open_board(
     cards: Vec<Card>,
     cx: &mut App,
 ) -> Task<Result<(AnyWindowHandle, Entity<Boards>)>> {
+    let bounds = Bounds::centered(None, BOARD_SIZE, cx);
+    let bounds = if cfg!(test) {
+        WindowBounds::Windowed(bounds)
+    } else {
+        WindowBounds::Maximized(bounds)
+    };
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, BOARD_SIZE, cx)),
+        window_bounds: Some(bounds),
         titlebar: Some(TitlebarOptions {
             title: Some(board_name(&folder).into_owned().into()),
             ..Default::default()
