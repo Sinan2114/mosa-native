@@ -167,6 +167,19 @@ pub fn save_note(dir: &Path, name: &str, before: &Note, text: &str) -> Result<No
     })
 }
 
+pub fn replace_note(dir: &Path, name: &str, text: &str) -> Result<Note, Error> {
+    let before = match read_note(dir, name) {
+        Ok(note) => note,
+        Err(Error::Io(error)) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(error.into());
+        }
+        Err(_) => Note::new(String::new()),
+    };
+    let written = before.with_text(&text.replace("\r\n", "\n"));
+    write_file(&dir.join(name), written.as_bytes())?;
+    Ok(Note::new(written))
+}
+
 fn read_content(path: &Path, name: &str) -> Content {
     if !path.is_file() || !name.to_lowercase().ends_with(".md") {
         return Content::Other;

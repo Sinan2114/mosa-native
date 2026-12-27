@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use board::{Card, Content, Move};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -295,6 +296,82 @@ impl Canvas {
         cx.notify();
     }
 
+    fn keep_mine(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_editing(window, cx);
+        self.saver
+            .update(cx, |saver, cx| saver.keep_mine(name, window, cx));
+    }
+
+    fn use_file(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_editing(window, cx);
+        let folder = self.saver.read(cx).folder().to_path_buf();
+        let reading = cx.background_spawn(async move {
+            let note = board::read_note(&folder, &name);
+            (name, note)
+        });
+        self.opening = Some(cx.spawn(async move |this, cx| {
+            let (name, note) = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                match note {
+                    Ok(note) => {
+                        if let Some(card) = this.cards.iter_mut().find(|card| card.name == name) {
+                            card.set_text(note.text().into());
+                        }
+                        this.saver
+                            .update(cx, |saver, cx| saver.use_file(name, note, cx));
+                    }
+                    Err(error) => {
+                        this.notice = Some(format!("{name} cannot be read: {error}").into());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn render_messages(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let saver = self.saver.read(cx);
+        let problem = saver
+            .problem()
+            .map(|problem| format!("Your last changes are not saved. {problem}").into());
+        let strip = || {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .p_3()
+                .bg(cx.theme().danger)
+                .text_color(cx.theme().danger_foreground)
+        };
+        let conflict = saver.conflict().cloned().map(|name| {
+            let text = format!("{name} was also changed by another program. Which one stays?");
+            let mine = name.clone();
+            strip()
+                .child(div().flex_1().min_w_0().child(text))
+                .child(Button::new("keep-mine").label("Keep mine").on_click(
+                    cx.listener(move |this, _, window, cx| this.keep_mine(&mine, window, cx)),
+                ))
+                .child(
+                    Button::new("use-file")
+                        .label("Use the file")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.use_file(name.clone(), window, cx);
+                        })),
+                )
+        });
+        div()
+            .absolute()
+            .bottom_0()
+            .w_full()
+            .children(conflict)
+            .children(
+                [problem, self.notice.clone()]
+                    .into_iter()
+                    .flatten()
+                    .map(|message: SharedString| strip().child(message)),
+            )
+    }
+
     fn after_layout(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -477,10 +554,6 @@ impl Render for Canvas {
         let order = (0..self.cards.len())
             .filter(|index| Some(*index) != edited)
             .chain(edited);
-        let problem = self.saver.read(cx).problem();
-        let message = problem
-            .map(|problem| format!("Your last changes are not saved. {problem}").into())
-            .or_else(|| self.notice.clone());
         div()
             .id("canvas")
             .size_full()
@@ -503,16 +576,7 @@ impl Render for Canvas {
                 .size_full(),
             )
             .children(order.map(|index| self.render_card(index, cx)))
-            .children(message.map(|message: SharedString| {
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .w_full()
-                    .p_3()
-                    .bg(cx.theme().danger)
-                    .text_color(cx.theme().danger_foreground)
-                    .child(message)
-            }))
+            .child(self.render_messages(cx))
     }
 }
 
@@ -667,6 +731,63 @@ mod tests {
 
         assert_eq!(on_disk(&dir), "one two");
         assert!(cx.windows().is_empty());
+    }
+
+    fn conflict(
+        cx: &mut TestAppContext,
+    ) -> (tempfile::TempDir, Entity<Canvas>, &mut VisualTestContext) {
+        let (dir, canvas, cx) = open_file("one", None, cx);
+        double_click(point(px(300.), px(60.)), cx);
+        std::fs::write(dir.path().join("Note.md"), "theirs").unwrap();
+        cx.simulate_input(" two");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.simulate_input(" three");
+        assert_eq!(on_disk(&dir), "theirs");
+        (dir, canvas, cx)
+    }
+
+    fn after_conflict(
+        dir: &tempfile::TempDir,
+        canvas: &Entity<Canvas>,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.run_until_parked();
+        let shown = canvas.read_with(cx, |canvas, cx| {
+            assert!(canvas.saver.read(cx).conflict().is_none());
+            canvas.cards[0].text.clone()
+        });
+        assert_eq!(on_disk(dir), shown);
+        double_click(point(px(300.), px(60.)), cx);
+        cx.simulate_input("!");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(on_disk(dir), format!("{shown}!"));
+    }
+
+    #[gpui_kit::test]
+    fn a_conflict_can_keep_what_was_typed(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = conflict(cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("keep-mine", cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(on_disk(&dir), "one two three");
+        after_conflict(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_conflict_can_use_the_file(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = conflict(cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("use-file", cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(on_disk(&dir), "theirs");
+        after_conflict(&dir, &canvas, cx);
     }
 
     #[gpui_kit::test]

@@ -23,7 +23,7 @@ impl Changes {
 struct Job {
     folder: PathBuf,
     moves: Vec<Move>,
-    texts: Vec<(String, Note, String)>,
+    texts: Vec<(String, Option<Note>, String)>,
 }
 
 struct Outcome {
@@ -39,8 +39,11 @@ impl Job {
         } else {
             board::save_moves(folder, &self.moves)
         };
-        let save = |(name, before, text): (String, Note, String)| {
-            let result = board::save_note(folder, &name, &before, &text);
+        let save = |(name, before, text): (String, Option<Note>, String)| {
+            let result = match before {
+                Some(before) => board::save_note(folder, &name, &before, &text),
+                None => board::replace_note(folder, &name, &text),
+            };
             (name, text, result)
         };
         Outcome {
@@ -76,7 +79,26 @@ impl Saver {
     }
 
     pub fn problem(&self) -> Option<SharedString> {
-        self.problem.clone().or_else(|| self.conflict_message())
+        self.problem.clone()
+    }
+
+    pub fn conflict(&self) -> Option<&String> {
+        self.conflicts.keys().next()
+    }
+
+    pub fn keep_mine(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.conflicts.remove(name) {
+            self.notes.remove(name);
+            self.waiting.texts.insert(name.into(), text);
+            self.start(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn use_file(&mut self, name: String, note: Note, cx: &mut Context<Self>) {
+        self.conflicts.remove(&name);
+        self.notes.insert(name, note);
+        cx.notify();
     }
 
     pub fn folder(&self) -> &Path {
@@ -139,31 +161,32 @@ impl Saver {
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.closing = self.running;
-        let asks = self.problem().is_some() && (self.running || !self.conflicts.is_empty());
+        let asks = self.unsaved().is_some();
         if asks {
             self.ask_to_close(window, cx);
         }
         !self.running && !asks
     }
 
-    fn conflict_message(&self) -> Option<SharedString> {
-        let name = self.conflicts.keys().next()?;
-        Some(format!("{name} was changed by another program.").into())
+    fn unsaved(&self) -> Option<SharedString> {
+        let conflict = || {
+            let name = self.conflict()?;
+            Some(format!("{name} was also changed by another program.").into())
+        };
+        self.problem().or_else(conflict)
     }
 
     fn take(&mut self) -> Job {
         let waiting = mem::take(&mut self.waiting);
         self.saving = waiting.texts.keys().cloned().collect();
-        let mut texts = Vec::new();
-        for (name, text) in waiting.texts {
-            if let Some(before) = self.notes.get(&name) {
-                texts.push((name, before.clone(), text));
-            }
-        }
+        let texts = waiting.texts.into_iter().map(|(name, text)| {
+            let before = self.notes.get(&name).cloned();
+            (name, before, text)
+        });
         Job {
             folder: self.folder.clone(),
             moves: waiting.moves.into_values().collect(),
-            texts,
+            texts: texts.collect(),
         }
     }
 
@@ -195,7 +218,7 @@ impl Saver {
         }
         self.running = !self.waiting.is_empty();
         if self.closing {
-            if self.problem().is_some() {
+            if self.unsaved().is_some() {
                 self.ask_to_close(window, cx);
             } else if !self.running {
                 window.remove_window();
@@ -210,7 +233,7 @@ impl Saver {
         let answer = window.prompt(
             PromptLevel::Warning,
             "Your last changes are not saved",
-            self.problem().as_ref().map(SharedString::as_ref),
+            self.unsaved().as_ref().map(SharedString::as_ref),
             &["Keep open", "Close without saving"],
             cx,
         );

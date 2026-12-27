@@ -1,6 +1,6 @@
 use std::fs;
 
-use board::{Error, Note, read_note, save_note};
+use board::{Error, Note, read_note, replace_note, save_note};
 use tempfile::TempDir;
 
 const NAME: &str = "Piñata ñ.md";
@@ -90,6 +90,18 @@ fn a_deleted_note_does_not_come_back_on_its_own() {
 
     assert!(matches!(result, Err(Error::Changed)));
     assert!(!dir.path().join(NAME).exists());
+}
+
+#[test]
+fn replacing_writes_over_any_version() {
+    let (dir, _) = open(b"theirs\r\n");
+    replace_note(dir.path(), NAME, "mine\n").unwrap();
+    assert_eq!(on_disk(&dir), "mine\r\n");
+
+    fs::remove_file(dir.path().join(NAME)).unwrap();
+    let saved = replace_note(dir.path(), NAME, "mine").unwrap();
+    assert_eq!(on_disk(&dir), "mine");
+    assert_eq!(saved, read_note(dir.path(), NAME).unwrap());
 }
 
 #[test]
