@@ -1,4 +1,5 @@
 mod create;
+mod trash;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -15,6 +16,7 @@ use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 pub use create::{clean_name, create_board, create_note, rename_board};
+pub use trash::{Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash};
 
 const LAYOUT_FILE: &str = "board.json";
 const BYTE_ORDER_MARK: char = '\u{feff}';
@@ -81,6 +83,7 @@ impl Note {
 pub enum Error {
     Io(io::Error),
     Damaged(String),
+    DamagedTrash(String),
     Changed,
     NotText,
     BadName,
@@ -92,6 +95,7 @@ impl fmt::Display for Error {
         match self {
             Error::Io(error) => write!(f, "{error}"),
             Error::Damaged(reason) => write!(f, "{LAYOUT_FILE} is damaged: {reason}"),
+            Error::DamagedTrash(reason) => write!(f, "the trash index is damaged: {reason}"),
             Error::Changed => write!(f, "the file was changed by another program"),
             Error::NotText => write!(f, "the file is not UTF-8 text"),
             Error::BadName => write!(
@@ -300,8 +304,11 @@ impl Layout {
     }
 
     fn list(&mut self, key: &str) -> impl Iterator<Item = &mut Value> {
-        let list = self.root.get_mut(key).and_then(Value::as_array_mut);
-        list.into_iter().flatten()
+        self.array(key).into_iter().flatten()
+    }
+
+    fn array(&mut self, key: &str) -> Option<&mut Vec<Value>> {
+        self.root.get_mut(key)?.as_array_mut()
     }
 
     fn add(&mut self, entry: Value) {
