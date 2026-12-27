@@ -9,7 +9,7 @@ account, no database, no cloud.
 ![The example board, with formatted notes and an image](docs/board.png)
 
 > **Status:** early. You can open a board and the boards inside it, move, resize, create
-> and delete cards, add images and GIFs, and edit notes.
+> and delete cards, add images and GIFs, see them large, and edit notes.
 
 ## Download
 
@@ -116,10 +116,22 @@ On a board:
 | Click a selected board's name    | Renames it and its folder                   |
 | Double click a note              | Edits its text                              |
 | Double click a board             | Opens it                                    |
+| Double click an image            | Shows it large                              |
 | Click a name in the path         | Goes back to that board                     |
 | `Ctrl` + `O`, or the folder icon | Opens another project                       |
 | `Enter`, while naming a board    | Keeps the new name. `Escape` discards it    |
 | `Escape`, or a click outside it  | Stops editing                               |
+
+On a large image:
+
+| Control                          | What it does                                |
+| -------------------------------- | ------------------------------------------- |
+| Wheel, or the buttons below      | Zooms in and out                            |
+| Drag                             | Moves the image when it is zoomed in        |
+| Click the percentage             | Shows it at its real size                   |
+| Left and right arrows            | Go to the previous and next image           |
+| Right click, **Copy image**      | Copies it at full size                      |
+| `Escape`, or click outside       | Goes back to the board                      |
 
 The path at the top, such as `Home / Menu`, starts at the folder that was opened. The app never
 goes above it. A board that was already visited keeps its position and zoom until the app closes.
