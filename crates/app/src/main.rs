@@ -9,6 +9,7 @@ mod geometry;
 mod history;
 mod icons;
 mod note;
+mod picture;
 mod recent;
 mod saver;
 mod start;
@@ -24,6 +25,12 @@ use std::path::{PathBuf, absolute};
 use gpui_kit::*;
 
 fn main() {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == picture::COMMAND)
+    {
+        return picture::run();
+    }
     let folder = env::args_os().nth(1).map(PathBuf::from);
     gpui_kit::application()
         .with_assets(icons::Assets)

@@ -333,6 +333,15 @@ impl Canvas {
         self.view.zoom
     }
 
+    pub fn areas(&self) -> Vec<Area> {
+        self.cards.iter().map(Placed::drawn_area).collect()
+    }
+
+    pub fn look_from(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        cx.notify();
+    }
+
     pub fn center(&self) -> Point<Pixels> {
         self.bounds.center()
     }
