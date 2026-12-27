@@ -280,6 +280,7 @@ mod tests {
     use std::fs;
     use std::prelude::v1::test;
 
+    use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt;
     use tempfile::TempDir;
 
@@ -306,8 +307,13 @@ mod tests {
     ) -> (Entity<Start>, &'a mut VisualTestContext) {
         cx.update(gpui_kit::init);
         let file = file.to_path_buf();
-        let (start, cx) =
-            cx.add_window_view(|window, cx| Start::new(folder, Some(file), window, cx));
+        let mut start = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Start::new(folder, Some(file), window, cx));
+            start = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let start = start.unwrap();
         settle(cx);
         (start, cx)
     }
@@ -414,6 +420,17 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_keyboard_reaches_the_remove_button(cx: &mut TestAppContext) {
+        let (dir, file) = prepare();
+        let (start, cx) = start(None, &file, cx);
+        press("tab", cx);
+        press("enter", cx);
+        assert!(!is_open(&start, cx));
+        let left = [NAMES[1], NAMES[2]].map(|name| dir.path().join(name));
+        assert_eq!(recent::read(&file).unwrap(), left);
+    }
+
+    #[gpui_kit::test]
     fn a_missing_folder_stays_until_it_comes_back(cx: &mut TestAppContext) {
         let (dir, file) = prepare();
         let folder = dir.path().join(NAMES[0]);
@@ -471,7 +488,7 @@ mod tests {
             cx.simulate_input(name);
             press("enter", cx);
             assert!(!is_open(&start, cx), "{name}");
-            press("ctrl-a", cx);
+            press("secondary-a", cx);
             press("backspace", cx);
         }
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), before);

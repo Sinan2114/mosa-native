@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -139,17 +141,25 @@ impl ListDelegate for RecentList {
         let full_path: SharedString = folder.path.display().to_string().into();
         let remove = {
             let (start, path) = (self.start.clone(), folder.path.clone());
-            Button::new("remove")
-                .ghost()
-                .xsmall()
-                .icon(IconName::Close)
-                .tooltip("Remove from the list")
-                .accessibility_label(format!("Remove {name} from the list"))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    let _ = start.update(cx, |start, cx| start.forget(&path, window, cx));
-                })
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                let _ = start.update(cx, |start, cx| start.forget(&path, window, cx));
+            })
         };
+        let remove = div()
+            .on_action({
+                let remove = remove.clone();
+                move |_: &Confirm, window, cx| remove(window, cx)
+            })
+            .child(
+                Button::new("remove")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Close)
+                    .tooltip("Remove from the list")
+                    .accessibility_label(format!("Remove {name} from the list"))
+                    .on_click(move |_, window, cx| remove(window, cx)),
+            );
         let missing = folder.is_missing.then(|| {
             div()
                 .flex_none()
