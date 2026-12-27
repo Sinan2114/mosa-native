@@ -1,3 +1,6 @@
+mod create;
+mod trash;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
@@ -11,6 +14,11 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
+
+pub use create::{clean_name, create_board, create_note, rename_board};
+pub use trash::{
+    Removed, Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash, undo_trash,
+};
 
 const LAYOUT_FILE: &str = "board.json";
 const BYTE_ORDER_MARK: char = '\u{feff}';
@@ -28,14 +36,70 @@ pub struct Card {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Note(String),
+    Board(Board),
     Other,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Board {
+    pub boards: usize,
+    pub cards: usize,
+    pub icon: Option<String>,
+    pub color: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Height {
+    Fixed(i64),
+    Auto,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Move {
     pub name: String,
     pub x: i64,
     pub y: i64,
+    pub width: Option<i64>,
+    pub height: Option<Height>,
+}
+
+impl Move {
+    pub fn after(self, earlier: &Move) -> Self {
+        Self {
+            width: self.width.or(earlier.width),
+            height: self.height.or(earlier.height),
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Place {
+    pub position: Option<(f64, f64)>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+}
+
+impl Place {
+    pub fn of(card: &Card) -> Self {
+        Self {
+            position: card.position,
+            width: card.width,
+            height: card.height,
+        }
+    }
+
+    fn numbers(&self) -> [(&'static str, Option<f64>); 4] {
+        let (x, y) = self.position.unzip();
+        [("x", x), ("y", y), ("w", self.width), ("h", self.height)]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shift {
+    pub name: String,
+    pub from: Place,
+    pub to: Place,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,8 +140,12 @@ impl Note {
 pub enum Error {
     Io(io::Error),
     Damaged(String),
+    DamagedTrash(String),
     Changed,
+    Moved(String),
     NotText,
+    BadName,
+    Taken,
 }
 
 impl fmt::Display for Error {
@@ -85,8 +153,17 @@ impl fmt::Display for Error {
         match self {
             Error::Io(error) => write!(f, "{error}"),
             Error::Damaged(reason) => write!(f, "{LAYOUT_FILE} is damaged: {reason}"),
+            Error::DamagedTrash(reason) => write!(f, "the trash index is damaged: {reason}"),
             Error::Changed => write!(f, "the file was changed by another program"),
+            Error::Moved(name) => {
+                write!(f, "{name} was moved, resized or deleted by another program")
+            }
             Error::NotText => write!(f, "the file is not UTF-8 text"),
+            Error::BadName => write!(
+                f,
+                "a name can't be empty, start or end with a dot, or have \\ / : * ? \" < > |"
+            ),
+            Error::Taken => write!(f, "something with that name already exists"),
         }
     }
 }
@@ -112,7 +189,7 @@ pub fn read(dir: &Path) -> Result<Vec<Card>, Error> {
     for file in fs::read_dir(dir)? {
         let file = file?;
         let name = file.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || IGNORED.contains(&name.as_str()) {
+        if !is_card(&name) {
             continue;
         }
         let (index, entry) = match order.get(&normalized(&name)) {
@@ -121,7 +198,7 @@ pub fn read(dir: &Path) -> Result<Vec<Card>, Error> {
         };
         let number = |key| entry.and_then(|entry| entry.get(key)?.as_f64());
         let card = Card {
-            content: read_content(&file.path(), &name),
+            content: read_content(&file.path(), &name, entry),
             position: number("x").zip(number("y")),
             width: number("w").filter(|w| *w > 0.0),
             height: number("h").filter(|h| *h > 0.0),
@@ -137,6 +214,14 @@ pub fn save_moves(dir: &Path, moves: &[Move]) -> Result<(), Error> {
     let mut layout = Layout::read(dir)?;
     for moved in moves {
         layout.place(dir, moved);
+    }
+    layout.write(dir)
+}
+
+pub fn shift(dir: &Path, shifts: &[Shift]) -> Result<(), Error> {
+    let mut layout = Layout::read(dir)?;
+    for shift in shifts {
+        layout.shift(dir, shift)?;
     }
     layout.write(dir)
 }
@@ -176,11 +261,39 @@ pub fn replace_note(dir: &Path, name: &str, text: &str) -> Result<Note, Error> {
         Err(_) => Note::new(String::new()),
     };
     let written = before.with_text(&text.replace("\r\n", "\n"));
+    fs::create_dir_all(dir)?;
     write_file(&dir.join(name), written.as_bytes())?;
     Ok(Note::new(written))
 }
 
-fn read_content(path: &Path, name: &str) -> Content {
+fn is_card(name: &str) -> bool {
+    !name.starts_with('.') && !IGNORED.contains(&name)
+}
+
+fn count_inside(dir: &Path) -> (usize, usize) {
+    let files = fs::read_dir(dir).into_iter().flatten().flatten();
+    let shown = files.filter(|file| is_card(&file.file_name().to_string_lossy()));
+    let (boards, cards): (Vec<_>, Vec<_>) = shown.partition(|file| file.path().is_dir());
+    (boards.len(), cards.len())
+}
+
+fn parse_color(hex: &str) -> Option<u32> {
+    let digits = hex.strip_prefix('#')?;
+    let is_hex = digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+    is_hex.then(|| u32::from_str_radix(digits, 16).ok())?
+}
+
+fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
+    if path.is_dir() {
+        let text = |key| entry.and_then(|entry| entry.get(key)?.as_str());
+        let (boards, cards) = count_inside(path);
+        return Content::Board(Board {
+            boards,
+            cards,
+            icon: text("icon").map(String::from),
+            color: text("color").and_then(parse_color),
+        });
+    }
     if !path.is_file() || !name.to_lowercase().ends_with(".md") {
         return Content::Other;
     }
@@ -198,6 +311,30 @@ fn entry_name(entry: &Value) -> Option<String> {
     entry.get("name")?.as_str().map(normalized)
 }
 
+fn end_name(line: &mut Value, end: &str) -> Option<String> {
+    end_card(line, end)?.as_str().map(normalized)
+}
+
+fn end_card<'a>(line: &'a mut Value, end: &str) -> Option<&'a mut Value> {
+    let end = line.get_mut(end)?;
+    if end.is_string() {
+        Some(end)
+    } else {
+        end.get_mut("card")
+    }
+}
+
+fn rename_ends(line: &mut Value, from: &str, to: &str) {
+    for end in ["from", "to"] {
+        if end_name(line, end).as_deref() == Some(from)
+            && let Some(card) = end_card(line, end)
+        {
+            *card = to.into();
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 struct Layout {
     root: Map<String, Value>,
     ends_with_newline: bool,
@@ -231,20 +368,105 @@ impl Layout {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn place(&mut self, dir: &Path, moved: &Move) {
-        let name = normalized(&moved.name);
+    fn entry(&mut self, dir: &Path, name: &str) -> Option<&mut Map<String, Value>> {
+        let id = normalized(name);
         let cards = self.root.entry("cards").or_insert_with(|| json!([]));
-        let Some(cards) = cards.as_array_mut() else {
+        let cards = cards.as_array_mut()?;
+        let mut index = cards
+            .iter()
+            .position(|entry| entry_name(entry).as_ref() == Some(&id));
+        if index.is_none() && dir.join(name).exists() {
+            index = Some(cards.len());
+            cards.push(json!({ "name": id }));
+        }
+        cards[index?].as_object_mut()
+    }
+
+    fn shift(&mut self, dir: &Path, Shift { name, from, to }: &Shift) -> Result<(), Error> {
+        let moved = || Error::Moved(name.clone());
+        if !dir.join(name).exists() {
+            return Err(moved());
+        }
+        let entry = self.entry(dir, name).ok_or_else(moved)?;
+        for ((key, from), (_, to)) in from.numbers().into_iter().zip(to.numbers()) {
+            if from == to {
+                continue;
+            }
+            if entry.get(key).and_then(Value::as_f64) != from {
+                return Err(moved());
+            }
+            match to {
+                Some(to) if to.fract() == 0.0 => entry.insert(key.into(), (to as i64).into()),
+                Some(to) => entry.insert(key.into(), to.into()),
+                None => entry.shift_remove(key),
+            };
+        }
+        if entry.len() == 1
+            && let Some(cards) = self.array("cards")
+        {
+            let id = Some(normalized(name));
+            cards.retain(|card| entry_name(card) != id);
+        }
+        Ok(())
+    }
+
+    fn place(&mut self, dir: &Path, moved: &Move) {
+        let Some(entry) = self.entry(dir, &moved.name) else {
             return;
         };
-        let entry = cards
-            .iter_mut()
-            .find(|entry| entry_name(entry).as_ref() == Some(&name));
-        if let Some(entry) = entry {
-            entry["x"] = moved.x.into();
-            entry["y"] = moved.y.into();
-        } else if dir.join(&moved.name).exists() {
-            cards.push(json!({ "name": name, "x": moved.x, "y": moved.y }));
+        entry.insert("x".into(), moved.x.into());
+        entry.insert("y".into(), moved.y.into());
+        if let Some(width) = moved.width {
+            entry.insert("w".into(), width.into());
+        }
+        match moved.height {
+            Some(Height::Fixed(height)) => {
+                entry.insert("h".into(), height.into());
+            }
+            Some(Height::Auto) => {
+                entry.shift_remove("h");
+            }
+            None => {}
+        }
+    }
+
+    fn list(&mut self, key: &str) -> impl Iterator<Item = &mut Value> {
+        self.array(key).into_iter().flatten()
+    }
+
+    fn array(&mut self, key: &str) -> Option<&mut Vec<Value>> {
+        self.root.get_mut(key)?.as_array_mut()
+    }
+
+    fn add(&mut self, entry: Value) {
+        let name = entry_name(&entry);
+        let cards = self.root.entry("cards").or_insert_with(|| json!([]));
+        if let Some(cards) = cards.as_array_mut() {
+            cards.retain(|card| entry_name(card) != name);
+            cards.push(entry);
+        }
+    }
+
+    fn rename(&mut self, from: &str, to: &str) {
+        let rename = |value: Option<&mut Value>| {
+            if let Some(value) = value
+                && value.as_str().map(normalized).as_deref() == Some(from)
+            {
+                *value = to.into();
+            }
+        };
+        self.list("cards")
+            .for_each(|card| rename(card.get_mut("name")));
+        for column in self.list("columns") {
+            rename(column.get_mut("above"));
+            let cards = column.get_mut("cards").and_then(Value::as_array_mut);
+            cards
+                .into_iter()
+                .flatten()
+                .for_each(|card| rename(Some(card)));
+        }
+        for line in self.list("lines") {
+            rename_ends(line, from, to);
         }
     }
 
@@ -257,7 +479,7 @@ impl Layout {
     }
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let temporary = path.with_file_name(format!(".mosa.{}.{count}.tmp", process::id()));

@@ -1,0 +1,155 @@
+use std::collections::VecDeque;
+
+use board::{Place, Removed, Shift};
+
+use crate::geometry::Spot;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Way {
+    Undo,
+    Redo,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Seat {
+    pub spot: Spot,
+    pub place: Place,
+}
+
+#[derive(Clone)]
+pub struct Moved {
+    pub name: String,
+    pub from: Seat,
+    pub to: Seat,
+}
+
+impl Moved {
+    pub fn back(self) -> Self {
+        Self {
+            name: self.name,
+            from: self.to,
+            to: self.from,
+        }
+    }
+
+    pub fn shift(&self) -> Shift {
+        Shift {
+            name: self.name.clone(),
+            from: self.from.place,
+            to: self.to.place,
+        }
+    }
+}
+
+pub struct Gone {
+    pub name: String,
+    pub removed: Removed,
+    pub spot: Spot,
+}
+
+pub enum Step {
+    Move(Vec<Moved>),
+    Rename { from: String, to: String },
+    Trash(Vec<String>),
+    Restore(Vec<Gone>),
+}
+
+#[derive(Default)]
+pub struct History {
+    past: Vec<Step>,
+    future: Vec<Step>,
+    busy: usize,
+    taken_at: usize,
+    waiting: VecDeque<Way>,
+}
+
+impl History {
+    pub fn record(&mut self, step: Step) {
+        self.past.push(step);
+        self.future.clear();
+    }
+
+    pub fn start(&mut self) {
+        self.busy += 1;
+    }
+
+    pub fn take(&mut self, way: Way) -> Option<Step> {
+        if self.busy > 0 {
+            self.waiting.push_back(way);
+            return None;
+        }
+        let step = self.steps(way).pop();
+        self.taken_at = self.past.len();
+        step
+    }
+
+    pub fn finish(&mut self, way: Option<Way>, step: Option<Step>) {
+        self.busy -= 1;
+        match (way, step) {
+            (_, None) => {}
+            (None, Some(step)) => self.record(step),
+            (Some(Way::Undo), Some(step)) => {
+                if self.past.len() <= self.taken_at {
+                    self.future.push(step);
+                }
+            }
+            (Some(Way::Redo), Some(step)) => {
+                let index = self.taken_at.min(self.past.len());
+                self.past.insert(index, step);
+            }
+        }
+    }
+
+    pub fn keep(&mut self, way: Way, step: Step) {
+        self.steps(way).push(step);
+    }
+
+    pub fn renamed(&mut self, way: Way, from: &str, to: &str) {
+        let follow = |name: &mut String| {
+            if name == from {
+                *name = to.into();
+            }
+        };
+        for step in self.steps(way).iter_mut().rev() {
+            match step {
+                Step::Move(moved) => moved.iter_mut().for_each(|moved| follow(&mut moved.name)),
+                Step::Trash(names) => names.iter_mut().for_each(follow),
+                Step::Restore(_) => {}
+                Step::Rename { from: name, .. } => {
+                    if name == from {
+                        *name = to.into();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn next(&mut self) -> Option<Way> {
+        if self.busy > 0 {
+            return None;
+        }
+        self.waiting.pop_front()
+    }
+
+    pub fn can(&self, way: Way) -> bool {
+        let steps = match way {
+            Way::Undo => &self.past,
+            Way::Redo => &self.future,
+        };
+        !steps.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.past.clear();
+        self.future.clear();
+        self.waiting.clear();
+    }
+
+    fn steps(&mut self, way: Way) -> &mut Vec<Step> {
+        match way {
+            Way::Undo => &mut self.past,
+            Way::Redo => &mut self.future,
+        }
+    }
+}

@@ -8,7 +8,8 @@ account, no database, no cloud.
 
 ![The example board, with formatted notes](docs/board.png)
 
-> **Status:** early. You can open a board, move its cards and edit its notes.
+> **Status:** early. You can open a board and the boards inside it, move, resize, create
+> and delete cards, and edit notes.
 
 ## Download
 
@@ -17,6 +18,7 @@ For Windows 10 or 11, 64 bits:
 1. Download `mosa-native-windows-x64.zip` from the
    [latest version](https://github.com/esteban-abanto-2709/mosa-native/releases).
 2. Extract it and open `mosa-native.exe`. There is nothing to install.
+   Keep `mosa.exe` next to it: it is the command for the terminal.
 
 The app is not signed, so Windows may warn about an unknown publisher the first time. To open
 it, choose **More info** and then **Run anyway**. Each download is built on GitHub from the
@@ -32,12 +34,13 @@ Windows.
 - Move notes with the mouse and edit their text.
 - Keep everything in place after closing the app.
 
-Images, nested boards, lines and columns come later.
+Nested boards came right after. Images, lines and columns come later.
 
 ## How ideas are stored
 
 A board is a folder, and each Markdown file in it is a note. Positions are saved in a
-`board.json` file next to them.
+`board.json` file next to them. A folder inside a board is another board, with the name of the
+folder.
 
 ```text
 Ideas/
@@ -55,8 +58,9 @@ build tools.
 cargo run
 ```
 
-Then choose the folder of a board. To open one directly, such as the example in this
-repository:
+A project is the folder of a board. The start screen creates one or opens a folder that already
+exists. The next time, it lists the projects that were opened, with the last one selected: press
+`Enter` to open it. To open a folder directly, such as the example in this repository:
 
 ```sh
 cargo run -- "examples/Garden Party"
@@ -65,16 +69,77 @@ cargo run -- "examples/Garden Party"
 Moving a card or editing a note changes the files of that folder, so use a copy to play
 around.
 
+On the start screen:
+
+| Control                          | What it does                                |
+| -------------------------------- | ------------------------------------------- |
+| Type                             | Filters the projects by name or path        |
+| Up and down arrows               | Change the selected project                 |
+| `Enter`, or a click on a project | Opens it in its own window                  |
+| The three dots of a project      | Show its folder, or take it off the list    |
+
+Taking a project off the list never touches its files. Several projects can be open at once, each
+in its own window. Choosing one that is already open shows its window.
+
+Only one copy of the app runs at a time. Starting it again shows the start screen of the one that is
+already open or, with a folder, opens that folder there. To try a change in the code, close the app
+first: otherwise `cargo run` shows the copy that was already open.
+
+The list is stored with the data of the app, never inside the boards. On Windows it is in
+`%LOCALAPPDATA%\mosa-native\recent.json`.
+
+The app is light or dark, like the rest of the system.
+
+On a board:
+
 | Control                          | What it does                                |
 | -------------------------------- | ------------------------------------------- |
 | Wheel                            | Moves around the board                      |
 | `Ctrl` + wheel                   | Zooms at the cursor                         |
-| Drag a card                      | Moves it and saves it                       |
+| Drag a card                      | Moves it, or all the selected ones          |
+| Drag Note or Board from the left | Creates it where it is dropped              |
+| Click Note or Board              | Creates it in the middle of the view        |
+| Click a card                     | Selects it                                  |
+| `Shift` + click a card           | Adds it to the selection, or takes it off   |
+| Drag on an empty spot            | Selects the cards that the box touches      |
+| `Ctrl` + `A`                     | Selects every card                          |
+| `Escape`, or click an empty spot | Clears the selection                        |
+| Arrow keys, `Shift` for more     | Move the selected cards                     |
+| Drag the edge of a card          | Changes its size and saves it               |
+| `Delete` or `Backspace`          | Sends the selected cards to the trash       |
+| `Ctrl` + `Z`                     | Undoes the last change                      |
+| `Ctrl` + `Shift` + `Z`, or `Y`   | Repeats what was undone                     |
+| Click a selected board's name    | Renames it and its folder                   |
 | Double click a note              | Edits its text                              |
+| Double click a board             | Opens it                                    |
+| Click a name in the path         | Goes back to that board                     |
+| `Ctrl` + `O`, or the folder icon | Opens another project                       |
+| `Enter`, while naming a board    | Keeps the new name. `Escape` discards it    |
 | `Escape`, or a click outside it  | Stops editing                               |
+
+The path at the top, such as `Home / Menu`, starts at the folder that was opened. The app never
+goes above it. A board that was already visited keeps its position and zoom until the app closes.
+
+The trash, at the bottom left, lists what was deleted. **Restore** returns a card to its board and
+position, or to Home if that board no longer exists. **Delete forever** and **Empty trash** ask
+first. Deleted cards are kept in the `.trash` folder of the project.
+
+Undo and redo cover creating, deleting, moving, resizing and renaming, and change the files back too.
+They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
+program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
+the board is open. While you edit a note, the shortcuts act on its text.
+
+Changes made by another program, such as an AI working in the same folder, show up on their own.
+Zoom, position and selection stay as they are, and a card that you are dragging, resizing or editing
+is left alone until you finish. If the folder of the open board is renamed or deleted, the app says so.
+While a project is open, Windows does not let you rename the folders above it.
 
 A note is saved when you pause typing and when you stop editing. If another program changed
 its file in the meantime, the app asks which version to keep.
+
+To resize a card, drag its right edge, its bottom edge or the corner between them. A note grows with
+its text until you change its height. From then on that height stays, and the note grows again only
+when what you type no longer fits. Boards inside a board always have the same size.
 
 Notes show headings, bold, italic, strikethrough, links, lists and tasks. Any other Markdown
 stays as plain text.
@@ -87,6 +152,39 @@ stays as plain text.
 | `scripts`      | What the release needs besides Cargo              |
 | `examples`     | A small board to try the app and to run the tests |
 | `target`       | What Cargo builds. It is created on its own       |
+
+## Picture of a board
+
+`mosa` saves a board as a PNG from a terminal, so an AI that arranges the cards can look at the
+result. It shows no window, works whether the app is open or not, and never changes the project:
+
+```sh
+mosa picture "Garden Party" party.png
+mosa picture "Garden Party" drinks.png --board "Menu"
+mosa picture "Garden Party" part.png --area "0,0,800,400"
+```
+
+From the code, write `cargo run -- picture` instead of `mosa picture`.
+
+- `--board` is the path of a board inside the project, such as `"Menu/Drinks"`. Without it, the
+  picture is of the project itself.
+- `--area` is `x,y,width,height`, with the same numbers as `board.json`. Without it, the picture
+  shows every card.
+- A picture has at most 2000 pixels on each side. What does not fit is made smaller, and the
+  command says so: ask for a part of the board to read its text.
+- The image replaces one with the same name. It can't be saved inside the project, where it
+  would become a card.
+- If something goes wrong, it writes what happened and ends with an exit code other than zero.
+
+## Working with an AI
+
+When a folder is opened, the app writes `.claude/rules/mosa-native.md` in it. Claude Code reads that
+file by itself in any session started there, so it already knows how boards and cards are stored,
+how to arrange them without overlaps, and how to look at a picture of the result.
+
+That file belongs to the app, which rewrites it when it changes. Write your own rules in
+`.claude/CLAUDE.md`: the app never touches it, or anything else in `.claude`. The file has the path of
+the `mosa` command on your computer, so leave it out if you share the folder.
 
 ## Speed and memory
 

@@ -1,0 +1,308 @@
+use std::path::{Path, PathBuf};
+
+use board::Card;
+use gpui_kit::base::input::Redo;
+use gpui_kit::*;
+
+use crate::boards::{Boards, is_missing, read_patiently};
+use crate::saver::board_name;
+use crate::start::Start;
+use crate::{instructions, recent, theme};
+
+const START_SIZE: Size<Pixels> = size(px(800.), px(650.));
+const BOARD_SIZE: Size<Pixels> = size(px(1440.), px(900.));
+
+pub const OPEN_ANOTHER_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-o"
+} else {
+    "ctrl-o"
+};
+
+actions!(mosa, [OpenAnother]);
+
+enum StartWindow {
+    Closed,
+    Opening,
+    Open(AnyWindowHandle, WeakEntity<Start>),
+}
+
+struct Windows {
+    recent_file: Option<PathBuf>,
+    projects: Vec<(PathBuf, AnyWindowHandle)>,
+    start: StartWindow,
+}
+
+impl Global for Windows {}
+
+pub fn init(recent_file: Option<PathBuf>, cx: &mut App) {
+    cx.set_global(Windows {
+        recent_file,
+        projects: Vec::new(),
+        start: StartWindow::Closed,
+    });
+    cx.bind_keys([
+        KeyBinding::new(OPEN_ANOTHER_KEY, OpenAnother, None),
+        KeyBinding::new("ctrl-shift-z", Redo, Some("Input")),
+    ]);
+    cx.on_action(|_: &OpenAnother, cx| open_start(None, cx));
+}
+
+fn window_of(folder: &Path, cx: &App) -> Option<AnyWindowHandle> {
+    let projects = &cx.global::<Windows>().projects;
+    let (_, window) = projects.iter().rev().find(|(open, _)| open == folder)?;
+    Some(*window)
+}
+
+fn bring_to_front(window: AnyWindowHandle, cx: &mut App) -> bool {
+    let is_open = cx.windows().contains(&window);
+    if is_open {
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        });
+    }
+    is_open
+}
+
+pub fn open_start(problem: Option<SharedString>, cx: &mut App) {
+    let shown = match &cx.global::<Windows>().start {
+        StartWindow::Closed => None,
+        StartWindow::Opening => return,
+        StartWindow::Open(window, start) => Some((*window, start.clone())),
+    };
+    if let Some((window, start)) = shown
+        && bring_to_front(window, cx)
+    {
+        if let Some(problem) = problem {
+            let _ = start.update(cx, |start, cx| start.fail(problem, cx));
+        }
+        return;
+    }
+    let windows = cx.global_mut::<Windows>();
+    windows.start = StartWindow::Opening;
+    let recent_file = windows.recent_file.clone();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, START_SIZE, cx)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Mosa Native".into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        app_owns_titlebar_drag: true,
+        is_resizable: false,
+        ..Default::default()
+    };
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        theme::follow_system(window, cx);
+        cx.new(|cx| Start::new(recent_file, problem, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            cx.global_mut::<Windows>().start = match &opened {
+                Ok((window, start)) => StartWindow::Open(*window, start.downgrade()),
+                Err(_) => StartWindow::Closed,
+            };
+            if let Ok((window, _)) = &opened {
+                bring_to_front(*window, cx);
+            }
+        });
+        opened.map(|_| ())
+    })
+    .detach_and_log_err(cx);
+}
+
+pub async fn open_folder(folder: PathBuf, cx: &mut AsyncApp) -> Result<(), SharedString> {
+    let finding = cx.background_spawn({
+        let folder = folder.clone();
+        async move { folder.canonicalize().unwrap_or(folder) }
+    });
+    let real = finding.await;
+    let shown =
+        cx.update(|cx| window_of(&real, cx).is_some_and(|window| bring_to_front(window, cx)));
+    if shown {
+        return Ok(());
+    }
+    let reading = cx.update(|cx| read_patiently(folder.clone(), cx));
+    let shown = folder.display();
+    let cards = reading.await.map_err(|error| {
+        if is_missing(&error) {
+            format!("Folder not found: {shown}")
+        } else {
+            format!("Could not open {shown}: {error}")
+        }
+    })?;
+    let (window, _) = cx
+        .update(|cx| open_board(folder.clone(), real, cards, cx))
+        .await
+        .map_err(|error| format!("Could not open a window: {error}"))?;
+    cx.update(|cx| bring_to_front(window, cx));
+    cx.background_spawn({
+        let folder = folder.clone();
+        async move {
+            if let Err(error) = instructions::write(&folder) {
+                eprintln!("Could not write the instructions for the AI: {error}");
+            }
+        }
+    })
+    .detach();
+    let recent_file = cx.update(|cx| cx.global::<Windows>().recent_file.clone());
+    if let Some(file) = recent_file {
+        cx.background_spawn(async move { recent::add(&file, &folder) })
+            .detach();
+    }
+    Ok(())
+}
+
+fn open_board(
+    folder: PathBuf,
+    real: PathBuf,
+    cards: Vec<Card>,
+    cx: &mut App,
+) -> Task<Result<(AnyWindowHandle, Entity<Boards>)>> {
+    let bounds = Bounds::centered(None, BOARD_SIZE, cx);
+    let bounds = if cfg!(test) {
+        WindowBounds::Windowed(bounds)
+    } else {
+        WindowBounds::Maximized(bounds)
+    };
+    let options = WindowOptions {
+        window_bounds: Some(bounds),
+        titlebar: Some(TitlebarOptions {
+            title: Some(board_name(&folder).into_owned().into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        theme::follow_system(window, cx);
+        let open = cx.windows();
+        let projects = &mut cx.global_mut::<Windows>().projects;
+        projects.retain(|(_, window)| open.contains(window));
+        projects.push((real, window.window_handle()));
+        cx.new(|cx| {
+            let mut boards = Boards::new(folder, cards, window, cx);
+            if !cfg!(test) {
+                boards.watch(window, cx);
+            }
+            boards
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::prelude::v1::test;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn prepare(cx: &mut TestAppContext) -> TempDir {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["Año 1", "Story"] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        cx.update(|cx| init(Some(dir.path().join("data/recent.json")), cx));
+        dir
+    }
+
+    fn open(folder: PathBuf, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.spawn(async move |cx| open_folder(folder, cx).await.unwrap())
+                .detach();
+        });
+        cx.run_until_parked();
+    }
+
+    fn front(cx: &mut TestAppContext) -> AnyWindowHandle {
+        cx.update(|cx| cx.active_window()).unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn a_project_opens_once_in_its_own_window(cx: &mut TestAppContext) {
+        let dir = prepare(cx);
+        let [one, two] = ["Año 1", "Story"].map(|name| dir.path().join(name));
+        open(one.clone(), cx);
+        let first = cx.windows()[0];
+        open(two, cx);
+        assert_eq!(cx.windows().len(), 2);
+
+        open(one.join("../Año 1/"), cx);
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(front(cx), first);
+
+        first
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        open(one, cx);
+        assert_eq!(cx.windows().len(), 2);
+        assert!(!cx.windows().contains(&first));
+    }
+
+    #[gpui_kit::test]
+    fn a_project_opens_with_its_instructions_if_they_can_be_written(cx: &mut TestAppContext) {
+        let dir = prepare(cx);
+        let [one, two] = ["Año 1", "Story"].map(|name| dir.path().join(name));
+        fs::write(two.join(".claude"), "not a folder").unwrap();
+        open(one.clone(), cx);
+        assert!(one.join(".claude/rules/mosa-native.md").is_file());
+        open(two, cx);
+        assert_eq!(cx.windows().len(), 2);
+    }
+
+    fn press_open_another(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        cx.simulate_keystrokes(window, OPEN_ANOTHER_KEY);
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_start_screen_opens_once_over_a_project(cx: &mut TestAppContext) {
+        let dir = prepare(cx);
+        open(dir.path().join("Story"), cx);
+        let project = cx.windows()[0];
+        cx.simulate_keystrokes(project, &[OPEN_ANOTHER_KEY; 2].join(" "));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+        let start = *cx.windows().iter().find(|w| **w != project).unwrap();
+
+        project
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        press_open_another(project, cx);
+        assert_eq!((cx.windows().len(), front(cx)), (2, start));
+
+        press_open_another(start, cx);
+        assert_eq!((cx.windows().len(), front(cx)), (2, start));
+
+        cx.simulate_keystrokes(start, "enter");
+        cx.run_until_parked();
+        assert_eq!(cx.windows(), [project]);
+        assert_eq!(front(cx), project);
+
+        press_open_another(project, cx);
+        assert_eq!(cx.windows().len(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn a_problem_reaches_the_start_screen_that_is_open(cx: &mut TestAppContext) {
+        let _dir = prepare(cx);
+        cx.update(|cx| open_start(None, cx));
+        cx.run_until_parked();
+        for (problem, shown) in [(Some("Not found"), "Not found"), (None, "Not found")] {
+            cx.update(|cx| open_start(problem.map(Into::into), cx));
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), 1);
+            cx.update(|cx| {
+                let StartWindow::Open(_, start) = &cx.global::<Windows>().start else {
+                    panic!("the start screen is not open");
+                };
+                let start = start.upgrade().unwrap();
+                assert_eq!(start.read(cx).problem.as_deref(), Some(shown));
+            });
+        }
+    }
+}

@@ -1,0 +1,1727 @@
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::mem;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use board::{Card, Error};
+use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::canvas::{Canvas, OpenBoard, Released, RenamedBoard, TrashedCard, draw_draft};
+use crate::history::Way;
+use crate::saver::{Saver, moved_path};
+use crate::toolbar::{self, Kind, Tool, ToolEvent};
+use crate::trash::{TrashEvent, TrashPanel};
+use crate::watcher::{self, Change};
+use crate::windows;
+
+const HOME: &str = "Home";
+const DRAG_START: f64 = 3.0;
+const PAUSE: Duration = Duration::from_millis(150);
+const RETRY: Duration = Duration::from_millis(500);
+const READ_AGAIN: Duration = Duration::from_millis(200);
+const EXTRA_READS: usize = 5;
+
+enum Page {
+    Board(Entity<Canvas>),
+    Problem(SharedString),
+}
+
+struct Visit {
+    path: Vec<String>,
+    folder: PathBuf,
+    settled: Option<u64>,
+}
+
+pub struct Boards {
+    root: PathBuf,
+    path: Vec<String>,
+    page: Page,
+    visited: HashMap<PathBuf, Entity<Canvas>>,
+    reading: Option<Task<()>>,
+    is_looking: bool,
+    look_after: Option<Duration>,
+    watching: Option<Task<()>>,
+    unwatched: Option<SharedString>,
+    saver: Entity<Saver>,
+    tool: Option<Tool>,
+    hovered: Option<Kind>,
+    trash: Option<Entity<TrashPanel>>,
+}
+
+impl Boards {
+    pub fn new(
+        root: PathBuf,
+        cards: Vec<Card>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.close(window, cx))
+                .unwrap_or(true)
+        });
+        let saver = cx.new(|_| Saver::default());
+        let home = Self::canvas(root.clone(), root.clone(), cards, &saver, window, cx);
+        Self {
+            visited: HashMap::from([(root.clone(), home.clone())]),
+            root,
+            path: Vec::new(),
+            page: Page::Board(home),
+            reading: None,
+            is_looking: false,
+            look_after: None,
+            watching: None,
+            unwatched: None,
+            saver,
+            tool: None,
+            hovered: None,
+            trash: None,
+        }
+    }
+
+    fn canvas(
+        root: PathBuf,
+        folder: PathBuf,
+        cards: Vec<Card>,
+        saver: &Entity<Saver>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Canvas> {
+        let canvas = cx.new(|cx| Canvas::new(root, folder, cards, saver.clone(), window, cx));
+        cx.subscribe_in(&canvas, window, |this, _, OpenBoard(name), window, cx| {
+            let mut path = this.path.clone();
+            path.push(name.clone());
+            this.go(path, window, cx);
+        })
+        .detach();
+        cx.subscribe(&canvas, |this, _, event, cx| this.follow(event, cx))
+            .detach();
+        cx.subscribe_in(&canvas, window, |this, _, _: &Released, window, cx| {
+            this.look(PAUSE, window, cx);
+        })
+        .detach();
+        cx.subscribe(&canvas, |this, _, TrashedCard(file), cx| {
+            this.visited.retain(|folder, _| !folder.starts_with(file));
+            if let Some(trash) = &this.trash {
+                trash.update(cx, |trash, cx| trash.read(cx));
+            }
+        })
+        .detach();
+        canvas
+    }
+
+    fn follow(&mut self, RenamedBoard { before, after }: &RenamedBoard, cx: &mut Context<Self>) {
+        self.visited = mem::take(&mut self.visited)
+            .into_iter()
+            .map(
+                |(folder, canvas)| match moved_path(&folder, before, after) {
+                    Some(folder) => {
+                        canvas.update(cx, |canvas, _| canvas.folder_moved(&folder));
+                        (folder, canvas)
+                    }
+                    None => (folder, canvas),
+                },
+            )
+            .collect();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.leave(window, cx);
+        self.saver.update(cx, |saver, cx| saver.close(window, cx))
+    }
+
+    fn leave(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Page::Board(canvas) = &self.page {
+            canvas.update(cx, |canvas, cx| canvas.leave(window, cx));
+        }
+    }
+
+    fn show(&mut self, path: Vec<String>, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx);
+        if self.path != path {
+            self.trash = None;
+            if let Page::Board(canvas) = &page {
+                canvas.update(cx, |canvas, _| canvas.forget());
+            }
+        }
+        self.path = path;
+        self.page = page;
+        cx.notify();
+    }
+
+    fn go(&mut self, path: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut folder = self.root.clone();
+        folder.extend(&path);
+        if let Some(canvas) = self.visited.get(&folder) {
+            let page = Page::Board(canvas.clone());
+            self.show(path.clone(), page, window, cx);
+        }
+        let visit = self.visit(path, cx);
+        let reading = read_patiently(folder, cx);
+        self.reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let cards = reading.await;
+            let _ = this.update_in(cx, |this, window, cx| this.arrive(visit, cards, window, cx));
+        }));
+    }
+
+    fn visit(&self, path: Vec<String>, cx: &App) -> Visit {
+        let mut folder = self.root.clone();
+        folder.extend(&path);
+        Visit {
+            settled: self.saver.read(cx).settled(&folder),
+            folder,
+            path,
+        }
+    }
+
+    pub fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (sender, changes) = async_channel::unbounded();
+        let root = self.root.clone();
+        let starting = cx.background_spawn(async move { watcher::start(root, sender) });
+        self.watching = Some(cx.spawn_in(window, async move |this, cx| {
+            let started = starting.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.unwatched = started.as_ref().err().map(|error| {
+                    format!("Changes made by other programs won't show up: {error}").into()
+                });
+                this.look(Duration::ZERO, window, cx);
+            });
+            while let Ok(change) = changes.recv().await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if change == Change::Root {
+                        this.watch(window, cx);
+                    } else if change.concerns(&this.visit(this.path.clone(), cx).folder) {
+                        this.look(PAUSE, window, cx);
+                    }
+                });
+            }
+        }));
+    }
+
+    fn look(&mut self, after: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        self.look_after = Some(self.look_after.map_or(after, |wait| wait.min(after)));
+        if mem::replace(&mut self.is_looking, true) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(Some(wait)) = this.read_with(cx, |this, _| this.look_after) {
+                cx.background_executor().timer(wait).await;
+                let Ok((visit, reading)) = this.update(cx, |this, cx| {
+                    this.look_after = None;
+                    let visit = this.visit(this.path.clone(), cx);
+                    let reading = read_patiently(visit.folder.clone(), cx);
+                    (visit, reading)
+                }) else {
+                    return;
+                };
+                let cards = reading.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.path == visit.path {
+                        this.arrive(visit, cards, window, cx);
+                    }
+                    this.is_looking = this.look_after.is_some();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn arrive(
+        &mut self,
+        visit: Visit,
+        cards: Result<Vec<Card>, Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Visit {
+            path,
+            folder,
+            settled,
+        } = visit;
+        let visited = self.visited.get(&folder).cloned();
+        let (canvas, trouble) = match (cards, visited) {
+            (Err(error), None) => {
+                if !is_missing(&error) {
+                    self.look(RETRY, window, cx);
+                }
+                let problem = describe(&folder, &error);
+                return self.show(path, Page::Problem(problem), window, cx);
+            }
+            (Err(error), Some(_)) if is_missing(&error) => {
+                let problem = describe(&folder, &error);
+                return self.show(path, Page::Problem(problem), window, cx);
+            }
+            (Ok(cards), None) => {
+                let root = self.root.clone();
+                let canvas = Self::canvas(root, folder.clone(), cards, &self.saver, window, cx);
+                self.visited.insert(folder, canvas.clone());
+                self.look(PAUSE, window, cx);
+                (canvas, self.unwatched.clone())
+            }
+            (Ok(cards), Some(canvas)) => {
+                if settled.is_some() && self.saver.read(cx).settled(&folder) == settled {
+                    canvas.update(cx, |canvas, cx| canvas.refresh(cards, window, cx));
+                } else {
+                    self.look(RETRY, window, cx);
+                }
+                (canvas, self.unwatched.clone())
+            }
+            (Err(error), Some(canvas)) => {
+                self.look(RETRY, window, cx);
+                let trouble = format!("This is the last version that could be read. {error}");
+                (canvas, Some(trouble.into()))
+            }
+        };
+        canvas.update(cx, |canvas, cx| canvas.set_trouble(trouble, cx));
+        let is_shown = matches!(&self.page, Page::Board(page) if *page == canvas);
+        if !is_shown || self.path != path {
+            self.show(path, Page::Board(canvas), window, cx);
+        }
+    }
+
+    fn on_tool(&mut self, event: ToolEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ToolEvent::Hover(kind, true) => self.hovered = Some(kind),
+            ToolEvent::Hover(kind, false) if self.hovered == Some(kind) => self.hovered = None,
+            ToolEvent::Hover(..) => {}
+            ToolEvent::Press(kind, at) => {
+                self.leave(window, cx);
+                self.trash = None;
+                self.tool = Some(Tool {
+                    kind,
+                    pressed_at: at,
+                    cursor: at,
+                    is_dragged: false,
+                });
+            }
+            ToolEvent::Create(kind) => {
+                self.trash = None;
+                self.create(kind, None, window, cx);
+            }
+            ToolEvent::Trash => self.toggle_trash(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn toggle_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx);
+        if self.trash.take().is_some() {
+            self.focus_page(window, cx);
+            return;
+        }
+        let (root, saver) = (self.root.clone(), self.saver.clone());
+        let trash = cx.new(|cx| TrashPanel::new(root, saver, window, cx));
+        cx.subscribe_in(&trash, window, |this, _, event, window, cx| match event {
+            TrashEvent::Close => {
+                this.trash = None;
+                this.focus_page(window, cx);
+                cx.notify();
+            }
+            TrashEvent::Restored => this.go(this.path.clone(), window, cx),
+        })
+        .detach();
+        self.trash = Some(trash);
+    }
+
+    fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Page::Board(canvas) = &self.page {
+            canvas.update(cx, |canvas, cx| canvas.focus(window, cx));
+        }
+    }
+
+    fn create(
+        &mut self,
+        kind: Kind,
+        at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Page::Board(canvas) = &self.page {
+            canvas.update(cx, |canvas, cx| {
+                let at = at.unwrap_or_else(|| canvas.center());
+                canvas.create(kind, at, window, cx);
+            });
+        }
+    }
+
+    fn drag_tool(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(tool) = &mut self.tool {
+            tool.cursor = at;
+            tool.is_dragged |= (at - tool.pressed_at).magnitude() > DRAG_START;
+            cx.notify();
+        }
+    }
+
+    fn drop_tool(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.drag_tool(at, cx);
+        if let Some(tool) = self.tool.take() {
+            let at = tool.is_dragged.then_some(at);
+            self.create(tool.kind, at, window, cx);
+        }
+    }
+
+    fn listen_to_mouse(this: &Entity<Self>, window: &mut Window) {
+        let entity = this.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                entity.update(cx, |this, cx| {
+                    if event.dragging() {
+                        this.drag_tool(event.position, cx);
+                    } else if this.tool.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            }
+        });
+        let entity = this.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                entity.update(cx, |this, cx| this.drop_tool(event.position, window, cx));
+            }
+        });
+    }
+
+    fn render_draft(&self, canvas: &Entity<Canvas>, cx: &App) -> Option<impl IntoElement + use<>> {
+        let tool = self.tool.as_ref().filter(|tool| tool.is_dragged)?;
+        let draft = draw_draft(tool.kind, canvas.read(cx).zoom(), cx);
+        let place = div().absolute().left(tool.cursor.x).top(tool.cursor.y);
+        Some(place.child(draft))
+    }
+
+    fn render_travel(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let Page::Board(canvas) = &self.page else {
+            return None;
+        };
+        let button =
+            |way, id: &'static str, label: &'static str, keys: &str, icon: &'static str| {
+                let page = canvas.clone();
+                Button::new(id)
+                    .ghost()
+                    .size(px(28.))
+                    .icon(Icon::default().path(icon).size_4())
+                    .accessibility_label(label)
+                    .tooltip(format!("{label} ({keys})"))
+                    .disabled(!canvas.read(cx).can_travel(way))
+                    .on_click(move |_, window, cx| {
+                        page.update(cx, |canvas, cx| canvas.click_travel(way, window, cx));
+                    })
+            };
+        let undo = button(Way::Undo, "undo", "Undo", "Ctrl+Z", "icons/undo-2.svg");
+        let redo = button(
+            Way::Redo,
+            "redo",
+            "Redo",
+            "Ctrl+Shift+Z",
+            "icons/redo-2.svg",
+        );
+        let buttons = div().flex().flex_none().items_center().gap_1().ml_auto();
+        Some(buttons.child(undo).child(redo))
+    }
+
+    fn render_path(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let names = [HOME]
+            .into_iter()
+            .chain(self.path.iter().map(String::as_str));
+        let items = names.enumerate().map(|(level, name)| {
+            let item = BreadcrumbItem::new(name.to_string())
+                .when(level > 0, |item| item.min_w_0().truncate());
+            if level == self.path.len() {
+                return item;
+            }
+            let path = self.path[..level].to_vec();
+            item.on_click(cx.listener(move |this, _, window, cx| {
+                this.go(path.clone(), window, cx);
+            }))
+        });
+        let another = Button::new("open-another")
+            .ghost()
+            .flex_none()
+            .size(px(28.))
+            .ml(px(-6.))
+            .icon(Icon::new(IconName::FolderOpen).size_4())
+            .accessibility_label("Open another project")
+            .tooltip("Open another project (Ctrl+O)")
+            .on_click(|_, _, cx| windows::open_start(None, cx));
+        div()
+            .flex_none()
+            .h(px(44.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .bg(cx.theme().background)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(another)
+            .child(Breadcrumb::new().id("path").min_w_0().children(items))
+            .children(self.render_travel(cx))
+    }
+
+    fn render_problem(
+        &self,
+        problem: SharedString,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let back = self.path.split_last().map(|(_, parent)| {
+            let name = parent.last().map_or(HOME, String::as_str);
+            let parent = parent.to_vec();
+            Button::new("go-back")
+                .label(format!("Back to {name}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.go(parent.clone(), window, cx);
+                }))
+        });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .p_8()
+            .bg(cx.theme().muted)
+            .text_color(cx.theme().foreground)
+            .child(div().max_w(px(560.)).text_center().child(problem))
+            .children(back)
+    }
+}
+
+pub fn read_patiently(folder: PathBuf, cx: &App) -> Task<Result<Vec<Card>, Error>> {
+    let executor = cx.background_executor().clone();
+    cx.background_spawn(async move {
+        for _ in 0..EXTRA_READS {
+            match board::read(&folder) {
+                Err(error) if !is_missing(&error) => executor.timer(READ_AGAIN).await,
+                result => return result,
+            }
+        }
+        board::read(&folder)
+    })
+}
+
+pub fn is_missing(error: &Error) -> bool {
+    matches!(error, Error::Io(error) if error.kind() == ErrorKind::NotFound)
+}
+
+fn describe(folder: &Path, error: &Error) -> SharedString {
+    if is_missing(error) {
+        "The folder of this board is gone. It may have been renamed, moved or deleted.".into()
+    } else {
+        format!("Could not open {}: {error}", folder.display()).into()
+    }
+}
+
+impl Render for Boards {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (page, toolbar, draft) = match &self.page {
+            Page::Board(canvas) => {
+                let this = cx.weak_entity();
+                let on_event = move |event, window: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |this, cx| this.on_tool(event, window, cx));
+                };
+                let draft = self.render_draft(canvas, cx);
+                let page = canvas.clone().into_any_element();
+                let toolbar = toolbar::draw(self.hovered, on_event, window, cx);
+                (page, Some(toolbar), draft)
+            }
+            Page::Problem(problem) => {
+                let page = self.render_problem(problem.clone(), cx);
+                (page.into_any_element(), None, None)
+            }
+        };
+        let listening = cx.entity();
+        let listener = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| Self::listen_to_mouse(&listening, window),
+        );
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(listener.absolute().size_full())
+            .child(self.render_path(cx))
+            .child(
+                div().flex_1().min_h_0().flex().children(toolbar).child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .child(page)
+                        .children(self.trash.clone()),
+                ),
+            )
+            .children(draft)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::prelude::v1::test;
+
+    use gpui_kit::base::Root;
+    use gpui_kit::test::TestWindowExt;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::geometry::{Spot, View};
+
+    fn copy(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for file in fs::read_dir(from).unwrap() {
+            let file = file.unwrap();
+            let target = to.join(file.file_name());
+            if file.path().is_dir() {
+                copy(&file.path(), &target);
+            } else {
+                fs::copy(file.path(), target).unwrap();
+            }
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (TempDir, Entity<Boards>, &mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/Garden Party");
+        copy(&example, dir.path());
+        let root = dir.path().to_path_buf();
+        let cards = board::read(&root).unwrap();
+        let mut boards = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Boards::new(root, cards, window, cx));
+            boards = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let boards = boards.unwrap();
+        cx.update(|window, cx| window.render_frame(cx));
+        (dir, boards, cx)
+    }
+
+    fn grip(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) -> Point<Pixels> {
+        cx.update(|window, cx| window.render_frame(cx));
+        boards.read_with(cx, |boards, cx| match &boards.page {
+            Page::Board(canvas) => canvas.read(cx).grip(name),
+            Page::Problem(problem) => panic!("{problem}"),
+        })
+    }
+
+    fn double_click(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) {
+        let position = grip(boards, name, cx);
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+        }
+    }
+
+    fn enter(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) {
+        double_click(boards, name, cx);
+        settle(cx);
+    }
+
+    fn click_path(x: f32, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_click(point(px(x), px(22.)), Modifiers::default());
+    }
+
+    fn go_home(cx: &mut VisualTestContext) {
+        click_path(54., cx);
+    }
+
+    fn settle(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+
+    fn drag(boards: &Entity<Boards>, name: &str, by: (f32, f32), cx: &mut VisualTestContext) {
+        let from = grip(boards, name, cx);
+        let to = from + point(px(by.0), px(by.1));
+        cx.update(|window, cx| window.drag(from, to, cx));
+    }
+
+    fn path(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> String {
+        boards.read_with(cx, |boards, _| boards.path.join("/"))
+    }
+
+    fn problem(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> Option<SharedString> {
+        boards.read_with(cx, |boards, _| match &boards.page {
+            Page::Problem(problem) => Some(problem.clone()),
+            Page::Board(_) => None,
+        })
+    }
+
+    fn shown(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> (View, Vec<(String, Spot)>) {
+        boards.read_with(cx, |boards, cx| match &boards.page {
+            Page::Board(canvas) => canvas.read(cx).shown(),
+            Page::Problem(problem) => panic!("{problem}"),
+        })
+    }
+
+    fn spot(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) -> (f64, f64) {
+        let (_, cards) = shown(boards, cx);
+        let (_, spot) = cards.iter().find(|(card, _)| card == name).unwrap();
+        (spot.x, spot.y)
+    }
+
+    fn names(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> Vec<String> {
+        let (_, cards) = shown(boards, cx);
+        cards.into_iter().map(|(name, _)| name).collect()
+    }
+
+    fn write_position(folder: &Path, name: &str, x: i64) {
+        let name = name.into();
+        let moved = board::Move {
+            name,
+            x,
+            ..Default::default()
+        };
+        board::save_moves(folder, &[moved]).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_board_opens_and_home_is_as_it_was_left(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        let at = point(px(300.), px(300.));
+        for control in [true, false] {
+            cx.simulate_event(ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(15.), px(-40.))),
+                modifiers: Modifiers {
+                    control,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+        let left = shown(&boards, cx);
+        assert_ne!(left.0.zoom, 1.0);
+
+        enter(&boards, "Menu", cx);
+        assert_eq!(path(&boards, cx), "Menu");
+        assert_eq!(names(&boards, cx), ["Drinks.md"]);
+
+        go_home(cx);
+        assert_eq!(path(&boards, cx), "");
+        assert_eq!(shown(&boards, cx), left);
+        settle(cx);
+        assert_eq!(shown(&boards, cx), left);
+    }
+
+    #[gpui_kit::test]
+    fn a_move_survives_leaving_at_once(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = spot(&boards, "Welcome.md", cx);
+        let moved = (before.0 + 60.0, before.1 + 25.0);
+        for _ in 0..5 {
+            drag(&boards, "Welcome.md", (12., 5.), cx);
+        }
+        double_click(&boards, "Menu", cx);
+        for _ in 0..3 {
+            settle(cx);
+            go_home(cx);
+            assert_eq!(spot(&boards, "Welcome.md", cx), moved);
+            settle(cx);
+            assert_eq!(spot(&boards, "Welcome.md", cx), moved);
+            double_click(&boards, "Menu", cx);
+        }
+        assert_eq!(board::read(dir.path()).unwrap()[0].position, Some(moved));
+    }
+
+    fn arrive_late(
+        dir: &TempDir,
+        boards: &Entity<Boards>,
+        between: impl FnOnce(&mut VisualTestContext),
+        cx: &mut VisualTestContext,
+    ) {
+        let visit = boards.read_with(cx, |boards, cx| Visit {
+            path: Vec::new(),
+            folder: dir.path().into(),
+            settled: boards.saver.read(cx).settled(dir.path()),
+        });
+        let cards = board::read(dir.path());
+        between(cx);
+        boards.update_in(cx, |boards, window, cx| {
+            boards.arrive(visit, cards, window, cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_older_read_never_moves_a_card_back(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = spot(&boards, "Welcome.md", cx);
+        let moved = |times: f64| (before.0 + 30.0 * times, before.1);
+        let move_card = |cx: &mut VisualTestContext| {
+            drag(&boards, "Welcome.md", (30., 0.), cx);
+        };
+
+        arrive_late(&dir, &boards, move_card, cx);
+        assert_eq!(spot(&boards, "Welcome.md", cx), moved(1.0));
+
+        let move_and_save = |cx: &mut VisualTestContext| {
+            move_card(cx);
+            settle(cx);
+        };
+        settle(cx);
+        arrive_late(&dir, &boards, move_and_save, cx);
+        assert_eq!(spot(&boards, "Welcome.md", cx), moved(2.0));
+
+        move_card(cx);
+        arrive_late(&dir, &boards, settle, cx);
+        assert_eq!(spot(&boards, "Welcome.md", cx), moved(3.0));
+    }
+
+    #[gpui_kit::test]
+    fn coming_back_shows_what_changed_on_disk(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        fs::write(dir.path().join("Loose.md"), "").unwrap();
+        enter(&boards, "Menu", cx);
+        write_position(dir.path(), "Welcome.md", 700);
+        fs::remove_file(dir.path().join("Rain plan.md")).unwrap();
+        go_home(cx);
+        let view = shown(&boards, cx).0;
+        settle(cx);
+
+        assert_eq!(spot(&boards, "Welcome.md", cx), (700.0, 0.0));
+        let names = names(&boards, cx);
+        assert!(names.contains(&"Loose.md".into()) && !names.contains(&"Rain plan.md".into()));
+        assert_eq!(shown(&boards, cx).0, view);
+
+        let loose = spot(&boards, "Loose.md", cx);
+        cx.simulate_event(ScrollEvent {
+            position: point(px(300.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(-90.), px(-30.))),
+            ..Default::default()
+        });
+        enter(&boards, "Menu", cx);
+        go_home(cx);
+        settle(cx);
+        assert_eq!(spot(&boards, "Loose.md", cx), loose);
+    }
+
+    #[gpui_kit::test]
+    fn typing_is_saved_in_its_own_board(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let menu = dir.path().join("Menu");
+        fs::write(menu.join("Welcome.md"), "inner").unwrap();
+        let outer = fs::read_to_string(dir.path().join("Welcome.md")).unwrap();
+        enter(&boards, "Menu", cx);
+        enter(&boards, "Welcome.md", cx);
+        cx.simulate_input("new ");
+        go_home(cx);
+        enter(&boards, "Welcome.md", cx);
+        cx.simulate_input("more ");
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+
+        let read = |folder: &Path| fs::read_to_string(folder.join("Welcome.md")).unwrap();
+        let (typed_inside, typed_outside) = (read(&menu), read(dir.path()));
+        assert!(typed_inside.contains("new ") && !typed_inside.contains("more "));
+        assert!(typed_outside.contains("more ") && !typed_outside.contains("new "));
+        assert_eq!(typed_inside.replace("new ", ""), "inner");
+        assert_eq!(
+            typed_outside.replace("more ", ""),
+            outer.replace("\r\n", "\n")
+        );
+        assert!(cx.windows().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn the_path_goes_back_to_any_level(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let deep = dir.path().join("Menu/Música y luces/Año 1");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("Last.md"), "").unwrap();
+        enter(&boards, "Menu", cx);
+        enter(&boards, "Música y luces", cx);
+        enter(&boards, "Año 1", cx);
+        assert_eq!(path(&boards, cx), "Menu/Música y luces/Año 1");
+        assert_eq!(names(&boards, cx), ["Last.md"]);
+
+        click_path(120., cx);
+        assert_eq!(path(&boards, cx), "Menu");
+        go_home(cx);
+        assert_eq!(path(&boards, cx), "");
+    }
+
+    #[gpui_kit::test]
+    fn a_missing_board_offers_the_way_back(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        fs::remove_dir_all(dir.path().join("Menu")).unwrap();
+        enter(&boards, "Menu", cx);
+        assert_eq!(path(&boards, cx), "Menu");
+        assert!(problem(&boards, cx).unwrap().contains("is gone"));
+
+        cx.update(|window, cx| window.click("go-back", cx));
+        settle(cx);
+        assert_eq!(path(&boards, cx), "");
+        assert!(!names(&boards, cx).contains(&"Menu".into()));
+    }
+
+    #[gpui_kit::test]
+    fn a_visited_board_can_disappear_or_be_damaged(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let layout = dir.path().join("Menu/board.json");
+        enter(&boards, "Menu", cx);
+        go_home(cx);
+        fs::write(&layout, "{").unwrap();
+        enter(&boards, "Menu", cx);
+        assert_eq!(trouble(&boards, cx), None);
+        wait(cx);
+        assert!(trouble(&boards, cx).unwrap().contains("damaged"));
+        assert_eq!(names(&boards, cx), ["Drinks.md"]);
+
+        fs::write(&layout, "{}").unwrap();
+        wait(cx);
+        assert_eq!(trouble(&boards, cx), None);
+
+        go_home(cx);
+        fs::remove_dir_all(dir.path().join("Menu")).unwrap();
+        double_click(&boards, "Menu", cx);
+        settle(cx);
+        assert!(problem(&boards, cx).unwrap().contains("is gone"));
+    }
+
+    fn trouble(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> Option<SharedString> {
+        boards.read_with(cx, |boards, cx| match &boards.page {
+            Page::Board(canvas) => canvas.read(cx).trouble(),
+            Page::Problem(problem) => panic!("{problem}"),
+        })
+    }
+
+    fn wait(cx: &mut VisualTestContext) {
+        for _ in 0..20 {
+            cx.executor().advance_clock(READ_AGAIN);
+            cx.run_until_parked();
+        }
+        settle(cx);
+    }
+
+    fn look(boards: &Entity<Boards>, cx: &mut VisualTestContext) {
+        boards.update_in(cx, |boards, window, cx| boards.look(PAUSE, window, cx));
+    }
+
+    fn is_looking(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> bool {
+        boards.read_with(cx, |boards, _| boards.is_looking)
+    }
+
+    #[gpui_kit::test]
+    fn a_layout_caught_half_written_is_read_again(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let layout = dir.path().join("board.json");
+        write_position(dir.path(), "Welcome.md", 700);
+        let whole = fs::read_to_string(&layout).unwrap();
+        fs::write(&layout, &whole[..whole.len() / 2]).unwrap();
+        look(&boards, cx);
+        cx.executor().advance_clock(PAUSE + READ_AGAIN);
+        cx.run_until_parked();
+        assert_eq!(trouble(&boards, cx), None);
+
+        fs::write(&layout, whole).unwrap();
+        cx.executor().advance_clock(READ_AGAIN);
+        cx.run_until_parked();
+        assert_eq!(spot(&boards, "Welcome.md", cx), (700.0, 0.0));
+        assert_eq!(trouble(&boards, cx), None);
+        assert!(!is_looking(&boards, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_board_damaged_from_the_start_opens_when_it_is_fixed(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let layout = dir.path().join("Menu/board.json");
+        fs::write(&layout, "{").unwrap();
+        enter(&boards, "Menu", cx);
+        wait(cx);
+        assert!(problem(&boards, cx).unwrap().contains("damaged"));
+        fs::write(&layout, "{}").unwrap();
+        wait(cx);
+        assert_eq!(names(&boards, cx), ["Drinks.md"]);
+        assert!(!is_looking(&boards, cx));
+    }
+
+    #[gpui_kit::test]
+    fn what_changed_while_editing_is_shown_on_leaving(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        enter(&boards, "Rain plan.md", cx);
+        write_position(dir.path(), "Rain plan.md", 900);
+        write_position(dir.path(), "Welcome.md", 700);
+        let before = spot(&boards, "Rain plan.md", cx);
+        look(&boards, cx);
+        wait(cx);
+        assert_eq!(spot(&boards, "Rain plan.md", cx), before);
+        assert_eq!(spot(&boards, "Welcome.md", cx), (700.0, 0.0));
+
+        cx.simulate_keystrokes("escape");
+        wait(cx);
+        assert_eq!(spot(&boards, "Rain plan.md", cx), (900.0, 0.0));
+        assert!(!is_looking(&boards, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_change_that_arrives_during_a_save_is_not_lost(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        settle(cx);
+        let before = spot(&boards, "Rain plan.md", cx);
+        write_position(dir.path(), "Welcome.md", 700);
+        let move_card = |cx: &mut VisualTestContext| {
+            drag(&boards, "Rain plan.md", (30., 0.), cx);
+        };
+        arrive_late(&dir, &boards, move_card, cx);
+        wait(cx);
+        assert_eq!(spot(&boards, "Welcome.md", cx), (700.0, 0.0));
+        assert_eq!(
+            spot(&boards, "Rain plan.md", cx),
+            (before.0 + 30.0, before.1)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_change_made_while_a_board_opens_is_not_lost(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        enter(&boards, "Menu", cx);
+        fs::write(dir.path().join("Menu/New.md"), "").unwrap();
+        assert_eq!(names(&boards, cx).len(), 1);
+        wait(cx);
+        assert_eq!(names(&boards, cx).len(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn an_open_board_that_disappears_is_told_and_comes_back(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        enter(&boards, "Menu", cx);
+        let (from, to) = (dir.path().join("Menu"), dir.path().join("Food"));
+        fs::rename(&from, &to).unwrap();
+        look(&boards, cx);
+        wait(cx);
+        assert!(problem(&boards, cx).unwrap().contains("is gone"));
+        assert!(!is_looking(&boards, cx));
+        fs::rename(&to, &from).unwrap();
+        look(&boards, cx);
+        wait(cx);
+        assert_eq!(names(&boards, cx), ["Drinks.md"]);
+    }
+
+    fn until(
+        what: &str,
+        cx: &mut VisualTestContext,
+        is_done: impl Fn(&mut VisualTestContext) -> bool,
+    ) {
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(PAUSE);
+            settle(cx);
+            if is_done(cx) {
+                return;
+            }
+        }
+        panic!("it never happened: {what}");
+    }
+
+    #[gpui_kit::test]
+    fn what_another_program_does_shows_up_on_its_own(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        cx.executor().allow_parking();
+        let root = dir.path().join("Menu");
+        boards.update_in(cx, |boards, window, cx| {
+            boards.root = root.clone();
+            boards.go(Vec::new(), window, cx);
+            boards.watch(window, cx);
+        });
+        until("the board opens", cx, |cx| {
+            names(&boards, cx) == ["Drinks.md"]
+        });
+
+        fs::write(root.join("New.md"), "").unwrap();
+        until("a new note", cx, |cx| names(&boards, cx).len() == 2);
+        write_position(&root, "New.md", 700);
+        until("a move", cx, |cx| {
+            spot(&boards, "New.md", cx) == (700.0, 0.0)
+        });
+
+        let away = dir.path().join("Food");
+        for _ in 0..2 {
+            fs::rename(&root, &away).unwrap();
+            until("the project is gone", cx, |cx| {
+                problem(&boards, cx).is_some()
+            });
+            fs::rename(&away, &root).unwrap();
+            until("the project is back", cx, |cx| {
+                problem(&boards, cx).is_none()
+            });
+            fs::write(root.join("Last.md"), "").unwrap();
+            until("a later note", cx, |cx| names(&boards, cx).len() == 3);
+            fs::remove_file(root.join("Last.md")).unwrap();
+            until("it is deleted", cx, |cx| names(&boards, cx).len() == 2);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn opening_another_project_loses_nothing(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        cx.update(|_, cx| windows::init(None, cx));
+        let before = spot(&boards, "Rain plan.md", cx);
+        drag(&boards, "Rain plan.md", (40., 0.), cx);
+        enter(&boards, "Welcome.md", cx);
+        cx.simulate_input("new ");
+        cx.simulate_keystrokes(windows::OPEN_ANOTHER_KEY);
+        settle(cx);
+        assert_eq!(cx.windows().len(), 2);
+        cx.simulate_input("more ");
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+
+        assert_eq!(cx.windows().len(), 1);
+        let text = fs::read_to_string(dir.path().join("Welcome.md")).unwrap();
+        assert!(text.contains("new more "));
+        let cards = board::read(dir.path()).unwrap();
+        let moved = cards.iter().find(|card| card.name == "Rain plan.md");
+        assert_eq!(moved.unwrap().position, Some((before.0 + 40., before.1)));
+    }
+
+    #[gpui_kit::test]
+    fn the_folder_button_opens_another_project(cx: &mut TestAppContext) {
+        let (_dir, _, cx) = open(cx);
+        cx.update(|_, cx| windows::init(None, cx));
+        cx.update(|window, cx| window.click("open-another", cx));
+        settle(cx);
+        assert_eq!(cx.windows().len(), 2);
+    }
+
+    fn tool(label: &'static str, cx: &mut VisualTestContext) -> Point<Pixels> {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(label).bounds().center()
+        })
+    }
+
+    fn drag_tool(label: &'static str, to: Point<Pixels>, cx: &mut VisualTestContext) {
+        let from = tool(label, cx);
+        cx.update(|window, cx| window.drag(from, to, cx));
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_note_is_dropped_where_it_is_seen_and_ready_to_write(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = shown(&boards, cx);
+        let at = point(px(700.), px(620.));
+        drag_tool("Note", at, cx);
+        cx.simulate_input("Buy ñ");
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        settle(cx);
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Note.md")).unwrap(),
+            "Buy ñ"
+        );
+        let corner = before.0.corner;
+        let expected = (corner.x + 700. - 73. - 150., corner.y + 620. - 44. - 30.);
+        assert_eq!(spot(&boards, "Note.md", cx), expected);
+        let cards = board::read(dir.path()).unwrap();
+        let note = cards.iter().find(|card| card.name == "Note.md").unwrap();
+        assert_eq!((note.position, note.width), (Some(expected), Some(300.)));
+
+        drag(&boards, "Note.md", (10., 5.), cx);
+        settle(cx);
+        assert_eq!(
+            spot(&boards, "Note.md", cx),
+            (expected.0 + 10., expected.1 + 5.)
+        );
+        assert_eq!(shown(&boards, cx).1.len(), before.1.len() + 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_click_creates_in_the_middle_and_a_drop_outside_does_nothing(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let count = names(&boards, cx).len();
+        let at = tool("Board", cx);
+        drag_tool("Board", at + point(px(0.), px(200.)), cx);
+        drag_tool("Note", point(px(500.), px(20.)), cx);
+        assert_eq!(names(&boards, cx).len(), count);
+
+        for _ in 0..2 {
+            cx.simulate_click(at, Modifiers::default());
+            settle(cx);
+        }
+        assert_eq!(names(&boards, cx)[count..], ["Untitled", "Untitled 2"]);
+        assert!(dir.path().join("Untitled 2").is_dir());
+        cx.simulate_keystrokes("enter");
+        enter(&boards, "Untitled 2", cx);
+        assert_eq!(path(&boards, cx), "Untitled 2");
+    }
+
+    #[gpui_kit::test]
+    fn leaving_at_once_does_not_lose_a_new_note(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let from = tool("Note", cx);
+        cx.update(|window, cx| window.drag(from, point(px(700.), px(620.)), cx));
+        double_click(&boards, "Menu", cx);
+        settle(cx);
+        assert_eq!(path(&boards, cx), "Menu");
+        cx.simulate_input("lost?");
+        settle(cx);
+        assert_eq!(fs::read_to_string(dir.path().join("Note.md")).unwrap(), "");
+        go_home(cx);
+        settle(cx);
+        assert_eq!(
+            names(&boards, cx)
+                .iter()
+                .filter(|name| *name == "Note.md")
+                .count(),
+            1
+        );
+    }
+
+    fn wait_for_double_click(cx: &mut VisualTestContext) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        settle(cx);
+    }
+
+    fn click_board_name(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) {
+        let at = grip(boards, name, cx) + point(px(62.), px(84.));
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+    }
+
+    fn click_card(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) {
+        let at = grip(boards, name, cx) + point(px(10.), px(10.));
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_new_board_asks_for_its_name(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        drag_tool("Board", point(px(700.), px(620.)), cx);
+        cx.simulate_input("Música y luces");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert!(dir.path().join("Música y luces").is_dir());
+        assert!(!dir.path().join("Untitled").exists());
+
+        enter(&boards, "Música y luces", cx);
+        assert_eq!(path(&boards, cx), "Música y luces");
+        go_home(cx);
+        settle(cx);
+
+        drag_tool("Board", point(px(700.), px(420.)), cx);
+        cx.simulate_input("what");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(dir.path().join("Untitled").is_dir() && !dir.path().join("what").exists());
+    }
+
+    #[gpui_kit::test]
+    fn a_renamed_board_keeps_what_was_open_inside(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        enter(&boards, "Menu", cx);
+        let drinks = spot(&boards, "Drinks.md", cx);
+        go_home(cx);
+        settle(cx);
+
+        click_board_name(&boards, "Menu", cx);
+        wait_for_double_click(cx);
+        cx.simulate_input("ignored");
+        settle(cx);
+        assert!(dir.path().join("Menu").exists());
+
+        click_board_name(&boards, "Menu", cx);
+        wait_for_double_click(cx);
+        cx.simulate_input("Food");
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        settle(cx);
+        drag(&boards, "Food", (20., 0.), cx);
+        settle(cx);
+        assert!(names(&boards, cx).contains(&"Food".into()));
+        assert!(dir.path().join("Food/Drinks.md").exists());
+
+        enter(&boards, "Food", cx);
+        drag(&boards, "Drinks.md", (30., 10.), cx);
+        enter(&boards, "Drinks.md", cx);
+        cx.simulate_input("cold ");
+        go_home(cx);
+        settle(cx);
+        let inside = dir.path().join("Food");
+        assert_eq!(
+            board::read(&inside).unwrap()[0].position,
+            Some((drinks.0 + 30., drinks.1 + 10.))
+        );
+        let text = fs::read_to_string(inside.join("Drinks.md")).unwrap();
+        assert!(text.contains("cold "));
+        assert!(!dir.path().join("Menu").exists());
+    }
+
+    #[gpui_kit::test]
+    fn a_name_that_cannot_be_used_is_refused(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        for (typed, reason) in [("a/b", "can't"), ("welcome.md", "already exists")] {
+            for _ in 0..2 {
+                click_board_name(&boards, "Menu", cx);
+            }
+            wait_for_double_click(cx);
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            let notice = boards.read_with(cx, |boards, cx| match &boards.page {
+                Page::Board(canvas) => canvas.read(cx).notice(),
+                Page::Problem(_) => None,
+            });
+            assert!(notice.unwrap().contains(reason));
+            assert!(names(&boards, cx).contains(&"Menu".into()));
+        }
+        assert!(dir.path().join("Menu/Drinks.md").exists());
+    }
+
+    #[gpui_kit::test]
+    fn the_selected_card_goes_to_the_trash_with_its_last_changes(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = spot(&boards, "Welcome.md", cx);
+        enter(&boards, "Welcome.md", cx);
+        cx.simulate_input("last ");
+        cx.simulate_keystrokes("backspace escape");
+        drag(&boards, "Welcome.md", (40., 0.), cx);
+        cx.simulate_keystrokes("delete");
+        assert!(!names(&boards, cx).contains(&"Welcome.md".into()));
+        go_home(cx);
+        settle(cx);
+
+        assert!(!names(&boards, cx).contains(&"Welcome.md".into()));
+        assert!(!dir.path().join("Welcome.md").exists());
+        let trashed = board::read_trash(dir.path()).unwrap();
+        assert!(matches!(&trashed[0].content, board::Content::Note(text) if text.contains("last")));
+        board::restore(dir.path(), &trashed[0].id).unwrap();
+        let cards = board::read(dir.path()).unwrap();
+        let card = cards.iter().find(|card| card.name == "Welcome.md").unwrap();
+        assert_eq!(card.position, Some((before.0 + 40., before.1)));
+    }
+
+    #[gpui_kit::test]
+    fn deleting_needs_a_selected_card(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = names(&boards, cx);
+        cx.simulate_keystrokes("delete");
+        click_board_name(&boards, "Menu", cx);
+        cx.simulate_keystrokes("escape delete");
+        click_board_name(&boards, "Menu", cx);
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        cx.simulate_keystrokes("backspace");
+        settle(cx);
+        assert_eq!(names(&boards, cx), before);
+
+        fs::write(dir.path().join(".trash"), "in the way").unwrap();
+        click_board_name(&boards, "Menu", cx);
+        cx.simulate_keystrokes("delete");
+        settle(cx);
+        assert!(names(&boards, cx).contains(&"Menu".into()));
+        assert!(dir.path().join("Menu/Drinks.md").exists());
+    }
+
+    #[gpui_kit::test]
+    fn a_deleted_board_is_not_confused_with_a_new_one(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        enter(&boards, "Menu", cx);
+        click_card(&boards, "Drinks.md", cx);
+        cx.simulate_keystrokes("delete");
+        settle(cx);
+        let path = board::read_trash(dir.path()).unwrap()[0].path.clone();
+        assert_eq!(path, ["Menu"]);
+        go_home(cx);
+        settle(cx);
+        click_board_name(&boards, "Menu", cx);
+        cx.simulate_keystrokes("delete");
+        settle(cx);
+        boards.read_with(cx, |boards, _| assert_eq!(boards.visited.len(), 1));
+    }
+
+    fn delete(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) {
+        click_card(boards, name, cx);
+        cx.simulate_keystrokes("delete");
+        settle(cx);
+    }
+
+    fn click(id: impl Into<ElementId>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        });
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn the_trash_gives_a_board_back_to_its_place(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let menu = spot(&boards, "Menu", cx);
+        delete(&boards, "Menu", cx);
+        click("Trash", cx);
+        click(("restore", 0usize), cx);
+        assert_eq!(spot(&boards, "Menu", cx), menu);
+        assert!(dir.path().join("Menu/Drinks.md").exists());
+        assert!(boards.read_with(cx, |boards, _| boards.trash.is_some()));
+
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        assert!(boards.read_with(cx, |boards, _| boards.trash.is_none()));
+        enter(&boards, "Menu", cx);
+        assert_eq!(names(&boards, cx), ["Drinks.md"]);
+    }
+
+    #[gpui_kit::test]
+    fn deleting_forever_asks_first(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        for name in ["Rain plan.md", "Welcome.md", "Menu"] {
+            delete(&boards, name, cx);
+        }
+        let count = || board::read_trash(dir.path()).unwrap().len();
+        click("Trash", cx);
+        click(("delete-forever", 0usize), cx);
+        assert_eq!(count(), 3);
+        click("cancel", cx);
+        assert_eq!(count(), 3);
+        click(("delete-forever", 0usize), cx);
+        click("ok", cx);
+        let left = board::read_trash(dir.path()).unwrap();
+        assert!(left.iter().all(|card| card.name != "Menu") && left.len() == 2);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        settle(cx);
+        click("empty-trash", cx);
+        assert_eq!(count(), 2);
+        click("ok", cx);
+        assert_eq!(count(), 0);
+        assert!(boards.read_with(cx, |boards, _| boards.trash.is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn the_trash_closes_with_its_button_and_escape(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        let is_open =
+            |cx: &mut VisualTestContext| boards.read_with(cx, |boards, _| boards.trash.is_some());
+        click("Trash", cx);
+        assert!(is_open(cx));
+        click("Trash", cx);
+        assert!(!is_open(cx));
+        click("Trash", cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(cx));
+        enter(&boards, "Menu", cx);
+        click("Trash", cx);
+        go_home(cx);
+        assert!(!is_open(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_zoomed_board_places_and_names_at_its_own_size(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        cx.simulate_event(ScrollEvent {
+            position: point(px(300.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-150.))),
+            modifiers: Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let (view, _) = shown(&boards, cx);
+        assert!(view.zoom < 0.8);
+        drag_tool("Board", point(px(700.), px(620.)), cx);
+        let expected = view.to_canvas(Spot {
+            x: 700. - 73.,
+            y: 620. - 44.,
+        });
+        let expected = ((expected.x - 72.).round(), (expected.y - 40.).round());
+        assert_eq!(spot(&boards, "Untitled", cx), expected);
+
+        let height = cx.update(|window, _| window.find("board-name").bounds().size.height);
+        let line = 20. * view.zoom as f32;
+        assert!((f32::from(height) - line).abs() < 1., "{height:?} {line}");
+    }
+
+    #[gpui_kit::test]
+    fn a_long_name_is_shown_and_edited_whole(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let long = "Menu for the summer garden party";
+        let start = |boards: &Entity<Boards>, name: &str, x: f32, cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                let at = grip(boards, name, cx) + point(px(x), px(84.));
+                cx.simulate_click(at, Modifiers::default());
+                settle(cx);
+                wait_for_double_click(cx);
+            }
+        };
+        let field = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.find("board-name").bounds()
+            })
+        };
+        start(&boards, "Menu", 62., cx);
+        let short = field(cx);
+        cx.simulate_input(long);
+        let whole = field(cx);
+        assert!(short.size.width < px(144.) && whole.size.width > px(144.));
+        assert!((whole.center().x - short.center().x).abs() < px(1.));
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert!(dir.path().join(long).is_dir());
+
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        settle(cx);
+        start(&boards, long, 144., cx);
+        assert_eq!(field(cx).size.width, whole.size.width);
+    }
+
+    fn layout(dir: &TempDir) -> String {
+        fs::read_to_string(dir.path().join("board.json")).unwrap()
+    }
+
+    fn keys(keys: &str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(keys);
+        settle(cx);
+    }
+
+    fn notice(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> Option<SharedString> {
+        boards.read_with(cx, |boards, cx| match &boards.page {
+            Page::Board(canvas) => canvas.read(cx).notice(),
+            Page::Problem(problem) => panic!("{problem}"),
+        })
+    }
+
+    #[gpui_kit::test]
+    fn undoing_leaves_the_board_as_it_was(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let mut seen = vec![(layout(&dir), shown(&boards, cx))];
+        let after = |cx: &mut VisualTestContext| {
+            settle(cx);
+            (layout(&dir), shown(&boards, cx))
+        };
+        drag(&boards, "Welcome.md", (40., 15.), cx);
+        seen.push(after(cx));
+        let corner = grip(&boards, "Guest list.md", cx) + point(px(289.), px(40.));
+        cx.update(|window, cx| window.drag(corner, corner + point(px(-50.), px(0.)), cx));
+        seen.push(after(cx));
+        delete(&boards, "Menu", cx);
+        seen.push(after(cx));
+        assert!(seen.windows(2).all(|pair| pair[0].0 != pair[1].0));
+
+        for one_by_one in [true, false] {
+            if one_by_one {
+                for state in seen.iter().rev().skip(1) {
+                    keys("secondary-z", cx);
+                    assert_eq!(&after(cx), state);
+                }
+                for state in seen.iter().skip(1) {
+                    keys("secondary-shift-z", cx);
+                    assert_eq!(&after(cx), state);
+                }
+            } else {
+                keys("secondary-z secondary-z secondary-z", cx);
+                assert_eq!(after(cx), seen[0]);
+            }
+        }
+        assert!(dir.path().join("Menu/Drinks.md").exists());
+        assert!(board::read_trash(dir.path()).unwrap().is_empty());
+        assert_eq!(notice(&boards, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn several_deleted_cards_come_back_together(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = (layout(&dir), shown(&boards, cx));
+        click_card(&boards, "Rain plan.md", cx);
+        keys("secondary-a delete", cx);
+        assert!(names(&boards, cx).is_empty());
+        keys("secondary-z", cx);
+        assert_eq!((layout(&dir), shown(&boards, cx)), before);
+        keys("secondary-y", cx);
+        assert!(names(&boards, cx).is_empty());
+        assert_eq!(board::read_trash(dir.path()).unwrap().len(), 7);
+    }
+
+    #[gpui_kit::test]
+    fn the_text_of_an_undone_note_is_in_the_trash(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = layout(&dir);
+        drag_tool("Note", point(px(700.), px(620.)), cx);
+        cx.simulate_input("Do not lose me");
+        keys("escape", cx);
+        let created = layout(&dir);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        assert!(!names(&boards, cx).contains(&"Note.md".into()));
+        let trashed = board::read_trash(dir.path()).unwrap();
+        assert_eq!(
+            trashed[0].content,
+            board::Content::Note("Do not lose me".into())
+        );
+        keys("secondary-shift-z", cx);
+        assert_eq!(layout(&dir), created);
+        let text = fs::read_to_string(dir.path().join("Note.md")).unwrap();
+        assert_eq!(text, "Do not lose me");
+        assert!(names(&boards, cx).contains(&"Note.md".into()));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_board_and_its_name_are_undone_in_order(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = layout(&dir);
+        drag_tool("Board", point(px(700.), px(620.)), cx);
+        cx.simulate_input("Food");
+        keys("enter", cx);
+        drag(&boards, "Food", (30., 0.), cx);
+        settle(cx);
+        let after = layout(&dir);
+        cx.simulate_keystrokes("secondary-z secondary-z");
+        settle(cx);
+        assert!(dir.path().join("Untitled").is_dir() && !dir.path().join("Food").exists());
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        assert!(!dir.path().join("Untitled").exists());
+        keys("secondary-y secondary-y secondary-y", cx);
+        assert_eq!(layout(&dir), after);
+        assert!(names(&boards, cx).contains(&"Food".into()));
+        enter(&boards, "Food", cx);
+        assert_eq!(path(&boards, cx), "Food");
+    }
+
+    #[gpui_kit::test]
+    fn what_cannot_be_undone_is_told_and_the_rest_still_can(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let start = spot(&boards, "Menu", cx);
+        drag(&boards, "Menu", (30., 0.), cx);
+        click_board_name(&boards, "Menu", cx);
+        click_board_name(&boards, "Menu", cx);
+        wait_for_double_click(cx);
+        cx.simulate_input("Food");
+        keys("enter", cx);
+        fs::create_dir(dir.path().join("Menu")).unwrap();
+        keys("secondary-z", cx);
+        assert!(notice(&boards, cx).unwrap().contains("already exists"));
+        assert!(dir.path().join("Food/Drinks.md").exists());
+        keys("secondary-z", cx);
+        assert_eq!(spot(&boards, "Food", cx), start);
+        assert_eq!(notice(&boards, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_card_whose_name_is_taken_comes_back_with_another(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let start = spot(&boards, "Welcome.md", cx);
+        drag(&boards, "Welcome.md", (30., 0.), cx);
+        delete(&boards, "Welcome.md", cx);
+        fs::write(dir.path().join("Welcome.md"), "theirs").unwrap();
+        keys("secondary-z", cx);
+        let name = "Welcome (restored).md";
+        assert!(notice(&boards, cx).unwrap().contains(name));
+        keys("secondary-z", cx);
+        assert_eq!(spot(&boards, name, cx), start);
+        let text = fs::read_to_string(dir.path().join("Welcome.md")).unwrap();
+        assert_eq!(text, "theirs");
+    }
+
+    #[gpui_kit::test]
+    fn a_card_restored_from_the_trash_is_not_restored_twice(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        delete(&boards, "Menu", cx);
+        click("Trash", cx);
+        click(("restore", 0usize), cx);
+        let restored = layout(&dir);
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        keys("secondary-z", cx);
+        assert!(
+            notice(&boards, cx)
+                .unwrap()
+                .contains("no longer in the trash")
+        );
+        assert_eq!(layout(&dir), restored);
+        let menus = names(&boards, cx);
+        assert_eq!(menus.iter().filter(|name| *name == "Menu").count(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_history_ends_when_the_board_is_left(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        drag(&boards, "Welcome.md", (30., 0.), cx);
+        settle(cx);
+        let moved = layout(&dir);
+        enter(&boards, "Menu", cx);
+        drag(&boards, "Drinks.md", (30., 0.), cx);
+        go_home(cx);
+        settle(cx);
+        click_card(&boards, "Rain plan.md", cx);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), moved);
+    }
+
+    #[gpui_kit::test]
+    fn the_buttons_undo_and_redo(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = layout(&dir);
+        click("undo", cx);
+        assert_eq!(layout(&dir), before);
+        click_board_name(&boards, "Menu", cx);
+        click_board_name(&boards, "Menu", cx);
+        wait_for_double_click(cx);
+        cx.simulate_input("Food");
+        keys("enter", cx);
+        click("undo", cx);
+        assert_eq!(layout(&dir), before);
+        assert!(dir.path().join("Menu/Drinks.md").exists());
+        click("redo", cx);
+        assert!(dir.path().join("Food/Drinks.md").exists());
+        click("redo", cx);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+    }
+
+    #[gpui_kit::test]
+    fn the_shortcuts_work_after_closing_the_trash(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = layout(&dir);
+        for close in ["escape", "button"] {
+            delete(&boards, "Menu", cx);
+            click("Trash", cx);
+            if close == "escape" {
+                keys("escape", cx);
+            } else {
+                click("Trash", cx);
+            }
+            keys("secondary-z", cx);
+            assert_eq!(layout(&dir), before, "{close}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn both_redo_shortcuts_work_in_a_note(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        cx.update(|_, cx| windows::init(None, cx));
+        let read = || fs::read_to_string(dir.path().join("Welcome.md")).unwrap();
+        for redo in ["secondary-shift-z", "secondary-y"] {
+            enter(&boards, "Welcome.md", cx);
+            let before = read();
+            cx.simulate_input("#");
+            keys("secondary-z escape", cx);
+            assert_eq!(read(), before);
+            enter(&boards, "Welcome.md", cx);
+            cx.simulate_input("#");
+            keys("secondary-z", cx);
+            keys(redo, cx);
+            keys("escape", cx);
+            assert_eq!(read().matches('#').count(), before.matches('#').count() + 1);
+        }
+    }
+}

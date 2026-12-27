@@ -1,0 +1,174 @@
+use gpui_kit::component::{ActiveTheme, Theme};
+use gpui_kit::*;
+
+pub struct Palette {
+    pub page: Hsla,
+    pub side: Hsla,
+    pub panel: Hsla,
+    pub text: Hsla,
+    pub muted: Hsla,
+    pub rule: Hsla,
+    pub button: Hsla,
+    pub button_edge: Hsla,
+    pub hover: Hsla,
+    pub error: Hsla,
+    pub canvas: Hsla,
+    pub focus: Hsla,
+    pub shade: Hsla,
+    pub subtle: Hsla,
+    pub tool_paper: Hsla,
+    pub tool_mark: Hsla,
+    pub tool_name: Hsla,
+    pub tool_rule: Hsla,
+    pub tool_shadow: Hsla,
+    pub tool_lift: Hsla,
+    pub tint: Hsla,
+    pub can: Hsla,
+    pub can_shade: Hsla,
+    pub box_fill: Hsla,
+    pub box_edge: Hsla,
+}
+
+pub const BOARD: u32 = 0xa6dba0;
+const BOARD_INK: u32 = 0x25402a;
+const DARK: f32 = 0.179;
+pub const LOGO: u32 = 0x5882f8;
+pub const CLOSE: u32 = 0xc42b1c;
+const PRIMARY: u32 = 0x4169e1;
+const PRIMARY_HOVER: u32 = 0x3559c7;
+const FOCUS: u32 = 0x4b9cf5;
+const DANGER: u32 = 0xe04a4a;
+const DANGER_HOVER: u32 = 0xc93d3d;
+
+pub fn palette(cx: &App) -> Palette {
+    if cx.theme().is_dark() {
+        Palette {
+            page: rgb(0x1d1d1d).into(),
+            side: rgb(0x282828).into(),
+            panel: rgb(0x282828).into(),
+            text: rgb(0xf2f2f2).into(),
+            muted: rgb(0xbcbcbc).into(),
+            rule: rgb(0x3d3d3d).into(),
+            button: rgb(0x3d3d3d).into(),
+            button_edge: rgb(0x4e4e4e).into(),
+            hover: rgba(0xffffff14).into(),
+            error: rgb(0xfb7051).into(),
+            canvas: rgb(0x1d1d1d).into(),
+            focus: rgb(FOCUS).into(),
+            shade: black(),
+            subtle: rgb(0x808080).into(),
+            tool_paper: rgb(0x3d3d3d).into(),
+            tool_mark: rgb(0xe6e6e6).into(),
+            tool_name: rgba(0xffffff80).into(),
+            tool_rule: rgba(0xffffff14).into(),
+            tool_shadow: rgba(0x00000040).into(),
+            tool_lift: rgba(0x00000033).into(),
+            tint: rgba(0x0000001f).into(),
+            can: rgb(0x4d4d4d).into(),
+            can_shade: rgb(0x333333).into(),
+            box_fill: rgba(0xc8c8dc14).into(),
+            box_edge: rgba(0xc8c8dccc).into(),
+        }
+    } else {
+        Palette {
+            page: rgb(0xffffff).into(),
+            side: rgb(0xebedee).into(),
+            panel: rgb(0xf7f8f9).into(),
+            text: rgb(0x323b4a).into(),
+            muted: rgb(0x5f6672).into(),
+            rule: rgb(0xe3e5e8).into(),
+            button: rgb(0xffffff).into(),
+            button_edge: rgb(0xd5d9de).into(),
+            hover: rgba(0x0000000f).into(),
+            error: rgb(0xc2410c).into(),
+            canvas: rgb(0xebedee).into(),
+            focus: rgb(FOCUS).into(),
+            shade: rgb(0x1b2536).into(),
+            subtle: rgb(0x8d929a).into(),
+            tool_paper: white(),
+            tool_mark: rgb(0x48505e).into(),
+            tool_name: rgba(0x00000099).into(),
+            tool_rule: rgba(0x00000014).into(),
+            tool_shadow: rgba(0x333d4e4d).into(),
+            tool_lift: rgba(0x333d4e33).into(),
+            tint: rgba(0x0000000a).into(),
+            can: rgb(0xbbbec3).into(),
+            can_shade: rgb(0xa3a7ae).into(),
+            box_fill: rgba(0x0059dc14).into(),
+            box_edge: rgba(0x0059dccc).into(),
+        }
+    }
+}
+
+pub fn ink_on(color: u32) -> Hsla {
+    let light = |shift: u32| {
+        let part = ((color >> shift) & 0xff) as f32 / 255.;
+        if part <= 0.04045 {
+            part / 12.92
+        } else {
+            ((part + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    if 0.2126 * light(16) + 0.7152 * light(8) + 0.0722 * light(0) < DARK {
+        white()
+    } else {
+        rgb(BOARD_INK).into()
+    }
+}
+
+pub fn follow_system(window: &mut Window, cx: &mut App) {
+    apply(window, cx);
+    window.observe_window_appearance(apply).detach();
+}
+
+fn apply(window: &mut Window, cx: &mut App) {
+    Theme::sync_system_appearance(Some(window), cx);
+    let palette = palette(cx);
+    let is_dark = cx.theme().is_dark();
+    Theme::update(cx, |theme| {
+        theme.radius = px(5.);
+        let (surface, canvas) = if is_dark {
+            (palette.side, palette.page)
+        } else {
+            (palette.page, palette.side)
+        };
+        let colors = &mut theme.colors;
+        colors.background = surface;
+        colors.popover = surface;
+        colors.muted = canvas;
+        colors.foreground = palette.text;
+        colors.popover_foreground = palette.text;
+        colors.caret = palette.text;
+        colors.muted_foreground = palette.muted;
+        colors.border = palette.rule;
+        colors.input = palette.button_edge;
+        colors.secondary = if is_dark {
+            palette.button
+        } else {
+            rgb(0xf1f2f4).into()
+        };
+        colors.secondary_foreground = palette.text;
+        colors.accent = if is_dark {
+            rgb(0x333333)
+        } else {
+            rgb(0xf1f2f4)
+        }
+        .into();
+        colors.accent_foreground = palette.text;
+        colors.ring = rgb(FOCUS).into();
+        colors.danger = rgb(DANGER).into();
+        colors.danger_foreground = white();
+        colors.button = palette.button;
+        colors.button_foreground = palette.text;
+        colors.button_hover = palette.button.blend(palette.hover);
+        colors.button_active = colors.button_hover;
+        colors.button_danger = rgb(DANGER).into();
+        colors.button_danger_foreground = white();
+        colors.button_danger_hover = rgb(DANGER_HOVER).into();
+        colors.button_danger_active = rgb(DANGER_HOVER).into();
+        colors.button_primary = rgb(PRIMARY).into();
+        colors.button_primary_foreground = white();
+        colors.button_primary_hover = rgb(PRIMARY_HOVER).into();
+        colors.button_primary_active = rgb(PRIMARY_HOVER).into();
+    });
+}

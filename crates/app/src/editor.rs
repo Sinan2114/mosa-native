@@ -8,14 +8,14 @@ use gpui_kit::*;
 
 use crate::format::{Format, Look};
 use crate::note::{LINE_HEIGHT, TEXT_SIZE, style};
-use crate::saver::Saver;
+use crate::saver::{File, Saver};
 
 const PAUSE: Duration = Duration::from_millis(500);
 const NO_LIMIT: usize = 1_000_000;
 const FIELD_SIZE: Size = Size::XSmall;
 
 pub struct Editor {
-    name: String,
+    file: File,
     field: Entity<TextareaState>,
     saver: Entity<Saver>,
     pause: Option<Task<()>>,
@@ -24,7 +24,7 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(
-        name: String,
+        file: File,
         text: &str,
         fixed_height: bool,
         saver: Entity<Saver>,
@@ -46,7 +46,7 @@ impl Editor {
             }
         });
         let this = Self {
-            name,
+            file,
             field,
             saver,
             pause: None,
@@ -68,8 +68,17 @@ impl Editor {
         self.pause = None;
         let text = self.text(cx);
         self.saver.update(cx, |saver, cx| {
-            saver.save_text(&self.name, text, window, cx);
+            saver.save_text(&self.file, text, window, cx);
         });
+    }
+
+    pub fn content_height(&self, cx: &App) -> f64 {
+        self.field.read(cx).content_height_f64()
+    }
+
+    pub fn grow(&self, cx: &mut Context<Self>) {
+        self.field
+            .update(cx, |field, cx| field.set_auto_grow(1, NO_LIMIT, cx));
     }
 
     pub fn side_padding() -> Pixels {

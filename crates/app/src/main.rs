@@ -1,37 +1,79 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod boards;
 mod canvas;
+mod create;
 mod editor;
 mod format;
 mod geometry;
+mod history;
+mod icons;
+mod instructions;
 mod note;
+mod picture;
+mod recent;
 mod saver;
+mod single;
 mod start;
+mod theme;
+mod toolbar;
+mod trash;
+mod watcher;
+mod windows;
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{PathBuf, absolute};
 
 use gpui_kit::*;
 
-use start::Start;
+use crate::single::Copy;
 
 fn main() {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == picture::COMMAND)
+    {
+        return picture::run();
+    }
     let folder = env::args_os().nth(1).map(PathBuf::from);
+    let folder = folder.map(|folder| absolute(&folder).unwrap_or(folder));
+    let requests = match single::default_name().map(|name| single::start(&name, folder.as_deref()))
+    {
+        Some(Ok(Copy::Second)) => return,
+        Some(Ok(Copy::First(requests))) => Some(requests),
+        Some(Err(error)) => {
+            eprintln!("Could not check if Mosa Native is already open: {error}");
+            None
+        }
+        None => None,
+    };
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let options = WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Mosa Native".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| Start::new(folder, window, cx))
+            windows::init(recent::default_file(), cx);
+            cx.spawn(async move |cx| {
+                show(folder, cx).await;
+                let Some(requests) = requests else {
+                    return;
+                };
+                while let Ok(mut request) = requests.recv().await {
+                    show(request.folder.take(), cx).await;
+                    request.answer();
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
         });
+}
+
+async fn show(folder: Option<PathBuf>, cx: &mut AsyncApp) {
+    let problem = match folder {
+        Some(folder) => match windows::open_folder(folder, cx).await {
+            Ok(()) => return,
+            Err(problem) => Some(problem),
+        },
+        None => None,
+    };
+    cx.update(|cx| windows::open_start(problem, cx));
 }
