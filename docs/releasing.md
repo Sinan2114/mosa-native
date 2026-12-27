@@ -1,0 +1,18 @@
+# Publishing a version
+
+1. In a pull request to `dev`, set the new `version` in `crates/app/Cargo.toml` and run
+   `cargo build`, so `Cargo.lock` changes too.
+2. Merge `dev` into `main` with a pull request and a merge commit.
+3. Tag that commit of `main` with the same version and push the tag:
+
+   ```sh
+   git fetch origin
+   git tag v0.1.0 origin/main
+   git push origin v0.1.0
+   ```
+
+4. The [Release workflow](../.github/workflows/release.yml) runs the tests, builds the app and
+   leaves a draft release with the download for Windows. It stops if the tag is not in `main`
+   or is not the version of the app.
+5. In the draft, write the title (`v0.1.0 · Name`), what the version is about, and a "What's new"
+   list. Download the `.zip`, open the app and a copy of a board, and then publish it.

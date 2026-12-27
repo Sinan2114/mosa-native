@@ -10,6 +10,21 @@ account, no database, no cloud.
 
 > **Status:** early. You can open a board, move its cards and edit its notes.
 
+## Download
+
+For Windows 10 or 11, 64 bits:
+
+1. Download `mosa-native-windows-x64.zip` from the
+   [latest version](https://github.com/esteban-abanto-2709/mosa-native/releases).
+2. Extract it and open `mosa-native.exe`. There is nothing to install.
+
+The app is not signed, so Windows may warn about an unknown publisher the first time. To open
+it, choose **More info** and then **Run anyway**. Each download is built on GitHub from the
+code of its version.
+
+On other systems, [run it from the code](#run-it-from-the-code). It has only been tried on
+Windows.
+
 ## First goal: version 0.1
 
 - Open a folder and see its notes on a canvas.
@@ -68,7 +83,7 @@ stays as plain text.
 | -------------- | ------------------------------------------------- |
 | `crates/app`   | The app: window, canvas and mouse                 |
 | `crates/board` | Reads and saves boards, without any interface     |
-| `docs`         | Images for this page                              |
+| `docs`         | How to publish a version, and images              |
 | `examples`     | A small board to try the app and to run the tests |
 | `target`       | What Cargo builds. It is created on its own       |
 
