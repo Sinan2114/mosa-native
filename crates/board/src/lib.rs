@@ -2,9 +2,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::io::Write;
 use std::path::Path;
+use std::process;
+use std::thread;
+use std::time::Duration;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 const LAYOUT_FILE: &str = "board.json";
@@ -23,6 +27,13 @@ pub struct Card {
 pub enum Content {
     Note(String),
     Other,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Move {
+    pub name: String,
+    pub x: i64,
+    pub y: i64,
 }
 
 #[derive(Debug)]
@@ -82,6 +93,14 @@ pub fn read(dir: &Path) -> Result<Vec<Card>, Error> {
     Ok(found.into_iter().map(|(_, card)| card).collect())
 }
 
+pub fn save_moves(dir: &Path, moves: &[Move]) -> Result<(), Error> {
+    let mut layout = Layout::read(dir)?;
+    for moved in moves {
+        layout.place(dir, moved);
+    }
+    layout.write(dir)
+}
+
 fn read_content(path: &Path, name: &str) -> Content {
     if !path.is_file() || !name.to_lowercase().ends_with(".md") {
         return Content::Other;
@@ -102,6 +121,7 @@ fn entry_name(entry: &Value) -> Option<String> {
 
 struct Layout {
     root: Map<String, Value>,
+    ends_with_newline: bool,
 }
 
 impl Layout {
@@ -119,7 +139,10 @@ impl Layout {
         if root.get("cards").is_some_and(|cards| !cards.is_array()) {
             return Err(Error::Damaged("\"cards\" is not a list".into()));
         }
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            ends_with_newline: bytes.ends_with(b"\n"),
+        })
     }
 
     fn cards(&self) -> &[Value] {
@@ -128,4 +151,51 @@ impl Layout {
             .and_then(Value::as_array)
             .map_or(&[], Vec::as_slice)
     }
+
+    fn place(&mut self, dir: &Path, moved: &Move) {
+        let name = normalized(&moved.name);
+        let cards = self.root.entry("cards").or_insert_with(|| json!([]));
+        let Some(cards) = cards.as_array_mut() else {
+            return;
+        };
+        let entry = cards
+            .iter_mut()
+            .find(|entry| entry_name(entry).as_ref() == Some(&name));
+        if let Some(entry) = entry {
+            entry["x"] = moved.x.into();
+            entry["y"] = moved.y.into();
+        } else if dir.join(&moved.name).exists() {
+            cards.push(json!({ "name": name, "x": moved.x, "y": moved.y }));
+        }
+    }
+
+    fn write(&self, dir: &Path) -> Result<(), Error> {
+        let mut bytes = serde_json::to_vec_pretty(&self.root).map_err(io::Error::from)?;
+        if self.ends_with_newline {
+            bytes.push(b'\n');
+        }
+        let temporary = dir.join(format!(".{LAYOUT_FILE}.{}.tmp", process::id()));
+        let written = fs::File::create(&temporary)
+            .and_then(|mut file| {
+                file.write_all(&bytes)?;
+                file.sync_all()
+            })
+            .and_then(|()| replace(&temporary, &dir.join(LAYOUT_FILE)));
+        if written.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        Ok(written?)
+    }
+}
+
+fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 0..10 {
+        match fs::rename(from, to) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+    fs::rename(from, to)
 }
