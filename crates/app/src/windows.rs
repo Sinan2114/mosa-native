@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use board::Card;
+use gpui_kit::base::input::Redo;
 use gpui_kit::*;
 
 use crate::boards::{Boards, is_missing};
@@ -39,7 +40,10 @@ pub fn init(recent_file: Option<PathBuf>, cx: &mut App) {
         projects: Vec::new(),
         start: StartWindow::Closed,
     });
-    cx.bind_keys([KeyBinding::new(OPEN_ANOTHER_KEY, OpenAnother, None)]);
+    cx.bind_keys([
+        KeyBinding::new(OPEN_ANOTHER_KEY, OpenAnother, None),
+        KeyBinding::new("ctrl-shift-z", Redo, Some("Input")),
+    ]);
     cx.on_action(|_: &OpenAnother, cx| open_start(None, cx));
 }
 

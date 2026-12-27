@@ -3,7 +3,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Board, Card, Content, Error, Height, Move};
+use board::{Board, Card, Content, Error, Height, Move, Place, Removed};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
@@ -11,9 +11,11 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::boards::is_missing;
 use crate::editor::Editor;
 use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot};
+use crate::history::{Gone, History, Moved, Seat, Step, Way};
 use crate::icons::Glyph;
 use crate::note::{LINE_HEIGHT, TEXT_SIZE, draw_line};
 use crate::saver::{File, Saver};
@@ -57,6 +59,7 @@ struct Placed {
     width: f64,
     height: Option<f64>,
     drawn_height: f64,
+    place: Place,
 }
 
 struct BoardLook {
@@ -67,6 +70,7 @@ struct BoardLook {
 
 impl Placed {
     fn new(card: Card) -> Self {
+        let place = Place::of(&card);
         let mut look = None;
         let (text, is_note) = match card.content {
             Content::Note(text) => {
@@ -102,6 +106,7 @@ impl Placed {
             width,
             height,
             drawn_height: 0.0,
+            place,
         };
         placed.set_text(text);
         placed
@@ -113,6 +118,22 @@ impl Placed {
             self.lines = Format::new(shown).lines(shown);
         }
         self.text = text;
+    }
+
+    fn seat(&self) -> Seat {
+        Seat {
+            spot: self.spot,
+            place: self.place,
+        }
+    }
+
+    fn sit(&mut self, seat: Seat) {
+        self.spot = seat.spot;
+        self.place = seat.place;
+        if self.look.is_none() {
+            self.width = seat.place.width.unwrap_or(CARD_WIDTH);
+            self.height = seat.place.height;
+        }
     }
 
     fn text_height(&self) -> Option<f64> {
@@ -168,6 +189,8 @@ pub struct RenamedBoard {
     pub before: PathBuf,
     pub after: PathBuf,
 }
+
+type Restoring = (Vec<(Gone, Result<String, Error>)>, Result<Vec<Card>, Error>);
 
 struct Drag {
     from: Spot,
@@ -231,6 +254,7 @@ pub struct Canvas {
     may_name: bool,
     naming_soon: Option<Task<()>>,
     saver: Entity<Saver>,
+    history: History,
 }
 
 impl Canvas {
@@ -267,6 +291,7 @@ impl Canvas {
             may_name: false,
             naming_soon: None,
             saver,
+            history: History::default(),
         }
     }
 
@@ -275,6 +300,25 @@ impl Canvas {
         self.drop_drag(window, cx);
         self.stop_editing(window, cx);
         self.selected.clear();
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+    }
+
+    pub fn can_travel(&self, way: Way) -> bool {
+        self.history.can(way)
+    }
+
+    pub fn click_travel(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_drag(window, cx);
+        self.stop_editing(window, cx);
+        self.focus(window, cx);
+        self.travel(way, window, cx);
+    }
+
+    pub fn forget(&mut self) {
+        self.history.clear();
     }
 
     pub fn zoom(&self) -> f64 {
@@ -307,11 +351,22 @@ impl Canvas {
             Kind::Board => board::create_board(&folder, x, y),
         };
         let done = move |created: Result<Card, Error>, window: &mut Window, cx: &mut App| {
-            let _ = this.update(cx, |this, cx| match created {
-                Ok(card) => this.created(card, window, cx),
-                Err(error) => this.warn(format!("The card could not be created: {error}"), cx),
+            let _ = this.update(cx, |this, cx| {
+                let step = match created {
+                    Ok(card) => {
+                        let step = Step::Trash(vec![card.name.clone()]);
+                        this.created(card, window, cx);
+                        Some(step)
+                    }
+                    Err(error) => {
+                        this.warn(format!("The card could not be created: {error}"), cx);
+                        None
+                    }
+                };
+                this.finish(None, step, window, cx);
             });
         };
+        self.history.start();
         self.saver
             .update(cx, |saver, cx| saver.run(work, done, window, cx));
     }
@@ -343,12 +398,16 @@ impl Canvas {
         if self.drag.is_some() || self.is_occupied() {
             return;
         }
+        let places: Vec<_> = cards.iter().map(Place::of).collect();
         let spots: HashMap<_, _> = self.cards.iter().map(|c| (&c.name, c.spot)).collect();
         for card in &mut cards {
             let shown = spots.get(&card.name).map(|spot| (spot.x, spot.y));
             card.position = card.position.or(shown);
         }
         self.cards = arrange(cards, self.view, window.viewport_size());
+        for (card, place) in self.cards.iter_mut().zip(places) {
+            card.place = place;
+        }
         cx.notify();
     }
 
@@ -490,10 +549,20 @@ impl Canvas {
         if self.is_occupied() {
             return;
         }
-        if *modifiers == Modifiers::secondary_key(cx) && key == "a" {
-            self.selected = self.cards.iter().map(|card| card.name.clone()).collect();
-            cx.notify();
-            return;
+        let secondary = Modifiers::secondary_key(cx);
+        let shifted = Modifiers {
+            shift: true,
+            ..secondary
+        };
+        match key.as_str() {
+            "a" if *modifiers == secondary => {
+                self.selected = self.cards.iter().map(|card| card.name.clone()).collect();
+                cx.notify();
+            }
+            "z" if *modifiers == secondary => self.travel(Way::Undo, window, cx),
+            "z" if *modifiers == shifted => self.travel(Way::Redo, window, cx),
+            "y" if *modifiers == secondary => self.travel(Way::Redo, window, cx),
+            _ => {}
         }
         let is_shifted = *modifiers == Modifiers::shift();
         if modifiers.modified() && !is_shifted {
@@ -520,11 +589,96 @@ impl Canvas {
         if self.drag.is_some() {
             return;
         }
+        let mut moved = Vec::new();
         for (index, spot) in self.selected_spots() {
             self.cards[index].spot = spot.moved(dx, dy);
-            self.save_card(index, None, None, window, cx);
+            moved.push(self.save_card(index, spot, None, None, window, cx));
+        }
+        if !moved.is_empty() {
+            self.history.record(Step::Move(moved));
         }
         cx.notify();
+    }
+
+    fn travel(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_some() || self.is_occupied() {
+            return;
+        }
+        self.waits_for_new = false;
+        let Some(step) = self.history.take(way) else {
+            return;
+        };
+        self.notice = None;
+        match step {
+            Step::Move(moved) => self.put_back(moved, way, window, cx),
+            Step::Rename { from, to } => self.send_name(from, to, Some(way), window, cx),
+            Step::Trash(names) if self.has_conflict(&names, cx) => {
+                self.history.keep(way, Step::Trash(names));
+            }
+            Step::Trash(names) => self.trash(names, Some(way), window, cx),
+            Step::Restore(gone) => self.bring_back(gone, way, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn finish(
+        &mut self,
+        way: Option<Way>,
+        step: Option<Step>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.history.finish(way, step);
+        while let Some(way) = self.history.next() {
+            self.travel(way, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn put_back(
+        &mut self,
+        moved: Vec<Moved>,
+        way: Way,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for Moved { name, to, .. } in &moved {
+            if let Some(card) = self.cards.iter_mut().find(|card| card.name == *name) {
+                card.sit(*to);
+            }
+        }
+        let shifts: Vec<_> = moved.iter().map(Moved::shift).collect();
+        let (folder, this) = (self.folder.clone(), cx.weak_entity());
+        let work = move || board::shift(&folder, &shifts);
+        let done = move |result: Result<(), Error>, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let step = match result {
+                    Ok(()) => Some(Step::Move(moved.into_iter().map(Moved::back).collect())),
+                    Err(error) => {
+                        this.refuse(&moved);
+                        let verb = match way {
+                            Way::Undo => "undo",
+                            Way::Redo => "redo",
+                        };
+                        this.warn(format!("Couldn't {verb}: {error}"), cx);
+                        None
+                    }
+                };
+                this.finish(Some(way), step, window, cx);
+            });
+        };
+        self.history.start();
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+    }
+
+    fn refuse(&mut self, moved: &[Moved]) {
+        for Moved { name, from, to } in moved {
+            let mut cards = self.cards.iter_mut();
+            if let Some(card) = cards.find(|card| card.name == *name && card.seat() == *to) {
+                card.sit(*from);
+            }
+        }
     }
 
     fn selected_spots(&self) -> Vec<(usize, Spot)> {
@@ -536,14 +690,15 @@ impl Canvas {
     }
 
     fn save_card(
-        &self,
+        &mut self,
         index: usize,
+        from: Spot,
         width: Option<f64>,
         height: Option<Height>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let card = &self.cards[index];
+    ) -> Moved {
+        let card = &mut self.cards[index];
         let moved = Move {
             name: card.name.clone(),
             x: card.spot.x as i64,
@@ -551,56 +706,179 @@ impl Canvas {
             width: width.map(|width| width as i64),
             height,
         };
+        let before = Seat {
+            spot: from,
+            place: card.place,
+        };
+        card.place = Place {
+            position: Some((moved.x as f64, moved.y as f64)),
+            width: moved.width.map(|width| width as f64).or(card.place.width),
+            height: match height {
+                Some(Height::Fixed(height)) => Some(height as f64),
+                Some(Height::Auto) => None,
+                None => card.place.height,
+            },
+        };
+        let step = Moved {
+            name: card.name.clone(),
+            from: card.seat(),
+            to: before,
+        };
         self.saver.update(cx, |saver, cx| {
             saver.save_move(&self.folder, moved, window, cx)
         });
+        step
     }
 
     fn trash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_drag(window, cx);
-        let is_chosen = |card: &Placed| {
+        let is_chosen = |card: &&Placed| {
             let is_renaming = card.look.is_some() && card.text != card.name;
             self.selected.contains(&card.name) && !is_renaming
         };
-        let saver = self.saver.read(cx);
-        let has_conflict = self
-            .cards
-            .iter()
-            .any(|card| is_chosen(card) && saver.has_conflict_in(&self.folder.join(&card.name)));
-        if has_conflict {
-            self.warn("Choose first which version of the note stays.".into(), cx);
-            return;
-        }
-        let (chosen, kept) = mem::take(&mut self.cards).into_iter().partition(is_chosen);
-        self.cards = kept;
-        let chosen: Vec<_> = chosen;
-        for card in chosen {
-            self.selected.remove(&card.name);
-            self.trash(card, window, cx);
+        let chosen = self.cards.iter().filter(is_chosen);
+        let names: Vec<_> = chosen.map(|card| card.name.clone()).collect();
+        if !names.is_empty() && !self.has_conflict(&names, cx) {
+            self.trash(names, None, window, cx);
         }
         cx.notify();
     }
 
-    fn trash(&mut self, card: Placed, window: &mut Window, cx: &mut Context<Self>) {
-        let file = self.folder.join(&card.name);
-        let (root, name, this) = (self.root.clone(), card.name.clone(), cx.weak_entity());
-        let inside = self.folder.strip_prefix(&root).unwrap_or(&self.folder);
+    fn has_conflict(&mut self, names: &[String], cx: &mut Context<Self>) -> bool {
+        let saver = self.saver.read(cx);
+        let mut files = names.iter().map(|name| self.folder.join(name));
+        let has_conflict = files.any(|file| saver.has_conflict_in(&file));
+        if has_conflict {
+            self.warn("Choose first which version of the note stays.".into(), cx);
+        }
+        has_conflict
+    }
+
+    fn trash(
+        &mut self,
+        names: Vec<String>,
+        way: Option<Way>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut cards = Vec::new();
+        for name in &names {
+            self.selected.remove(name);
+            let index = self.cards.iter().position(|card| card.name == *name);
+            cards.push(index.map(|index| self.cards.remove(index)));
+        }
+        let (root, folder, this) = (self.root.clone(), self.folder.clone(), cx.weak_entity());
+        let inside = folder.strip_prefix(&root).unwrap_or(&folder);
         let path: Vec<_> = inside
             .iter()
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
-        let work = move || board::trash(&root, &path, &name);
-        let done = move |trashed: Result<String, Error>, _: &mut Window, cx: &mut App| {
-            let _ = this.update(cx, |this, cx| match trashed {
-                Ok(_) => cx.emit(TrashedCard(file)),
-                Err(error) => {
-                    this.cards.push(card);
-                    this.warn(format!("Couldn't move to trash: {error}"), cx);
+        let work = move || {
+            let trash = |name: String| {
+                let removed = board::trash(&root, &path, &name);
+                (name, removed)
+            };
+            names.into_iter().map(trash).collect::<Vec<_>>()
+        };
+        let done = move |trashed: Vec<(String, Result<Removed, Error>)>,
+                         window: &mut Window,
+                         cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let mut gone = Vec::new();
+                for ((name, removed), card) in trashed.into_iter().zip(cards) {
+                    match removed {
+                        Ok(removed) => {
+                            cx.emit(TrashedCard(folder.join(&name)));
+                            let spot = card.map(|card| card.spot).unwrap_or_default();
+                            gone.push(Gone {
+                                name,
+                                removed,
+                                spot,
+                            });
+                        }
+                        Err(error) => {
+                            this.cards.extend(card);
+                            this.warn(format!("Couldn't move to trash: {error}"), cx);
+                        }
+                    }
                 }
+                let step = (!gone.is_empty()).then_some(Step::Restore(gone));
+                this.finish(way, step, window, cx);
             });
         };
+        self.history.start();
         self.saver
             .update(cx, |saver, cx| saver.run(work, done, window, cx));
+    }
+
+    fn bring_back(
+        &mut self,
+        gone: Vec<Gone>,
+        way: Way,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (root, folder, this) = (self.root.clone(), self.folder.clone(), cx.weak_entity());
+        let work = move || {
+            let restore = |gone: Gone| {
+                let restored = board::undo_trash(&root, &gone.removed);
+                (gone, restored.map(|restored| restored.name))
+            };
+            let restored: Vec<_> = gone.into_iter().rev().map(restore).collect();
+            (restored, board::read(&folder))
+        };
+        let done = move |(restored, cards): Restoring, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                if this.drag.is_some() || this.is_occupied() {
+                    this.drop_drag(window, cx);
+                    this.stop_editing(window, cx);
+                }
+                let (mut names, mut spots) = (Vec::new(), HashMap::new());
+                for (Gone { name, spot, .. }, restored) in restored.into_iter().rev() {
+                    match restored {
+                        Ok(new_name) => {
+                            if new_name != name {
+                                this.history.renamed(way, &name, &new_name);
+                                this.warn(format!("{name} came back as {new_name}"), cx);
+                            }
+                            spots.insert(new_name.clone(), spot);
+                            names.push(new_name);
+                        }
+                        Err(error) => {
+                            let reason = if is_missing(&error) {
+                                "it is no longer in the trash".into()
+                            } else {
+                                error.to_string()
+                            };
+                            this.warn(format!("Couldn't restore {name}: {reason}"), cx);
+                        }
+                    }
+                }
+                match cards {
+                    Ok(cards) => this.show_again(cards, &spots),
+                    Err(error) => this.warn(format!("Couldn't read the board: {error}"), cx),
+                }
+                let step = (!names.is_empty()).then_some(Step::Trash(names));
+                this.finish(Some(way), step, window, cx);
+            });
+        };
+        self.history.start();
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+    }
+
+    fn show_again(&mut self, cards: Vec<Card>, spots: &HashMap<String, Spot>) {
+        for (index, card) in cards.into_iter().enumerate() {
+            let Some(spot) = spots.get(&card.name) else {
+                continue;
+            };
+            let is_placed = card.position.is_some();
+            let mut card = Placed::new(card);
+            if !is_placed {
+                card.spot = *spot;
+            }
+            self.cards.insert(index.min(self.cards.len()), card);
+        }
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -610,19 +888,44 @@ impl Canvas {
 
     fn rename(&mut self, index: usize, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
         let typed = typed.trim().to_string();
-        let card = &mut self.cards[index];
-        if typed.is_empty() || typed == card.name {
-            return;
+        let from = self.cards[index].name.clone();
+        if !typed.is_empty() && typed != from {
+            self.send_name(from, typed, None, window, cx);
         }
-        card.text = typed.clone();
-        let (folder, from, this) = (self.folder.clone(), card.name.clone(), cx.weak_entity());
+    }
+
+    fn send_name(
+        &mut self,
+        from: String,
+        typed: String,
+        way: Option<Way>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(card) = self.cards.iter_mut().find(|card| card.name == from) {
+            card.text = typed.clone();
+        }
+        let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let work = {
             let (from, typed) = (from.clone(), typed.clone());
             move || board::rename_board(&folder, &from, &typed)
         };
-        let done = move |renamed: Result<String, Error>, _: &mut Window, cx: &mut App| {
-            let _ = this.update(cx, |this, cx| this.renamed(&from, &typed, renamed, cx));
+        let done = move |renamed: Result<String, Error>, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let name = this.renamed(&from, &typed, renamed, cx);
+                if let Some(way) = way
+                    && name != typed
+                {
+                    this.history.renamed(way, &typed, &name);
+                }
+                let step = (name != from).then_some(Step::Rename {
+                    from: name,
+                    to: from,
+                });
+                this.finish(way, step, window, cx);
+            });
         };
+        self.history.start();
         self.saver
             .update(cx, |saver, cx| saver.run(work, done, window, cx));
     }
@@ -633,7 +936,7 @@ impl Canvas {
         typed: &str,
         result: Result<String, Error>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> String {
         let name = match result {
             Ok(name) => name,
             Err(error) => {
@@ -657,6 +960,7 @@ impl Canvas {
             });
         }
         cx.notify();
+        name
     }
 
     fn is_editing(&self, index: usize) -> bool {
@@ -768,7 +1072,9 @@ impl Canvas {
         }
         self.cards[index].height = None;
         editor.update(cx, |editor, cx| editor.grow(cx));
-        self.save_card(index, None, Some(Height::Auto), window, cx);
+        let spot = self.cards[index].spot;
+        let moved = self.save_card(index, spot, None, Some(Height::Auto), window, cx);
+        self.history.record(Step::Move(vec![moved]));
         cx.notify();
         true
     }
@@ -1031,7 +1337,8 @@ impl Canvas {
                 let new_height = card.height.filter(|_| card.height != height);
                 if new_width.is_some() || new_height.is_some() {
                     let fixed = new_height.map(|height| Height::Fixed(height as i64));
-                    self.save_card(index, new_width, fixed, window, cx);
+                    let moved = self.save_card(index, card.spot, new_width, fixed, window, cx);
+                    self.history.record(Step::Move(vec![moved]));
                 }
                 return;
             }
@@ -1046,9 +1353,11 @@ impl Canvas {
             }
             return;
         }
-        for (index, _) in started_at {
-            self.save_card(index, None, None, window, cx);
+        let mut moved = Vec::new();
+        for (index, spot) in started_at {
+            moved.push(self.save_card(index, spot, None, None, window, cx));
         }
+        self.history.record(Step::Move(moved));
     }
 
     fn listen_to_mouse(this: &Entity<Self>, window: &mut Window) {
@@ -2024,5 +2333,141 @@ mod tests {
         assert_eq!(left[0].name, "C.md");
         assert_eq!(board::read_trash(dir.path()).unwrap().len(), 2);
         assert!(selected(&canvas, cx).is_empty());
+    }
+
+    fn layout(dir: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(dir.path().join("board.json")).unwrap()
+    }
+
+    fn all_spots(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Vec<(f64, f64)> {
+        (0..3).map(|index| spot(canvas, index, cx)).collect()
+    }
+
+    fn keys(keys: &str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+
+    #[gpui_kit::test]
+    fn moves_and_sizes_are_undone_and_repeated(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_three(cx);
+        let mut seen = vec![(layout(&dir), all_spots(&canvas, cx))];
+        let a = point(px(60.), px(60.));
+        let corner = canvas.read_with(cx, |canvas, _| {
+            let area = canvas.cards[2].drawn_area();
+            let at = canvas.view.to_screen(Spot {
+                x: area.x + area.w - 4.0,
+                y: area.y + area.h - 4.0,
+            });
+            point(px(at.x as f32), px(at.y as f32))
+        });
+        cx.update(|window, cx| window.drag(corner, corner + point(px(-60.), px(30.)), cx));
+        cx.run_until_parked();
+        seen.push((layout(&dir), all_spots(&canvas, cx)));
+        cx.simulate_click(a, Modifiers::default());
+        cx.simulate_click(point(px(60.), px(160.)), Modifiers::shift());
+        cx.simulate_modifiers_change(Modifiers::default());
+        cx.update(|window, cx| window.drag(a, a + point(px(33.), px(-7.)), cx));
+        cx.run_until_parked();
+        seen.push((layout(&dir), all_spots(&canvas, cx)));
+        keys("right", cx);
+        seen.push((layout(&dir), all_spots(&canvas, cx)));
+
+        for redo in ["secondary-shift-z", "secondary-y"] {
+            for state in seen.iter().rev().skip(1) {
+                keys("secondary-z", cx);
+                assert_eq!(&(layout(&dir), all_spots(&canvas, cx)), state);
+            }
+            keys("secondary-z", cx);
+            for state in seen.iter().skip(1) {
+                keys(redo, cx);
+                assert_eq!(&(layout(&dir), all_spots(&canvas, cx)), state);
+            }
+        }
+        keys("secondary-z secondary-z secondary-z", cx);
+        assert_eq!((layout(&dir), all_spots(&canvas, cx)), seen[0]);
+        let size = canvas.read_with(cx, |canvas, _| {
+            (canvas.cards[2].width, canvas.cards[2].height)
+        });
+        assert_eq!(size, (CARD_WIDTH, None));
+        assert!(canvas.read_with(cx, |canvas, _| canvas.notice.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_change_after_undoing_wins(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_three(cx);
+        cx.simulate_click(point(px(60.), px(60.)), Modifiers::default());
+        cx.simulate_keystrokes("right right secondary-z down");
+        cx.run_until_parked();
+        assert_eq!(spot(&canvas, 0, cx), (5.0, 5.0));
+        assert_eq!(
+            board::read(dir.path()).unwrap()[0].position,
+            Some((5.0, 5.0))
+        );
+        keys("secondary-shift-z", cx);
+        assert_eq!(spot(&canvas, 0, cx), (5.0, 5.0));
+        keys("secondary-z secondary-z", cx);
+        assert_eq!(spot(&canvas, 0, cx), (0.0, 0.0));
+        assert!(canvas.read_with(cx, |canvas, _| canvas.notice.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn undoing_never_discards_a_change_from_outside(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_three(cx);
+        cx.simulate_click(point(px(60.), px(160.)), Modifiers::default());
+        keys("right secondary-a right", cx);
+        let moved = |name: &str, x| Move {
+            name: name.into(),
+            x,
+            ..Default::default()
+        };
+        board::save_moves(dir.path(), &[moved("C.md", 900)]).unwrap();
+        let theirs = layout(&dir);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), theirs);
+        assert_eq!(
+            all_spots(&canvas, cx),
+            [(5.0, 0.0), (10.0, 100.0), (5.0, 200.0)]
+        );
+        let notice = canvas.read_with(cx, |canvas, _| canvas.notice()).unwrap();
+        assert!(notice.contains("Couldn't undo: C.md was moved"), "{notice}");
+        keys("secondary-shift-z", cx);
+        assert_eq!(layout(&dir), theirs);
+    }
+
+    #[gpui_kit::test]
+    fn the_text_of_a_note_has_its_own_history(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_file("one", None, cx);
+        cx.simulate_click(point(px(60.), px(60.)), Modifiers::default());
+        keys("right", cx);
+        double_click(point(px(300.), px(60.)), cx);
+        cx.simulate_input("!");
+        keys("secondary-z secondary-z escape", cx);
+        assert_eq!(on_disk(&dir), "one");
+        assert_eq!(spot(&canvas, 0, cx), (5.0, 0.0));
+        keys("secondary-z", cx);
+        assert_eq!(spot(&canvas, 0, cx), (0.0, 0.0));
+    }
+
+    #[gpui_kit::test]
+    fn a_note_that_grew_goes_back_to_its_height(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_file("one", Some(100.0), cx);
+        let resized = Move {
+            name: "Note.md".into(),
+            height: Some(Height::Fixed(100)),
+            ..Default::default()
+        };
+        board::save_moves(dir.path(), &[resized]).unwrap();
+        double_click(point(px(300.), px(60.)), cx);
+        cx.simulate_input(&"\n".repeat(9));
+        settle(cx);
+        settle(cx);
+        keys("escape", cx);
+        assert_eq!(size_on_disk(&dir).1, None);
+        keys("secondary-z", cx);
+        assert_eq!(size_on_disk(&dir).1, Some(100.0));
+        let height = canvas.read_with(cx, |canvas, _| canvas.cards[0].height);
+        assert_eq!(height, Some(100.0));
     }
 }
