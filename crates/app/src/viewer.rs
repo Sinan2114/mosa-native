@@ -521,6 +521,7 @@ mod tests {
             width,
             height,
             title: None,
+            edit: board::Edit::default(),
             is_vector,
             stamp: (None, 0),
         };

@@ -6,6 +6,8 @@ use std::time::SystemTime;
 use image::metadata::Orientation;
 use image::{ImageDecoder, ImageReader};
 
+use crate::{Crop, Edit};
+
 const HEADER: u64 = 256 * 1024;
 
 pub type Stamp = (Option<SystemTime>, u64);
@@ -15,8 +17,21 @@ pub struct Image {
     pub width: f64,
     pub height: f64,
     pub title: Option<String>,
+    pub edit: Edit,
     pub is_vector: bool,
     pub stamp: Stamp,
+}
+
+impl Image {
+    pub fn seen_size(&self) -> (f64, f64) {
+        let crop = self.edit.crop.unwrap_or(Crop::FULL);
+        let (width, height) = (self.width * crop.w, self.height * crop.h);
+        if self.edit.is_sideways() {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    }
 }
 
 pub fn is_image(name: &str) -> bool {
@@ -24,7 +39,7 @@ pub fn is_image(name: &str) -> bool {
     ["png", "jpg", "jpeg", "gif", "webp", "svg"].contains(&extension.as_str())
 }
 
-pub fn read(path: &Path, title: Option<&str>) -> Option<Image> {
+pub fn read(path: &Path, title: Option<&str>, edit: Edit) -> Option<Image> {
     let file = fs::metadata(path).ok()?;
     let is_vector = extension(&path.to_string_lossy()) == "svg";
     let (width, height) = if is_vector {
@@ -37,6 +52,7 @@ pub fn read(path: &Path, title: Option<&str>) -> Option<Image> {
         width,
         height,
         title: title.map(String::from),
+        edit,
         is_vector,
         stamp: (file.modified().ok(), file.len()),
     })

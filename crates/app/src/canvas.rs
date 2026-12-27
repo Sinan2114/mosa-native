@@ -999,6 +999,7 @@ impl Canvas {
                 Some(Height::Auto) => None,
                 None => card.place.height,
             },
+            edit: card.place.edit,
         };
         let step = Moved {
             name: card.name.clone(),
@@ -3104,7 +3105,10 @@ mod tests {
             [(5.0, 0.0), (10.0, 100.0), (5.0, 200.0)]
         );
         let notice = canvas.read_with(cx, |canvas, _| canvas.notice()).unwrap();
-        assert!(notice.contains("Couldn't undo: C.md was moved"), "{notice}");
+        assert!(
+            notice.contains("Couldn't undo: C.md was changed"),
+            "{notice}"
+        );
         keys("secondary-shift-z", cx);
         assert_eq!(layout(&dir), theirs);
     }
