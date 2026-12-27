@@ -12,6 +12,18 @@ pub struct Palette {
     pub button_edge: Hsla,
     pub hover: Hsla,
     pub error: Hsla,
+    pub canvas: Hsla,
+    pub focus: Hsla,
+    pub shade: Hsla,
+    pub subtle: Hsla,
+    pub tool_paper: Hsla,
+    pub tool_mark: Hsla,
+    pub tool_name: Hsla,
+    pub tool_rule: Hsla,
+    pub tool_shadow: Hsla,
+    pub tool_lift: Hsla,
+    pub can: Hsla,
+    pub can_shade: Hsla,
 }
 
 pub const LOGO: u32 = 0x5882f8;
@@ -20,6 +32,7 @@ const PRIMARY: u32 = 0x4169e1;
 const PRIMARY_HOVER: u32 = 0x3559c7;
 const FOCUS: u32 = 0x4b9cf5;
 const DANGER: u32 = 0xe04a4a;
+const DANGER_HOVER: u32 = 0xc93d3d;
 
 pub fn palette(cx: &App) -> Palette {
     if cx.theme().is_dark() {
@@ -34,6 +47,18 @@ pub fn palette(cx: &App) -> Palette {
             button_edge: rgb(0x4e4e4e).into(),
             hover: rgba(0xffffff14).into(),
             error: rgb(0xfb7051).into(),
+            canvas: rgb(0x1d1d1d).into(),
+            focus: rgb(FOCUS).into(),
+            shade: black(),
+            subtle: rgb(0x808080).into(),
+            tool_paper: rgb(0x3d3d3d).into(),
+            tool_mark: rgb(0xe6e6e6).into(),
+            tool_name: rgba(0xffffff80).into(),
+            tool_rule: rgba(0xffffff14).into(),
+            tool_shadow: rgba(0x00000040).into(),
+            tool_lift: rgba(0x00000033).into(),
+            can: rgb(0x4d4d4d).into(),
+            can_shade: rgb(0x333333).into(),
         }
     } else {
         Palette {
@@ -47,6 +72,18 @@ pub fn palette(cx: &App) -> Palette {
             button_edge: rgb(0xd5d9de).into(),
             hover: rgba(0x0000000f).into(),
             error: rgb(0xc2410c).into(),
+            canvas: rgb(0xebedee).into(),
+            focus: rgb(FOCUS).into(),
+            shade: rgb(0x1b2536).into(),
+            subtle: rgb(0x8d929a).into(),
+            tool_paper: white(),
+            tool_mark: rgb(0x48505e).into(),
+            tool_name: rgba(0x00000099).into(),
+            tool_rule: rgba(0x00000014).into(),
+            tool_shadow: rgba(0x333d4e4d).into(),
+            tool_lift: rgba(0x333d4e33).into(),
+            can: rgb(0xbbbec3).into(),
+            can_shade: rgb(0xa3a7ae).into(),
         }
     }
 }
@@ -92,10 +129,15 @@ fn apply(window: &mut Window, cx: &mut App) {
         colors.accent_foreground = palette.text;
         colors.ring = rgb(FOCUS).into();
         colors.danger = rgb(DANGER).into();
+        colors.danger_foreground = white();
         colors.button = palette.button;
         colors.button_foreground = palette.text;
         colors.button_hover = palette.button.blend(palette.hover);
         colors.button_active = colors.button_hover;
+        colors.button_danger = rgb(DANGER).into();
+        colors.button_danger_foreground = white();
+        colors.button_danger_hover = rgb(DANGER_HOVER).into();
+        colors.button_danger_active = rgb(DANGER_HOVER).into();
         colors.button_primary = rgb(PRIMARY).into();
         colors.button_primary_foreground = white();
         colors.button_primary_hover = rgb(PRIMARY_HOVER).into();

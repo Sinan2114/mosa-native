@@ -1,10 +1,13 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::mem;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use board::{Card, Content, Move};
+use board::{Card, Content, Error, Move};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -13,14 +16,21 @@ use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot};
 use crate::note::{LINE_HEIGHT, TEXT_SIZE, draw_line};
 use crate::saver::{File, Saver};
+use crate::theme::palette;
+use crate::toolbar::Kind;
 
 const CARD_WIDTH: f64 = 300.0;
+const DROP_OFFSET: (f64, f64) = (150.0, 30.0);
+const PREVIEW_WIDTH: f64 = 200.0;
 const PADDING: f64 = 12.0;
 const BORDER: Pixels = px(1.);
 const LETTER_WIDTH: f64 = 7.0;
 const WHEEL_LINE: Pixels = px(20.);
 const CARET_MARGIN: Pixels = px(24.);
 const ZOOM_SPEED: f64 = 0.003;
+const SELECTION_WIDTH: Pixels = px(2.);
+const CLICK_DISTANCE: f64 = 3.0;
+const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(250);
 
 struct Placed {
     name: String,
@@ -91,6 +101,13 @@ impl Placed {
 
 pub struct OpenBoard(pub String);
 
+pub struct TrashedCard(pub PathBuf);
+
+pub struct RenamedBoard {
+    pub before: PathBuf,
+    pub after: PathBuf,
+}
+
 struct Drag {
     index: usize,
     started_at: Spot,
@@ -105,7 +122,15 @@ struct Editing {
     _moves: Subscription,
 }
 
+struct Naming {
+    index: usize,
+    field: Entity<InputState>,
+    _enter: Subscription,
+}
+
 pub struct Canvas {
+    root: PathBuf,
+    focus: FocusHandle,
     folder: PathBuf,
     cards: Vec<Placed>,
     view: View,
@@ -114,11 +139,17 @@ pub struct Canvas {
     editing: Option<Editing>,
     opening: Option<Task<()>>,
     notice: Option<SharedString>,
+    waits_for_new: bool,
+    selected: Option<String>,
+    naming: Option<Naming>,
+    may_name: bool,
+    naming_soon: Option<Task<()>>,
     saver: Entity<Saver>,
 }
 
 impl Canvas {
     pub fn new(
+        root: PathBuf,
         folder: PathBuf,
         cards: Vec<Card>,
         saver: Entity<Saver>,
@@ -134,6 +165,8 @@ impl Canvas {
         let cards = arrange(cards, view, window.viewport_size());
         cx.observe(&saver, |_, _, cx| cx.notify()).detach();
         Self {
+            root,
+            focus: cx.focus_handle(),
             folder,
             cards,
             view,
@@ -142,17 +175,81 @@ impl Canvas {
             editing: None,
             opening: None,
             notice: None,
+            waits_for_new: false,
+            selected: None,
+            naming: None,
+            may_name: false,
+            naming_soon: None,
             saver,
         }
     }
 
     pub fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.waits_for_new = false;
         self.drop_card(window, cx);
         self.stop_editing(window, cx);
+        self.selected = None;
+    }
+
+    pub fn zoom(&self) -> f64 {
+        self.view.zoom
+    }
+
+    pub fn center(&self) -> Point<Pixels> {
+        self.bounds.center()
+    }
+
+    pub fn create(
+        &mut self,
+        kind: Kind,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.bounds.contains(&at) {
+            return;
+        }
+        self.leave(window, cx);
+        self.waits_for_new = true;
+        let spot = self.view.to_canvas(self.on_canvas(at));
+        let x = (spot.x - DROP_OFFSET.0).round() as i64;
+        let y = (spot.y - DROP_OFFSET.1).round() as i64;
+        let (folder, this) = (self.folder.clone(), cx.weak_entity());
+        let work = move || match kind {
+            Kind::Note => board::create_note(&folder, x, y),
+            Kind::Board => board::create_board(&folder, x, y),
+        };
+        let done = move |created: Result<String, Error>, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| match created {
+                Ok(name) => this.created(new_card(kind, name, x, y), window, cx),
+                Err(error) => this.warn(format!("The card could not be created: {error}"), cx),
+            });
+        };
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+    }
+
+    fn created(&mut self, card: Card, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.cards.len();
+        self.cards.push(Placed::new(card));
+        if mem::take(&mut self.waits_for_new) {
+            self.selected = Some(self.cards[index].name.clone());
+            if self.cards[index].is_note {
+                self.open_note(index, Point::default(), window, cx);
+            } else {
+                self.start_naming(index, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn warn(&mut self, notice: String, cx: &mut Context<Self>) {
+        self.notice = Some(notice.into());
+        cx.notify();
     }
 
     pub fn refresh(&mut self, mut cards: Vec<Card>, window: &Window, cx: &mut Context<Self>) {
-        if self.drag.is_some() || self.editing.is_some() || self.opening.is_some() {
+        if self.drag.is_some() || self.is_occupied() {
             return;
         }
         let spots: HashMap<_, _> = self.cards.iter().map(|c| (&c.name, c.spot)).collect();
@@ -162,6 +259,14 @@ impl Canvas {
         }
         self.cards = arrange(cards, self.view, window.viewport_size());
         cx.notify();
+    }
+
+    fn is_occupied(&self) -> bool {
+        self.editing.is_some() || self.opening.is_some() || self.naming.is_some()
+    }
+
+    pub fn folder_moved(&mut self, folder: &Path) {
+        self.folder = folder.into();
     }
 
     fn file(&self, index: usize) -> File {
@@ -199,18 +304,187 @@ impl Canvas {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
-        if self.is_editing(index) || index >= self.cards.len() {
+        if self.is_editing(index) || self.is_naming(index) || index >= self.cards.len() {
             return;
         }
         self.stop_editing(window, cx);
+        self.focus.focus(window, cx);
+        let name = &self.cards[index].name;
+        self.may_name = event.click_count == 1 && self.selected.as_ref() == Some(name);
+        self.selected = Some(name.clone());
         if event.click_count == 2 && self.cards[index].is_note {
             window.prevent_default();
             self.open_note(index, event.position, window, cx);
         } else if event.click_count == 2 && self.cards[index].inside.is_some() {
+            if self.cards[index].text != self.cards[index].name {
+                return;
+            }
             cx.emit(OpenBoard(self.cards[index].name.clone()));
         } else {
             self.grab(index, event);
         }
+    }
+
+    fn is_naming(&self, index: usize) -> bool {
+        self.naming
+            .as_ref()
+            .is_some_and(|naming| naming.index == index)
+    }
+
+    fn click_name(
+        &mut self,
+        index: usize,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ClickEvent::Mouse(MouseClickEvent { down, up }) = event else {
+            return;
+        };
+        let distance = (up.position - down.position).magnitude();
+        if !mem::take(&mut self.may_name) || distance > CLICK_DISTANCE {
+            return;
+        }
+        let Some(name) = self.cards.get(index).map(|card| card.name.clone()) else {
+            return;
+        };
+        self.naming_soon = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(DOUBLE_CLICK_WAIT).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(index) = this.cards.iter().position(|card| card.name == name) {
+                    this.start_naming(index, window, cx);
+                }
+            });
+        }));
+    }
+
+    fn start_naming(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.cards[index].text.clone();
+        let field = cx.new(|cx| {
+            let mut field = InputState::new(window, cx);
+            field.set_value(name, window, cx);
+            field.focus(window, cx);
+            field.select_all(window, cx);
+            field
+        });
+        let enter = cx.subscribe_in(&field, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.stop_editing(window, cx);
+            }
+        });
+        self.naming = Some(Naming {
+            index,
+            field,
+            _enter: enter,
+        });
+        cx.notify();
+    }
+
+    fn press_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_occupied() || event.keystroke.modifiers.modified() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "delete" | "backspace" => self.trash_selected(window, cx),
+            "escape" => {
+                self.selected = None;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn trash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_card(window, cx);
+        let selected = self.cards.iter().position(|card| {
+            let is_renaming = card.inside.is_some() && card.text != card.name;
+            self.selected.as_ref() == Some(&card.name) && !is_renaming
+        });
+        let Some(index) = selected else {
+            return;
+        };
+        let file = self.folder.join(&self.cards[index].name);
+        if self.saver.read(cx).has_conflict_in(&file) {
+            self.warn("Choose first which version of the note stays.".into(), cx);
+            return;
+        }
+        self.selected = None;
+        let card = self.cards.remove(index);
+        let (root, name, this) = (self.root.clone(), card.name.clone(), cx.weak_entity());
+        let inside = self.folder.strip_prefix(&root).unwrap_or(&self.folder);
+        let path: Vec<_> = inside
+            .iter()
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        let work = move || board::trash(&root, &path, &name);
+        let done = move |trashed: Result<String, Error>, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| match trashed {
+                Ok(_) => cx.emit(TrashedCard(file)),
+                Err(error) => {
+                    this.cards.push(card);
+                    this.warn(format!("Couldn't move to trash: {error}"), cx);
+                }
+            });
+        };
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+        cx.notify();
+    }
+
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.naming = None;
+        self.stop_editing(window, cx);
+    }
+
+    fn rename(&mut self, index: usize, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = typed.trim().to_string();
+        let card = &mut self.cards[index];
+        if typed.is_empty() || typed == card.name {
+            return;
+        }
+        card.text = typed.clone();
+        let (folder, from, this) = (self.folder.clone(), card.name.clone(), cx.weak_entity());
+        let work = {
+            let (from, typed) = (from.clone(), typed.clone());
+            move || board::rename_board(&folder, &from, &typed)
+        };
+        let done = move |renamed: Result<String, Error>, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.renamed(&from, &typed, renamed, cx));
+        };
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+    }
+
+    fn renamed(
+        &mut self,
+        from: &str,
+        typed: &str,
+        result: Result<String, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let name = match result {
+            Ok(name) => name,
+            Err(error) => {
+                self.warn(format!("Couldn't rename to \"{typed}\": {error}"), cx);
+                from.into()
+            }
+        };
+        if let Some(card) = self.cards.iter_mut().find(|card| card.name == from) {
+            card.name = name.clone();
+            card.text = name.clone();
+        }
+        if name != from {
+            self.saver
+                .update(cx, |saver, _| saver.renamed(&self.folder, from, &name));
+            if self.selected.as_deref() == Some(from) {
+                self.selected = Some(name.clone());
+            }
+            cx.emit(RenamedBoard {
+                before: self.folder.join(from),
+                after: self.folder.join(&name),
+            });
+        }
+        cx.notify();
     }
 
     fn is_editing(&self, index: usize) -> bool {
@@ -296,10 +570,17 @@ impl Canvas {
     fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.opening = None;
         self.notice = None;
+        self.waits_for_new = false;
+        self.naming_soon = None;
+        if let Some(Naming { index, field, .. }) = self.naming.take() {
+            let typed = field.read(cx).value();
+            self.rename(index, &typed, window, cx);
+            self.focus.focus(window, cx);
+        }
         if let Some(Editing { index, editor, .. }) = self.editing.take() {
             editor.update(cx, |editor, cx| editor.save(window, cx));
             self.cards[index].set_text(editor.read(cx).text(cx));
-            window.blur(cx);
+            self.focus.focus(window, cx);
         }
         cx.notify();
     }
@@ -502,75 +783,167 @@ impl Canvas {
 
     fn render_card(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let card = &self.cards[index];
-        let zoom = self.view.zoom;
-        let scaled = |length: f64| px((length * zoom) as f32);
         let at = self.view.to_screen(card.spot);
         let editor = self
             .editing
             .as_ref()
             .filter(|editing| editing.index == index)
             .map(|editing| editing.editor.read(cx));
-        let padding = scaled(PADDING) - BORDER;
-        let side_padding = if editor.is_some() {
-            (padding - Editor::side_padding()).max(px(0.))
-        } else {
-            padding
-        };
-        div()
+        let title = card.inside.is_some().then(|| self.render_name(index, cx));
+        let is_selected = self.selected.as_ref() == Some(&card.name);
+        card_box(card, editor, title, self.view.zoom, cx)
             .id(index)
+            .when(is_selected && editor.is_none(), |card_box| {
+                let ring = BoxShadow::new(px(0.), px(0.), palette(cx).text);
+                card_box.shadow(vec![ring.spread_radius(SELECTION_WIDTH)])
+            })
             .absolute()
             .left(px(at.x as f32))
             .top(px(at.y as f32))
-            .w(scaled(card.width))
-            .map(|card_box| match card.height {
-                Some(height) if card.is_note => card_box.h(scaled(height)).overflow_hidden(),
-                Some(height) => card_box.min_h(scaled(height)),
-                None => card_box,
-            })
-            .py(padding)
-            .px(side_padding)
-            .text_size(scaled(TEXT_SIZE))
-            .line_height(scaled(LINE_HEIGHT))
-            .rounded(scaled(4.0))
-            .border(BORDER)
-            .border_color(if editor.is_some() {
-                cx.theme().ring
-            } else {
-                cx.theme().border
-            })
-            .bg(if card.is_note {
-                cx.theme().background
-            } else {
-                cx.theme().secondary
-            })
-            .map(|card_box| {
-                if let Some(editor) = editor {
-                    let height = card
-                        .height
-                        .map(|height| (height - 2.0 * PADDING).max(LINE_HEIGHT));
-                    card_box.child(editor.draw(height, zoom))
-                } else if card.is_note {
-                    card_box.children(card.lines.iter().map(|line| draw_line(line, zoom, cx)))
-                } else if let Some(inside) = &card.inside {
-                    card_box
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(card.text.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(inside.clone()),
-                        )
-                } else {
-                    card_box.child(card.text.clone())
-                }
-            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event, window, cx| this.press(index, event, window, cx)),
             )
+    }
+
+    fn render_name(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+        let scaled = |length: f64| px((length * self.view.zoom) as f32);
+        let naming = self.naming.as_ref().filter(|naming| naming.index == index);
+        if let Some(naming) = naming {
+            let field = Input::new(&naming.field)
+                .id("board-name")
+                .aria_label("Board name")
+                .appearance(false)
+                .p_0()
+                .bg(cx.theme().background)
+                .text_size(scaled(TEXT_SIZE))
+                .line_height(scaled(LINE_HEIGHT));
+            return Styled::h(field, scaled(LINE_HEIGHT)).into_any_element();
+        }
+        div()
+            .id("name")
+            .max_w_full()
+            .child(self.cards[index].text.clone())
+            .on_click(cx.listener(move |this, event, window, cx| {
+                this.click_name(index, event, window, cx);
+            }))
+            .into_any_element()
+    }
+}
+
+fn card_box(
+    card: &Placed,
+    editor: Option<&Editor>,
+    title: Option<AnyElement>,
+    zoom: f64,
+    cx: &App,
+) -> Div {
+    let scaled = |length: f64| px((length * zoom) as f32);
+    let padding = scaled(PADDING) - BORDER;
+    let side_padding = if editor.is_some() {
+        (padding - Editor::side_padding()).max(px(0.))
+    } else {
+        padding
+    };
+    div()
+        .w(scaled(card.width))
+        .map(|card_box| match card.height {
+            Some(height) if card.is_note => card_box.h(scaled(height)).overflow_hidden(),
+            Some(height) => card_box.min_h(scaled(height)),
+            None => card_box,
+        })
+        .py(padding)
+        .px(side_padding)
+        .text_size(scaled(TEXT_SIZE))
+        .line_height(scaled(LINE_HEIGHT))
+        .rounded(scaled(4.0))
+        .border(BORDER)
+        .border_color(if editor.is_some() {
+            cx.theme().ring
+        } else {
+            cx.theme().border
+        })
+        .bg(if card.is_note {
+            cx.theme().background
+        } else {
+            cx.theme().secondary
+        })
+        .map(|card_box| {
+            if let Some(editor) = editor {
+                let height = card
+                    .height
+                    .map(|height| (height - 2.0 * PADDING).max(LINE_HEIGHT));
+                card_box.child(editor.draw(height, zoom))
+            } else if card.is_note {
+                card_box.children(card.lines.iter().map(|line| draw_line(line, zoom, cx)))
+            } else if let Some(inside) = &card.inside {
+                card_box
+                    .child(
+                        div()
+                            .flex()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .map(|row| match title {
+                                Some(title) => row.child(title),
+                                None => row.child(card.text.clone()),
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(inside.clone()),
+                    )
+            } else {
+                card_box.child(card.text.clone())
+            }
+        })
+}
+
+pub struct Preview(Placed);
+
+impl Preview {
+    pub fn new(name: &str, content: &Content) -> Self {
+        Self(Placed::new(Card {
+            name: name.into(),
+            content: content.clone(),
+            position: None,
+            width: Some(PREVIEW_WIDTH),
+            height: None,
+        }))
+    }
+
+    pub fn draw(&self, cx: &App) -> Div {
+        card_box(&self.0, None, None, 1.0, cx)
+    }
+}
+
+pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
+    let card = Placed::new(new_card(kind, String::new(), 0, 0));
+    let scaled = |length: f32| px(length * zoom as f32);
+    let shade = palette(cx).shade;
+    card_box(&card, None, None, zoom, cx)
+        .absolute()
+        .left(scaled(-DROP_OFFSET.0 as f32))
+        .top(scaled(-DROP_OFFSET.1 as f32))
+        .shadow(vec![
+            BoxShadow::new(px(0.), scaled(12.), shade.opacity(0.22)).blur_radius(scaled(28.)),
+        ])
+}
+
+fn new_card(kind: Kind, name: String, x: i64, y: i64) -> Card {
+    let (content, default) = match kind {
+        Kind::Note => (Content::Note(String::new()), "Note.md"),
+        Kind::Board => (Content::Board(0), "Untitled"),
+    };
+    Card {
+        name: if name.is_empty() {
+            default.into()
+        } else {
+            name
+        },
+        content,
+        position: Some((x as f64, y as f64)),
+        width: None,
+        height: None,
     }
 }
 
@@ -600,12 +973,18 @@ fn arrange(cards: Vec<Card>, view: View, size: gpui_kit::Size<Pixels>) -> Vec<Pl
 }
 
 impl EventEmitter<OpenBoard> for Canvas {}
+impl EventEmitter<RenamedBoard> for Canvas {}
+impl EventEmitter<TrashedCard> for Canvas {}
 
 #[cfg(test)]
 impl Canvas {
     pub fn shown(&self) -> (View, Vec<(String, Spot)>) {
         let cards = self.cards.iter().map(|card| (card.name.clone(), card.spot));
         (self.view, cards.collect())
+    }
+
+    pub fn notice(&self) -> Option<SharedString> {
+        self.notice.clone()
     }
 
     pub fn grip(&self, name: &str) -> Point<Pixels> {
@@ -630,10 +1009,15 @@ impl Render for Canvas {
             .bg(cx.theme().muted)
             .text_color(cx.theme().foreground)
             .on_scroll(cx.listener(Self::scroll))
-            .on_action(cx.listener(|this, _: &Escape, window, cx| this.stop_editing(window, cx)))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::press_key))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.stop_editing(window, cx)),
+                cx.listener(|this, _, window, cx| {
+                    this.stop_editing(window, cx);
+                    this.selected = None;
+                }),
             )
             .child(
                 canvas(
@@ -672,7 +1056,7 @@ mod tests {
         let cards = vec![card("Below.md", 0.0, 0.0), card("Above.md", 100.0, 20.0)];
         let (canvas, cx) = cx.add_window_view(|window, cx| {
             let saver = cx.new(|_| Saver::default());
-            Canvas::new(folder, cards, saver, window, cx)
+            Canvas::new(folder.clone(), folder, cards, saver, window, cx)
         });
         cx.update(|window, cx| window.render_frame(cx));
         (canvas, cx)
@@ -707,10 +1091,10 @@ mod tests {
         std::fs::write(dir.path().join("Note.md"), text).unwrap();
         let mut note = card("Note.md", 0.0, 0.0);
         note.height = height;
-        let (folder, cards) = (dir.path().into(), vec![note]);
+        let (folder, cards) = (dir.path().to_path_buf(), vec![note]);
         let (canvas, cx) = cx.add_window_view(|window, cx| {
             let saver = cx.new(|_| Saver::default());
-            Canvas::new(folder, cards, saver, window, cx)
+            Canvas::new(folder.clone(), folder, cards, saver, window, cx)
         });
         cx.update(|window, cx| window.render_frame(cx));
         (dir, canvas, cx)

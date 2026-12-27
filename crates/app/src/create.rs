@@ -2,17 +2,13 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-const FORBIDDEN: &str = r#"\/:*?"<>|"#;
-
 pub fn create_folder(parent: &Path, typed: &str) -> Result<PathBuf, &'static str> {
-    let name = typed.trim();
-    if name.is_empty() {
+    if typed.trim().is_empty() {
         return Err("Write a name for the project.");
     }
-    let is_forbidden = |c: char| FORBIDDEN.contains(c) || c.is_control();
-    if name.contains(is_forbidden) || name.starts_with('.') || name.ends_with('.') {
+    let Some(name) = board::clean_name(typed) else {
         return Err("A name can't start or end with a dot or have \\ / : * ? \" < > |");
-    }
+    };
     let folder = parent.join(name);
     match fs::create_dir(&folder) {
         Ok(()) => Ok(folder),

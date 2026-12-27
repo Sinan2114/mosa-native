@@ -8,7 +8,8 @@ account, no database, no cloud.
 
 ![The example board, with formatted notes](docs/board.png)
 
-> **Status:** early. You can open a board and the boards inside it, move cards and edit notes.
+> **Status:** early. You can open a board and the boards inside it, move, create and delete
+> cards, and edit notes.
 
 ## Download
 
@@ -91,14 +92,24 @@ On a board:
 | Wheel                            | Moves around the board                      |
 | `Ctrl` + wheel                   | Zooms at the cursor                         |
 | Drag a card                      | Moves it and saves it                       |
+| Drag Note or Board from the left | Creates it where it is dropped              |
+| Click Note or Board              | Creates it in the middle of the view        |
+| Click a card                     | Selects it                                  |
+| `Delete` or `Backspace`          | Sends the selected card to the trash        |
+| Click a selected board's name    | Renames it and its folder                   |
 | Double click a note              | Edits its text                              |
 | Double click a board             | Opens it                                    |
 | Click a name in the path         | Goes back to that board                     |
 | `Ctrl` + `O`, or the folder icon | Opens another project                       |
+| `Enter`, while naming a board    | Keeps the new name. `Escape` discards it    |
 | `Escape`, or a click outside it  | Stops editing                               |
 
 The path at the top, such as `Home / Menu`, starts at the folder that was opened. The app never
 goes above it. A board that was already visited keeps its position and zoom until the app closes.
+
+The trash, at the bottom left, lists what was deleted. **Restore** returns a card to its board and
+position, or to Home if that board no longer exists. **Delete forever** and **Empty trash** ask
+first. Deleted cards are kept in the `.trash` folder of the project.
 
 A note is saved when you pause typing and when you stop editing. If another program changed
 its file in the meantime, the app asks which version to keep.
