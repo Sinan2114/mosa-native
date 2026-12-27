@@ -3,14 +3,15 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use board::{Card, Error};
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::canvas::{Canvas, OpenBoard};
 use crate::saver::Saver;
+use crate::windows;
 
 const HOME: &str = "Home";
 
@@ -161,13 +162,26 @@ impl Boards {
                 this.go(path.clone(), window, cx);
             }))
         });
+        let another = Button::new("open-another")
+            .ghost()
+            .flex_none()
+            .size(px(28.))
+            .ml(px(-6.))
+            .icon(Icon::new(IconName::FolderOpen).size_4())
+            .accessibility_label("Open another project")
+            .tooltip("Open another project (Ctrl+O)")
+            .on_click(|_, _, cx| windows::open_start(None, cx));
         div()
             .flex_none()
+            .h(px(44.))
+            .flex()
+            .items_center()
+            .gap_2()
             .px_4()
-            .py_2()
             .bg(cx.theme().background)
             .border_b_1()
             .border_color(cx.theme().border)
+            .child(another)
             .child(Breadcrumb::new().id("path").min_w_0().children(items))
     }
 
@@ -296,11 +310,11 @@ mod tests {
 
     fn click_path(x: f32, cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.render_frame(cx));
-        cx.simulate_click(point(px(x), px(18.)), Modifiers::default());
+        cx.simulate_click(point(px(x), px(22.)), Modifiers::default());
     }
 
     fn go_home(cx: &mut VisualTestContext) {
-        click_path(24., cx);
+        click_path(54., cx);
     }
 
     fn settle(cx: &mut VisualTestContext) {
@@ -507,7 +521,7 @@ mod tests {
         assert_eq!(path(&boards, cx), "Menu/Música y luces/Año 1");
         assert_eq!(names(&boards, cx), ["Last.md"]);
 
-        click_path(90., cx);
+        click_path(120., cx);
         assert_eq!(path(&boards, cx), "Menu");
         go_home(cx);
         assert_eq!(path(&boards, cx), "");
@@ -547,5 +561,37 @@ mod tests {
         double_click(&boards, "Menu", cx);
         settle(cx);
         assert!(problem(&boards, cx).unwrap().contains("is gone"));
+    }
+
+    #[gpui_kit::test]
+    fn opening_another_project_loses_nothing(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        cx.update(|_, cx| windows::init(None, cx));
+        let before = spot(&boards, "Rain plan.md", cx);
+        drag(&boards, "Rain plan.md", (40., 0.), cx);
+        enter(&boards, "Welcome.md", cx);
+        cx.simulate_input("new ");
+        cx.simulate_keystrokes(windows::OPEN_ANOTHER_KEY);
+        settle(cx);
+        assert_eq!(cx.windows().len(), 2);
+        cx.simulate_input("more ");
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+
+        assert_eq!(cx.windows().len(), 1);
+        let text = fs::read_to_string(dir.path().join("Welcome.md")).unwrap();
+        assert!(text.contains("new more "));
+        let cards = board::read(dir.path()).unwrap();
+        let moved = cards.iter().find(|card| card.name == "Rain plan.md");
+        assert_eq!(moved.unwrap().position, Some((before.0 + 40., before.1)));
+    }
+
+    #[gpui_kit::test]
+    fn the_folder_button_opens_another_project(cx: &mut TestAppContext) {
+        let (_dir, _, cx) = open(cx);
+        cx.update(|_, cx| windows::init(None, cx));
+        cx.update(|window, cx| window.click("open-another", cx));
+        settle(cx);
+        assert_eq!(cx.windows().len(), 2);
     }
 }

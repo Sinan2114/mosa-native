@@ -11,10 +11,26 @@ use crate::{recent, theme};
 const START_SIZE: Size<Pixels> = size(px(800.), px(650.));
 const BOARD_SIZE: Size<Pixels> = size(px(1440.), px(900.));
 
+pub const OPEN_ANOTHER_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-o"
+} else {
+    "ctrl-o"
+};
+
+actions!(mosa, [OpenAnother]);
+
 #[derive(Default)]
+enum StartWindow {
+    #[default]
+    Closed,
+    Opening,
+    Open(AnyWindowHandle),
+}
+
 struct Windows {
     recent_file: Option<PathBuf>,
     projects: Vec<(PathBuf, AnyWindowHandle)>,
+    start: StartWindow,
 }
 
 impl Global for Windows {}
@@ -23,7 +39,10 @@ pub fn init(recent_file: Option<PathBuf>, cx: &mut App) {
     cx.set_global(Windows {
         recent_file,
         projects: Vec::new(),
+        start: StartWindow::Closed,
     });
+    cx.bind_keys([KeyBinding::new(OPEN_ANOTHER_KEY, OpenAnother, None)]);
+    cx.on_action(|_: &OpenAnother, cx| open_start(None, cx));
 }
 
 fn window_of(folder: &Path, cx: &App) -> Option<AnyWindowHandle> {
@@ -37,7 +56,17 @@ fn bring_to_front(window: AnyWindowHandle, cx: &mut App) -> Result<()> {
 }
 
 pub fn open_start(problem: Option<SharedString>, cx: &mut App) {
-    let recent_file = cx.global::<Windows>().recent_file.clone();
+    let shown = match cx.global::<Windows>().start {
+        StartWindow::Closed => false,
+        StartWindow::Opening => true,
+        StartWindow::Open(window) => bring_to_front(window, cx).is_ok(),
+    };
+    if shown {
+        return;
+    }
+    let windows = cx.global_mut::<Windows>();
+    windows.start = StartWindow::Opening;
+    let recent_file = windows.recent_file.clone();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, START_SIZE, cx)),
         titlebar: Some(TitlebarOptions {
@@ -49,9 +78,19 @@ pub fn open_start(problem: Option<SharedString>, cx: &mut App) {
         is_resizable: false,
         ..Default::default()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| {
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         theme::follow_system(window, cx);
         cx.new(|cx| Start::new(recent_file, problem, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            cx.global_mut::<Windows>().start = match &opened {
+                Ok((window, _)) => StartWindow::Open(*window),
+                Err(_) => StartWindow::Closed,
+            };
+        });
+        opened.map(|_| ())
     })
     .detach_and_log_err(cx);
 }
@@ -172,5 +211,35 @@ mod tests {
         open(one, cx);
         assert_eq!(cx.windows().len(), 2);
         assert!(!cx.windows().contains(&first));
+    }
+
+    fn press_open_another(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        cx.simulate_keystrokes(window, OPEN_ANOTHER_KEY);
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_start_screen_opens_once_over_a_project(cx: &mut TestAppContext) {
+        let dir = prepare(cx);
+        open(dir.path().join("Story"), cx);
+        let project = cx.windows()[0];
+        cx.simulate_keystrokes(project, &[OPEN_ANOTHER_KEY; 2].join(" "));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+        let start = *cx.windows().iter().find(|w| **w != project).unwrap();
+
+        project
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        press_open_another(project, cx);
+        assert_eq!((cx.windows().len(), front(cx)), (2, start));
+
+        cx.simulate_keystrokes(start, "enter");
+        cx.run_until_parked();
+        assert_eq!(cx.windows(), [project]);
+        assert_eq!(front(cx), project);
+
+        press_open_another(project, cx);
+        assert_eq!(cx.windows().len(), 2);
     }
 }
