@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fmt;
 use std::mem;
@@ -104,7 +104,7 @@ impl Job {
 
 #[derive(Default)]
 pub struct Saver {
-    waiting: Changes,
+    waiting: VecDeque<Changes>,
     notes: HashMap<File, Note>,
     saving: HashSet<File>,
     moving: HashSet<PathBuf>,
@@ -129,7 +129,7 @@ impl Saver {
         self.changes += 1;
         if let Some(text) = self.conflicts.remove(file) {
             self.notes.remove(file);
-            self.waiting.texts.insert(file.clone(), text);
+            self.latest().texts.insert(file.clone(), text);
             self.start(window, cx);
             cx.notify();
         }
@@ -143,28 +143,37 @@ impl Saver {
     }
 
     pub fn is_busy_with(&self, file: &File) -> bool {
-        self.waiting.texts.contains_key(file)
+        let mut waiting = self.waiting.iter();
+        waiting.any(|changes| changes.texts.contains_key(file))
             || self.saving.contains(file)
             || self.conflicts.contains_key(file)
     }
 
     pub fn settled(&self, folder: &Path) -> Option<u64> {
-        let mut files = self
-            .waiting
-            .texts
-            .keys()
-            .chain(self.conflicts.keys())
-            .chain(&self.saving);
+        let is_inside = |file: &File| file.folder == folder;
+        let is_waiting = |changes: &Changes| {
+            !changes.work.is_empty()
+                || changes.moves.contains_key(folder)
+                || changes.texts.keys().any(is_inside)
+        };
         let busy = self.working
-            || !self.waiting.work.is_empty()
             || self.moving.contains(folder)
-            || self.waiting.moves.contains_key(folder)
-            || files.any(|file| file.folder == folder);
+            || self.conflicts.keys().chain(&self.saving).any(is_inside)
+            || self.waiting.iter().any(is_waiting);
         (!busy).then_some(self.changes)
     }
 
     pub fn opened(&mut self, file: File, note: Note) {
         self.notes.insert(file, note);
+    }
+
+    fn latest(&mut self) -> &mut Changes {
+        let is_open = |changes: &Changes| changes.work.is_empty();
+        if !self.waiting.back().is_some_and(is_open) {
+            self.waiting.push_back(Changes::default());
+        }
+        let last = self.waiting.len() - 1;
+        &mut self.waiting[last]
     }
 
     pub fn save_text(
@@ -183,7 +192,7 @@ impl Saver {
         if !self.is_busy_with(file) && saved == Some(&text) {
             return;
         }
-        self.waiting.texts.insert(file.clone(), text);
+        self.latest().texts.insert(file.clone(), text);
         self.start(window, cx);
     }
 
@@ -195,7 +204,7 @@ impl Saver {
         cx: &mut Context<Self>,
     ) {
         self.changes += 1;
-        let moves = self.waiting.moves.entry(folder.into()).or_default();
+        let moves = self.latest().moves.entry(folder.into()).or_default();
         add_move(moves, moved);
         self.start(window, cx);
     }
@@ -208,10 +217,17 @@ impl Saver {
         cx: &mut Context<Self>,
     ) {
         self.changes += 1;
-        self.waiting.work.push(Box::new(move || {
+        let work: Work = Box::new(move || {
             let result = work();
             Box::new(move |window, cx| done(result, window, cx))
-        }));
+        });
+        match self.waiting.back_mut() {
+            Some(changes) => changes.work.push(work),
+            None => self.waiting.push_back(Changes {
+                work: vec![work],
+                ..Default::default()
+            }),
+        }
         self.start(window, cx);
     }
 
@@ -230,25 +246,29 @@ impl Saver {
             .into_iter()
             .map(|(file, note)| (follow(file), note))
             .collect();
-        for texts in [&mut self.conflicts, &mut self.waiting.texts] {
+        let follow_texts = |texts: &mut BTreeMap<File, String>| {
             *texts = mem::take(texts)
                 .into_iter()
                 .map(|(file, text)| (follow(file), text))
                 .collect();
+        };
+        follow_texts(&mut self.conflicts);
+        for changes in &mut self.waiting {
+            follow_texts(&mut changes.texts);
+            if let Some(moves) = changes.moves.get_mut(folder)
+                && let Some(mut moved) = moves.remove(from)
+            {
+                moved.name = to.into();
+                moves.insert(to.into(), moved);
+            }
+            changes.moves = mem::take(&mut changes.moves)
+                .into_iter()
+                .map(|(folder, moves)| {
+                    let folder = moved_path(&folder, &before, &after).unwrap_or(folder);
+                    (folder, moves)
+                })
+                .collect();
         }
-        if let Some(moves) = self.waiting.moves.get_mut(folder)
-            && let Some(mut moved) = moves.remove(from)
-        {
-            moved.name = to.into();
-            moves.insert(to.into(), moved);
-        }
-        self.waiting.moves = mem::take(&mut self.waiting.moves)
-            .into_iter()
-            .map(|(folder, moves)| {
-                let folder = moved_path(&folder, &before, &after).unwrap_or(folder);
-                (folder, moves)
-            })
-            .collect();
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -295,7 +315,7 @@ impl Saver {
     }
 
     fn take(&mut self) -> Job {
-        let waiting = mem::take(&mut self.waiting);
+        let waiting = self.waiting.pop_front().unwrap_or_default();
         self.saving = waiting.texts.keys().cloned().collect();
         self.moving = waiting.moves.keys().cloned().collect();
         self.working = !waiting.work.is_empty();
@@ -315,15 +335,14 @@ impl Saver {
         self.saving.clear();
         self.moving.clear();
         self.working = false;
-        self.waiting.work.splice(0..0, outcome.held);
-        for (folder, mut moves, result) in outcome.moves {
+        let mut again = Changes {
+            work: outcome.held,
+            ..Default::default()
+        };
+        for (folder, moves, result) in outcome.moves {
             if let Err(error) = result {
                 self.problem = Some(format!("{}: {error}", board_name(&folder)).into());
-                let waiting = self.waiting.moves.entry(folder).or_default();
-                for moved in mem::take(waiting).into_values() {
-                    add_move(&mut moves, moved);
-                }
-                *waiting = moves;
+                again.moves.insert(folder, moves);
             }
         }
         for (file, text, result) in outcome.texts {
@@ -332,14 +351,19 @@ impl Saver {
                     self.notes.insert(file, note);
                 }
                 Err(Error::Changed) => {
-                    let text = self.waiting.texts.remove(&file).unwrap_or(text);
+                    let waiting = self.waiting.iter_mut();
+                    let newer = waiting.filter_map(|changes| changes.texts.remove(&file));
+                    let text = newer.last().unwrap_or(text);
                     self.conflicts.insert(file, text);
                 }
                 Err(error) => {
                     self.problem = Some(format!("{file}: {error}").into());
-                    self.waiting.texts.entry(file).or_insert(text);
+                    again.texts.insert(file, text);
                 }
             }
+        }
+        if !again.is_empty() {
+            self.waiting.push_front(again);
         }
         outcome.done
     }
@@ -638,6 +662,21 @@ mod tests {
             ("Food", Some((2.0, 0.0)))
         );
         assert!(saver.read_with(cx, |saver, _| saver.settled(dir.path()).is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn a_move_after_a_change_is_saved_after_it(cx: &mut TestAppContext) {
+        let (dir, saver, cx) = open(cx);
+        let folder = dir.path().to_path_buf();
+        save(&dir, &saver, 1, cx);
+        saver.update_in(cx, |saver, window, cx| {
+            let work = move || board::read(&folder).unwrap()[0].position;
+            let done = |seen, _: &mut Window, _: &mut App| assert_eq!(seen, Some((1.0, 0.0)));
+            saver.run(work, done, window, cx);
+        });
+        save(&dir, &saver, 2, cx);
+        cx.run_until_parked();
+        assert_eq!(saved(&dir), Some((2.0, 0.0)));
     }
 
     #[gpui_kit::test]
