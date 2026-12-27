@@ -21,6 +21,7 @@ use crate::toolbar::Kind;
 
 const CARD_WIDTH: f64 = 300.0;
 const DROP_OFFSET: (f64, f64) = (150.0, 30.0);
+const PREVIEW_WIDTH: f64 = 200.0;
 const PADDING: f64 = 12.0;
 const BORDER: Pixels = px(1.);
 const LETTER_WIDTH: f64 = 7.0;
@@ -896,6 +897,24 @@ fn card_box(
                 card_box.child(card.text.clone())
             }
         })
+}
+
+pub struct Preview(Placed);
+
+impl Preview {
+    pub fn new(name: &str, content: &Content) -> Self {
+        Self(Placed::new(Card {
+            name: name.into(),
+            content: content.clone(),
+            position: None,
+            width: Some(PREVIEW_WIDTH),
+            height: None,
+        }))
+    }
+
+    pub fn draw(&self, cx: &App) -> Div {
+        card_box(&self.0, None, None, 1.0, cx)
+    }
 }
 
 pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {

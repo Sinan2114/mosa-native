@@ -7,10 +7,14 @@ use gpui_kit::*;
 
 use crate::theme::{LOGO, Palette, palette};
 
-const WIDTH: Pixels = px(73.);
+pub const WIDTH: Pixels = px(73.);
 const LIFT: f32 = 5.0;
 const LIFT_TIME: Duration = Duration::from_millis(100);
 const NOTE_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"><path d="M5.75 5.75h20.5M5.75 10.75h20.5M5.75 15.75h18.1"/></svg>"##;
+
+const CAN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M3.5 4h25l-2.2 24.2a2 2 0 0 1-2 1.8H7.7a2 2 0 0 1-2-1.8z"/></svg>"##;
+const CAN_SHADE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M3.4 6h25.2l-.2 2L4 10.4z"/></svg>"##;
+const CAN_LID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="2" y="3" width="28" height="4" rx="1"/></svg>"##;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -40,6 +44,7 @@ pub enum ToolEvent {
     Hover(Kind, bool),
     Press(Kind, Point<Pixels>),
     Create(Kind),
+    Trash,
 }
 
 pub fn draw(
@@ -70,6 +75,20 @@ pub fn draw(
         .border_color(colors.tool_rule)
         .bg(colors.canvas)
         .children(tools)
+        .child(div().flex_1())
+        .child(
+            button("Trash", &colors)
+                .test_support()
+                .on_click(move |_, window, cx| on_event(ToolEvent::Trash, window, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(trash_icon(&colors))
+                        .child(name("Trash", &colors)),
+                ),
+        )
 }
 
 fn draw_tool(
@@ -180,4 +199,22 @@ fn board_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
         .child(square(17., 8., 3.5, 0.25))
         .child(square(8., 17., 2., 0.75))
         .child(square(17., 17., 2., 0.5))
+}
+
+fn trash_icon(colors: &Palette) -> impl IntoElement + use<> {
+    let layer = |data, color| {
+        svg()
+            .data(data)
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .text_color(color)
+    };
+    div()
+        .relative()
+        .size(px(32.))
+        .child(layer(CAN, colors.can))
+        .child(layer(CAN_SHADE, colors.can_shade))
+        .child(layer(CAN_LID, colors.can))
 }

@@ -13,6 +13,7 @@ use gpui_kit::*;
 use crate::canvas::{Canvas, OpenBoard, RenamedBoard, TrashedCard, draw_draft};
 use crate::saver::{Saver, moved_path};
 use crate::toolbar::{self, Kind, Tool, ToolEvent};
+use crate::trash::{TrashEvent, TrashPanel};
 use crate::windows;
 
 const HOME: &str = "Home";
@@ -38,6 +39,7 @@ pub struct Boards {
     saver: Entity<Saver>,
     tool: Option<Tool>,
     hovered: Option<Kind>,
+    trash: Option<Entity<TrashPanel>>,
 }
 
 impl Boards {
@@ -63,6 +65,7 @@ impl Boards {
             saver,
             tool: None,
             hovered: None,
+            trash: None,
         }
     }
 
@@ -83,8 +86,11 @@ impl Boards {
         .detach();
         cx.subscribe(&canvas, |this, _, event, cx| this.follow(event, cx))
             .detach();
-        cx.subscribe(&canvas, |this, _, TrashedCard(file), _| {
+        cx.subscribe(&canvas, |this, _, TrashedCard(file), cx| {
             this.visited.retain(|folder, _| !folder.starts_with(file));
+            if let Some(trash) = &this.trash {
+                trash.update(cx, |trash, cx| trash.read(cx));
+            }
         })
         .detach();
         canvas
@@ -118,6 +124,9 @@ impl Boards {
 
     fn show(&mut self, path: Vec<String>, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
+        if self.path != path {
+            self.trash = None;
+        }
         self.path = path;
         self.page = page;
         cx.notify();
@@ -190,6 +199,7 @@ impl Boards {
             ToolEvent::Hover(..) => {}
             ToolEvent::Press(kind, at) => {
                 self.leave(window, cx);
+                self.trash = None;
                 self.tool = Some(Tool {
                     kind,
                     pressed_at: at,
@@ -197,9 +207,31 @@ impl Boards {
                     is_dragged: false,
                 });
             }
-            ToolEvent::Create(kind) => self.create(kind, None, window, cx),
+            ToolEvent::Create(kind) => {
+                self.trash = None;
+                self.create(kind, None, window, cx);
+            }
+            ToolEvent::Trash => self.toggle_trash(window, cx),
         }
         cx.notify();
+    }
+
+    fn toggle_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx);
+        if self.trash.take().is_some() {
+            return;
+        }
+        let (root, saver) = (self.root.clone(), self.saver.clone());
+        let trash = cx.new(|cx| TrashPanel::new(root, saver, window, cx));
+        cx.subscribe_in(&trash, window, |this, _, event, window, cx| match event {
+            TrashEvent::Close => {
+                this.trash = None;
+                cx.notify();
+            }
+            TrashEvent::Restored => this.go(this.path.clone(), window, cx),
+        })
+        .detach();
+        self.trash = Some(trash);
     }
 
     fn create(
@@ -372,12 +404,14 @@ impl Render for Boards {
             .child(listener.absolute().size_full())
             .child(self.render_path(cx))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .children(toolbar)
-                    .child(div().flex_1().min_w_0().child(page)),
+                div().flex_1().min_h_0().flex().children(toolbar).child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .child(page)
+                        .children(self.trash.clone()),
+                ),
             )
             .children(draft)
     }
@@ -388,6 +422,7 @@ mod tests {
     use std::fs;
     use std::prelude::v1::test;
 
+    use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt;
     use tempfile::TempDir;
 
@@ -414,7 +449,13 @@ mod tests {
         copy(&example, dir.path());
         let root = dir.path().to_path_buf();
         let cards = board::read(&root).unwrap();
-        let (boards, cx) = cx.add_window_view(|window, cx| Boards::new(root, cards, window, cx));
+        let mut boards = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Boards::new(root, cards, window, cx));
+            boards = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let boards = boards.unwrap();
         cx.update(|window, cx| window.render_frame(cx));
         (dir, boards, cx)
     }
@@ -976,5 +1017,80 @@ mod tests {
         cx.simulate_keystrokes("delete");
         settle(cx);
         boards.read_with(cx, |boards, _| assert_eq!(boards.visited.len(), 1));
+    }
+
+    fn delete(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) {
+        click_card(boards, name, cx);
+        cx.simulate_keystrokes("delete");
+        settle(cx);
+    }
+
+    fn click(id: impl Into<ElementId>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        });
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn the_trash_gives_a_board_back_to_its_place(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let menu = spot(&boards, "Menu", cx);
+        delete(&boards, "Menu", cx);
+        click("Trash", cx);
+        click(("restore", 0usize), cx);
+        assert_eq!(spot(&boards, "Menu", cx), menu);
+        assert!(dir.path().join("Menu/Drinks.md").exists());
+        assert!(boards.read_with(cx, |boards, _| boards.trash.is_some()));
+
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        assert!(boards.read_with(cx, |boards, _| boards.trash.is_none()));
+        enter(&boards, "Menu", cx);
+        assert_eq!(names(&boards, cx), ["Drinks.md"]);
+    }
+
+    #[gpui_kit::test]
+    fn deleting_forever_asks_first(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        for name in ["Rain plan.md", "Welcome.md", "Menu"] {
+            delete(&boards, name, cx);
+        }
+        let count = || board::read_trash(dir.path()).unwrap().len();
+        click("Trash", cx);
+        click(("delete-forever", 0usize), cx);
+        assert_eq!(count(), 3);
+        click("cancel", cx);
+        assert_eq!(count(), 3);
+        click(("delete-forever", 0usize), cx);
+        click("ok", cx);
+        let left = board::read_trash(dir.path()).unwrap();
+        assert!(left.iter().all(|card| card.name != "Menu") && left.len() == 2);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        settle(cx);
+        click("empty-trash", cx);
+        assert_eq!(count(), 2);
+        click("ok", cx);
+        assert_eq!(count(), 0);
+        assert!(boards.read_with(cx, |boards, _| boards.trash.is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn the_trash_closes_with_its_button_and_escape(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        let is_open =
+            |cx: &mut VisualTestContext| boards.read_with(cx, |boards, _| boards.trash.is_some());
+        click("Trash", cx);
+        assert!(is_open(cx));
+        click("Trash", cx);
+        assert!(!is_open(cx));
+        click("Trash", cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(cx));
+        enter(&boards, "Menu", cx);
+        click("Trash", cx);
+        go_home(cx);
+        assert!(!is_open(cx));
     }
 }

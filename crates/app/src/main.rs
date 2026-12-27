@@ -12,6 +12,7 @@ mod saver;
 mod start;
 mod theme;
 mod toolbar;
+mod trash;
 mod windows;
 
 use std::env;
