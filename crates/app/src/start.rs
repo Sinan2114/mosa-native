@@ -805,7 +805,7 @@ mod tests {
         click("create", cx);
         assert!(is_open(cx));
         let folder = dir.path().join("Story two");
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        assert!(board::read(&folder).unwrap().is_empty());
         assert_eq!(recent::read(&file).unwrap()[0], folder);
     }
 

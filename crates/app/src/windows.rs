@@ -7,7 +7,7 @@ use gpui_kit::*;
 use crate::boards::{Boards, is_missing, read_patiently};
 use crate::saver::board_name;
 use crate::start::Start;
-use crate::{recent, theme};
+use crate::{instructions, recent, theme};
 
 const START_SIZE: Size<Pixels> = size(px(800.), px(650.));
 const BOARD_SIZE: Size<Pixels> = size(px(1440.), px(900.));
@@ -126,6 +126,15 @@ pub async fn open_folder(folder: PathBuf, cx: &mut AsyncApp) -> Result<(), Share
     cx.update(|cx| open_board(folder.clone(), real, cards, cx))
         .await
         .map_err(|error| format!("Could not open a window: {error}"))?;
+    cx.background_spawn({
+        let folder = folder.clone();
+        async move {
+            if let Err(error) = instructions::write(&folder) {
+                eprintln!("Could not write the instructions for the AI: {error}");
+            }
+        }
+    })
+    .detach();
     let recent_file = cx.update(|cx| cx.global::<Windows>().recent_file.clone());
     if let Some(file) = recent_file {
         cx.background_spawn(async move { recent::add(&file, &folder) })
@@ -222,6 +231,17 @@ mod tests {
         open(one, cx);
         assert_eq!(cx.windows().len(), 2);
         assert!(!cx.windows().contains(&first));
+    }
+
+    #[gpui_kit::test]
+    fn a_project_opens_with_its_instructions_if_they_can_be_written(cx: &mut TestAppContext) {
+        let dir = prepare(cx);
+        let [one, two] = ["Año 1", "Story"].map(|name| dir.path().join(name));
+        fs::write(two.join(".claude"), "not a folder").unwrap();
+        open(one.clone(), cx);
+        assert!(one.join(".claude/rules/mosa-native.md").is_file());
+        open(two, cx);
+        assert_eq!(cx.windows().len(), 2);
     }
 
     fn press_open_another(window: AnyWindowHandle, cx: &mut TestAppContext) {

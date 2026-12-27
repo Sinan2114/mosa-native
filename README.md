@@ -172,6 +172,16 @@ From the code, write `cargo run -- picture` instead of `mosa picture`.
   would become a card.
 - If something goes wrong, it writes what happened and ends with an exit code other than zero.
 
+## Working with an AI
+
+When a folder is opened, the app writes `.claude/rules/mosa-native.md` in it. Claude Code reads that
+file by itself in any session started there, so it already knows how boards and cards are stored,
+how to arrange them without overlaps, and how to look at a picture of the result.
+
+That file belongs to the app, which rewrites it when it changes. Write your own rules in
+`.claude/CLAUDE.md`: the app never touches it, or anything else in `.claude`. The file has the path of
+the `mosa` command on your computer, so leave it out if you share the folder.
+
 ## Speed and memory
 
 Compared with the desktop app of Mosa, the web version:
