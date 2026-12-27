@@ -300,6 +300,8 @@ impl Canvas {
         let cards = arrange(cards, view, window.viewport_size());
         cx.observe(&saver, |_, _, cx| cx.notify()).detach();
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_activation(window, |_, _, cx| cx.notify())
+            .detach();
         Self {
             root,
             focus: cx.focus_handle(),
@@ -2040,8 +2042,10 @@ impl Canvas {
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let plays = window.is_window_active();
         let wants = self.wanted_images(window.scale_factor().into());
-        self.images.update(cx, |images, cx| images.show(wants, cx));
+        self.images
+            .update(cx, |images, cx| images.show(wants, plays, cx));
         let (this, listening) = (cx.entity(), cx.entity());
         let edited = self.editing.as_ref().map(|editing| editing.index);
         let order = (0..self.cards.len())

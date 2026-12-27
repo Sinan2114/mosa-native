@@ -539,7 +539,7 @@ impl Render for Boards {
             Page::Problem(problem) => {
                 let page = self.render_problem(problem.clone(), cx);
                 self.images
-                    .update(cx, |images, cx| images.show(Vec::new(), cx));
+                    .update(cx, |images, cx| images.show(Vec::new(), false, cx));
                 (page.into_any_element(), None, None)
             }
         };

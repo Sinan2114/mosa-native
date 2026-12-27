@@ -3,14 +3,21 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
+use async_channel::{Receiver, Sender};
 use board::{Image, Stamp};
 use gpui_kit::*;
-use image::{DynamicImage, Frame, ImageDecoder, ImageReader, RgbaImage};
+use image::codecs::gif::GifDecoder;
+use image::{AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageReader, RgbaImage};
 
 const LOADERS: usize = 3;
 const CACHE: usize = if cfg!(test) { 1 << 20 } else { 64 << 20 };
 const MAX_SIDE: f64 = 8192.0;
+const SHORTEST_DELAY: Duration = Duration::from_millis(20);
+const USUAL_DELAY: Duration = Duration::from_millis(100);
 
 #[derive(Clone)]
 pub struct Want {
@@ -51,6 +58,14 @@ pub enum Picture {
     Failed,
 }
 
+type Shot = (Arc<RenderImage>, Duration);
+
+struct Player {
+    shots: Receiver<Shot>,
+    level: Arc<AtomicU32>,
+    playing: Option<Task<()>>,
+}
+
 struct Slot {
     want: Want,
     is_wanted: bool,
@@ -58,6 +73,8 @@ struct Slot {
     picture: Picture,
     level: u32,
     loading: Option<Task<()>>,
+    player: Option<Player>,
+    is_still: bool,
 }
 
 impl Slot {
@@ -83,6 +100,7 @@ pub struct Images {
     slots: HashMap<PathBuf, Slot>,
     order: Vec<PathBuf>,
     turn: u64,
+    plays: bool,
 }
 
 impl Images {
@@ -96,8 +114,9 @@ impl Images {
         wanted.all(Slot::is_settled)
     }
 
-    pub fn show(&mut self, wants: Vec<Want>, cx: &mut Context<Self>) {
+    pub fn show(&mut self, wants: Vec<Want>, plays: bool, cx: &mut Context<Self>) {
         self.turn += 1;
+        self.plays = plays;
         for slot in self.slots.values_mut() {
             slot.is_wanted = false;
         }
@@ -111,9 +130,13 @@ impl Images {
                 picture: Picture::Loading,
                 level: 0,
                 loading: None,
+                player: None,
+                is_still: !is_gif(&want.path),
             });
             if slot.want.stamp != want.stamp {
                 slot.loading = None;
+                slot.player = None;
+                slot.is_still = !is_gif(&want.path);
                 slot.level = 0;
                 if let Picture::Failed = slot.picture {
                     slot.picture = Picture::Loading;
@@ -123,8 +146,65 @@ impl Images {
             slot.is_wanted = true;
             slot.last_wanted = self.turn;
         }
+        self.play(cx);
         self.start(cx);
         self.forget();
+    }
+
+    fn play(&mut self, cx: &mut Context<Self>) {
+        for (path, slot) in &mut self.slots {
+            if !slot.is_wanted {
+                slot.player = None;
+                continue;
+            }
+            if !self.plays {
+                if let Some(player) = &mut slot.player {
+                    player.playing = None;
+                }
+                continue;
+            }
+            let is_ready = matches!(slot.picture, Picture::Ready(_));
+            if slot.is_still || slot.loading.is_some() || !is_ready {
+                continue;
+            }
+            let want = &slot.want;
+            let player = slot.player.get_or_insert_with(|| {
+                let (sender, shots) = async_channel::bounded(1);
+                let level = Arc::new(AtomicU32::new(want.level));
+                let (path, size, asked) = (path.clone(), want.size, level.clone());
+                thread::spawn(move || read_shots(&path, size, &asked, &sender));
+                Player {
+                    shots,
+                    level,
+                    playing: None,
+                }
+            });
+            player.level.store(want.level, Ordering::Relaxed);
+            slot.level = want.level;
+            if player.playing.is_none() {
+                let (path, shots) = (path.clone(), player.shots.clone());
+                player.playing = Some(cx.spawn(async move |this, cx| {
+                    let mut next = Instant::now();
+                    while let Ok((image, delay)) = shots.recv().await {
+                        let wait = next.saturating_duration_since(Instant::now());
+                        cx.background_executor().timer(wait).await;
+                        next = next.max(Instant::now()) + delay;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(slot) = this.slots.get_mut(&path) {
+                                slot.picture = Picture::Ready(image);
+                            }
+                            cx.notify();
+                        });
+                    }
+                    let _ = this.update(cx, |this, _| {
+                        if let Some(slot) = this.slots.get_mut(&path) {
+                            slot.is_still = true;
+                            slot.player = None;
+                        }
+                    });
+                }));
+            }
+        }
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -137,7 +217,7 @@ impl Images {
             let Some(slot) = self.slots.get_mut(path) else {
                 continue;
             };
-            if slot.loading.is_some() || slot.is_settled() {
+            if slot.loading.is_some() || slot.player.is_some() || slot.is_settled() {
                 continue;
             }
             free -= 1;
@@ -164,6 +244,7 @@ impl Images {
                         slot.level = level;
                         slot.picture = loaded.map_or(Picture::Failed, Picture::Ready);
                     }
+                    this.play(cx);
                     this.start(cx);
                     this.forget();
                     cx.notify();
@@ -187,6 +268,39 @@ impl Images {
             if total > CACHE {
                 self.slots.remove(&path);
             }
+        }
+    }
+}
+
+fn is_gif(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|end| end.eq_ignore_ascii_case("gif"))
+}
+
+fn read_shots(path: &Path, natural: (f64, f64), level: &AtomicU32, shots: &Sender<Shot>) {
+    let Ok(bytes) = fs::read(path) else {
+        return;
+    };
+    loop {
+        let Ok(gif) = GifDecoder::new(Cursor::new(&bytes)) else {
+            return;
+        };
+        let mut count = 0;
+        for frame in gif.into_frames().map_while(Result::ok) {
+            let mut delay = Duration::from(frame.delay());
+            if delay < SHORTEST_DELAY {
+                delay = USUAL_DELAY;
+            }
+            let scale = scale(natural, level.load(Ordering::Relaxed));
+            let image = shrink(frame.into_buffer().into(), scale);
+            let shot = (render_image(image.into_rgba8()), delay);
+            if shots.send_blocking(shot).is_err() {
+                return;
+            }
+            count += 1;
+        }
+        if count < 2 {
+            return;
         }
     }
 }
@@ -249,7 +363,8 @@ fn render_image(mut pixels: RgbaImage) -> Arc<RenderImage> {
 mod tests {
     use std::prelude::v1::test;
 
-    use image::{Rgb, RgbImage, Rgba};
+    use image::codecs::gif::GifEncoder;
+    use image::{Delay, Rgb, RgbImage, Rgba};
 
     use super::*;
 
@@ -283,7 +398,7 @@ mod tests {
             (60.0, 100),
         ] {
             let wants = vec![want(dir.path(), "photo.png", asked)];
-            images.update(cx, |images, cx| images.show(wants, cx));
+            images.update(cx, |images, cx| images.show(wants, false, cx));
             cx.run_until_parked();
             assert_eq!(width(&images, &path, cx), shown, "{asked}");
             assert!(images.read_with(cx, |images, _| images.is_settled()));
@@ -291,13 +406,13 @@ mod tests {
 
         RgbImage::new(500, 500).save(&path).unwrap();
         let wants = vec![want(dir.path(), "photo.png", 500.0)];
-        images.update(cx, |images, cx| images.show(wants, cx));
+        images.update(cx, |images, cx| images.show(wants, false, cx));
         cx.run_until_parked();
         assert_eq!(width(&images, &path, cx), 500);
 
         fs::write(&path, &fs::read(&path).unwrap()[..60]).unwrap();
         let wants = vec![want(dir.path(), "photo.png", 500.0)];
-        images.update(cx, |images, cx| images.show(wants, cx));
+        images.update(cx, |images, cx| images.show(wants, false, cx));
         cx.run_until_parked();
         images.read_with(cx, |images, _| {
             assert!(matches!(images.picture(&path), Picture::Failed));
@@ -315,15 +430,81 @@ mod tests {
         let images = cx.new(|_| Images::default());
         for index in 0..6 {
             let wants = vec![want(dir.path(), &format!("{index}.png"), 300.0)];
-            images.update(cx, |images, cx| images.show(wants, cx));
+            images.update(cx, |images, cx| images.show(wants, false, cx));
             cx.run_until_parked();
         }
-        images.update(cx, |images, cx| images.show(Vec::new(), cx));
+        images.update(cx, |images, cx| images.show(Vec::new(), false, cx));
         images.read_with(cx, |images, _| {
             let kept: usize = images.slots.values().map(Slot::bytes).sum();
             assert!(kept > 0 && kept <= CACHE, "{kept}");
             assert!(images.slots.contains_key(&dir.path().join("5.png")));
         });
+    }
+
+    fn write_gif(path: &Path, shades: &[u8]) {
+        let mut gif = GifEncoder::new(fs::File::create(path).unwrap());
+        for shade in shades {
+            let pixels = RgbaImage::from_pixel(40, 20, Rgba([*shade, 0, 0, 255]));
+            let delay = Delay::from_numer_denom_ms(50, 1);
+            let frame = Frame::from_parts(pixels, 0, 0, delay);
+            gif.encode_frame(frame).unwrap();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_gif_plays_in_a_loop_only_while_it_is_shown(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wave.gif");
+        write_gif(&path, &[50, 150, 250]);
+        let images = cx.new(|_| Images::default());
+        let show = |plays, cx: &mut TestAppContext| {
+            let wants = vec![want(dir.path(), "wave.gif", 40.0)];
+            images.update(cx, |images, cx| images.show(wants, plays, cx));
+        };
+        let watch = |cx: &mut TestAppContext| {
+            let mut seen = Vec::new();
+            for _ in 0..60 {
+                cx.executor().advance_clock(Duration::from_millis(50));
+                cx.run_until_parked();
+                thread::sleep(Duration::from_millis(5));
+                let picture = images.read_with(cx, |images, _| images.picture(&path));
+                if let Picture::Ready(image) = picture {
+                    let shade = image.as_bytes(0).unwrap()[2];
+                    if seen.last() != Some(&shade) {
+                        seen.push(shade);
+                    }
+                }
+            }
+            seen
+        };
+        show(true, cx);
+        let seen = watch(cx);
+        assert!(seen.len() > 6, "{seen:?}");
+        for shades in seen.windows(2) {
+            assert_eq!(
+                shades[1],
+                if shades[0] == 250 {
+                    50
+                } else {
+                    shades[0] + 100
+                }
+            );
+        }
+        show(false, cx);
+        assert_eq!(watch(cx).len(), 1);
+        show(true, cx);
+        assert!(watch(cx).len() > 6);
+        images.update(cx, |images, cx| images.show(Vec::new(), true, cx));
+        assert_eq!(watch(cx).len(), 1);
+        images.read_with(cx, |images, _| {
+            assert!(images.slots[&path].player.is_none())
+        });
+
+        write_gif(&path, &[70]);
+        show(true, cx);
+        assert_eq!(watch(cx).last(), Some(&70));
+        images.read_with(cx, |images, _| assert!(images.slots[&path].is_still));
     }
 
     #[test]

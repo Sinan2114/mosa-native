@@ -300,7 +300,8 @@ impl Render for TrashPanel {
         let cards = self.cards.iter().flatten();
         let wants = cards.filter_map(|(card, preview)| preview.want(card.file(&self.root), scale));
         let wants = wants.collect();
-        self.images.update(cx, |images, cx| images.show(wants, cx));
+        self.images
+            .update(cx, |images, cx| images.show(wants, false, cx));
         let colors = palette(cx);
         let is_empty = self.cards.as_ref().is_some_and(Vec::is_empty);
         let message = |text: SharedString, color| {
