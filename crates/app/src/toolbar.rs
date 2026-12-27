@@ -46,6 +46,7 @@ impl Kind {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ImageTool {
+    Crop,
     RotateLeft,
     FlipHorizontal,
     FlipVertical,
@@ -53,7 +54,8 @@ pub enum ImageTool {
 }
 
 impl ImageTool {
-    const ALL: [ImageTool; 4] = [
+    const ALL: [ImageTool; 5] = [
+        ImageTool::Crop,
         ImageTool::RotateLeft,
         ImageTool::FlipHorizontal,
         ImageTool::FlipVertical,
@@ -62,6 +64,7 @@ impl ImageTool {
 
     fn label(self) -> &'static str {
         match self {
+            ImageTool::Crop => "Crop",
             ImageTool::RotateLeft => "Rotate left",
             ImageTool::FlipHorizontal => "Flip horizontal",
             ImageTool::FlipVertical => "Flip vertical",
@@ -78,19 +81,11 @@ impl ImageTool {
 
     fn icon(self) -> &'static str {
         match self {
+            ImageTool::Crop => "icons/crop.svg",
             ImageTool::RotateLeft => "icons/rotate-ccw-square.svg",
             ImageTool::FlipHorizontal => "icons/square-centerline-dashed-horizontal.svg",
             ImageTool::FlipVertical => "icons/square-centerline-dashed-vertical.svg",
             ImageTool::Reset => "icons/rotate-ccw.svg",
-        }
-    }
-
-    pub fn apply(self, edit: Edit) -> Edit {
-        match self {
-            ImageTool::RotateLeft => edit.rotated_left(),
-            ImageTool::FlipHorizontal => edit.flipped_across(),
-            ImageTool::FlipVertical => edit.flipped_down(),
-            ImageTool::Reset => Edit::default(),
         }
     }
 }

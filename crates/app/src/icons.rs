@@ -11,6 +11,7 @@ const LETTERS: &str = "text:";
 gpui_kit::assets::icon_assets!(
     ToolIcons,
     [
+        Crop,
         RotateCcw,
         RotateCcwSquare,
         SquareCenterlineDashedHorizontal,

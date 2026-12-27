@@ -4,7 +4,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Card, Error};
+use board::{Card, Edit, Error};
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName};
@@ -14,6 +14,7 @@ use gpui_kit::*;
 use crate::canvas::{
     Canvas, OpenBoard, OpenImage, Released, RenamedBoard, TrashedCard, draw_draft,
 };
+use crate::crop::{CloseCropper, Cropper};
 use crate::history::Way;
 use crate::images::Images;
 use crate::saver::{Saver, moved_path};
@@ -57,6 +58,7 @@ pub struct Boards {
     hovered: Option<Kind>,
     trash: Option<Entity<TrashPanel>>,
     viewer: Option<Entity<Viewer>>,
+    cropper: Option<Entity<Cropper>>,
 }
 
 impl Boards {
@@ -91,6 +93,7 @@ impl Boards {
             hovered: None,
             trash: None,
             viewer: None,
+            cropper: None,
         }
     }
 
@@ -167,7 +170,7 @@ impl Boards {
         }
         self.path = path;
         self.page = page;
-        if self.viewer.take().is_some() {
+        if self.viewer.take().is_some() | self.cropper.take().is_some() {
             self.focus_page(window, cx);
         }
         cx.notify();
@@ -334,14 +337,39 @@ impl Boards {
         cx.notify();
     }
 
-    fn edit_image(&self, tool: ImageTool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Page::Board(canvas) = &self.page {
-            canvas.update(cx, |canvas, cx| {
-                if let Some((name, edit)) = canvas.selected_image(cx) {
-                    canvas.edit_image(&name, tool.apply(edit), window, cx);
-                }
-            });
-        }
+    fn edit_image(&mut self, tool: ImageTool, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let Some((name, edit)) = canvas.read(cx).selected_image(cx) else {
+            return;
+        };
+        let edit = match tool {
+            ImageTool::Crop => return self.crop_image(&canvas.clone(), name, edit, window, cx),
+            ImageTool::RotateLeft => edit.rotated_left(),
+            ImageTool::FlipHorizontal => edit.flipped_across(),
+            ImageTool::FlipVertical => edit.flipped_down(),
+            ImageTool::Reset => Edit::default(),
+        };
+        canvas.update(cx, |canvas, cx| canvas.edit_image(&name, edit, window, cx));
+    }
+
+    fn crop_image(
+        &mut self,
+        canvas: &Entity<Canvas>,
+        name: String,
+        edit: Edit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cropper = cx.new(|cx| Cropper::new(canvas.clone(), name, edit, window, cx));
+        cx.subscribe_in(&cropper, window, |this, _, _: &CloseCropper, window, cx| {
+            this.cropper = None;
+            this.focus_page(window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.cropper = Some(cropper);
     }
 
     fn choose_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -640,6 +668,7 @@ impl Render for Boards {
             )
             .children(draft)
             .children(self.viewer.clone())
+            .children(self.cropper.clone())
     }
 }
 
@@ -1475,6 +1504,85 @@ mod tests {
 
         use_tool("Back", cx);
         assert!(!has_tool("Rotate left", cx) && has_tool("Note", cx));
+    }
+
+    fn pull(id: &'static str, by: (f32, f32), cx: &mut VisualTestContext) {
+        settle(cx);
+        cx.update(|window, cx| {
+            let from = window.find(id).bounds().center();
+            window.drag(from, from + point(px(by.0), px(by.1)), cx);
+        });
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn an_image_is_cropped_with_its_handles(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        let (layout, original) = (read("board.json"), read("Lantern.svg"));
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
+        let is_cropping = |cx: &mut VisualTestContext| {
+            settle(cx);
+            boards.read_with(cx, |boards, _| boards.cropper.is_some())
+        };
+        let bounds = |id: &'static str, cx: &mut VisualTestContext| {
+            settle(cx);
+            cx.update(|window, _| window.find(id).bounds())
+        };
+
+        use_tool("Crop", cx);
+        assert!(is_cropping(cx));
+        let image = bounds("crop-image", cx);
+        assert_eq!(bounds("crop-selection", cx), image);
+        let half = |length: Pixels| f32::from(length) / 2.;
+        let (across, down) = (half(image.size.width), half(image.size.height));
+        pull("crop-top-left", (across, down), cx);
+        cx.simulate_keystrokes("delete secondary-z");
+        cx.simulate_keystrokes("escape");
+        assert!(!is_cropping(cx));
+        assert_eq!(read("board.json"), layout);
+
+        use_tool("Crop", cx);
+        pull("crop-top-left", (across, down), cx);
+        pull("crop-selection", (-across, -5000.), cx);
+        cx.update(|window, cx| window.click("crop-save", cx));
+        assert!(!is_cropping(cx));
+        let crop = lantern(&dir).edit.crop.unwrap();
+        assert_eq!((crop.x, crop.y), (0.0, 0.0));
+        assert!((crop.w - 0.5).abs() < 0.001 && (crop.h - 0.5).abs() < 0.001);
+        assert!(has_tool("Reset", cx));
+
+        use_tool("Rotate left", cx);
+        use_tool("Flip horizontal", cx);
+        use_tool("Crop", cx);
+        let selection = bounds("crop-selection", cx);
+        let image = bounds("crop-image", cx);
+        assert!((selection.right() - image.right()).abs() < px(1.));
+        assert!((selection.bottom() - image.bottom()).abs() < px(1.));
+        cx.update(|window, cx| window.click("crop-cancel", cx));
+        assert!(!is_cropping(cx));
+
+        for _ in 0..3 {
+            assert_ne!(read("board.json"), layout);
+            cx.simulate_keystrokes("secondary-z");
+            settle(cx);
+        }
+        assert_eq!(read("board.json"), layout);
+        assert_eq!(read("Lantern.svg"), original);
+    }
+
+    #[gpui_kit::test]
+    fn cropping_ends_when_the_image_is_gone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
+        use_tool("Crop", cx);
+        fs::remove_file(dir.path().join("Lantern.svg")).unwrap();
+        look(&boards, cx);
+        wait(cx);
+        settle(cx);
+        assert!(boards.read_with(cx, |boards, _| boards.cropper.is_none()));
     }
 
     fn drag_tool(label: &'static str, to: Point<Pixels>, cx: &mut VisualTestContext) {
