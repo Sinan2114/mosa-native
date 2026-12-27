@@ -130,6 +130,20 @@ pub fn free_spot(taken: &[Area], visible: Area, w: f64, h: f64) -> Spot {
         .unwrap_or_default()
 }
 
+pub fn reading_order(areas: &[Area]) -> Vec<usize> {
+    let mut left: Vec<_> = (0..areas.len()).collect();
+    left.sort_by(|a, b| areas[*a].y.total_cmp(&areas[*b].y));
+    let mut order = Vec::new();
+    while let Some(first) = left.first() {
+        let middle = areas[*first].y + areas[*first].h / 2.0;
+        let in_row = left.partition_point(|index| areas[*index].y <= middle);
+        let mut row: Vec<_> = left.drain(..in_row).collect();
+        row.sort_by(|a, b| areas[*a].x.total_cmp(&areas[*b].x));
+        order.extend(row);
+    }
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +161,20 @@ mod tests {
             assert!((before.x - after.x).abs() < 1e-9 && (before.y - after.y).abs() < 1e-9);
             assert!((MIN_ZOOM..=MAX_ZOOM).contains(&view.zoom));
         }
+    }
+
+    #[test]
+    fn areas_are_read_by_rows() {
+        let area = |x, y, h| Area { x, y, w: 100.0, h };
+        let areas = [
+            area(300.0, 210.0, 100.0),
+            area(200.0, 0.0, 100.0),
+            area(0.0, 30.0, 400.0),
+            area(400.0, 49.0, 20.0),
+            area(-50.0, 220.0, 0.0),
+        ];
+        assert_eq!(reading_order(&areas), [2, 1, 3, 4, 0]);
+        assert!(reading_order(&[]).is_empty());
     }
 
     #[test]
