@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use board::Edit;
 use gpui_kit::base::motion::{Easing, Transition, transition};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
@@ -23,6 +22,8 @@ const NOTE_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 
 const PICTURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="7.75" y="7.75" width="16.5" height="16.5" rx="2.5"/><circle cx="13" cy="13" r="1.75"/><path d="m24.25 18-3.7-3.6a1.2 1.2 0 0 0-1.7 0L9.5 23.5"/></svg>"##;
 
+const EDIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.75 11.75v10.5h10.5M6.75 14.25h12v11"/><path d="M17 8.75h3.5a4 4 0 0 1 4 4v3M19.25 6 16.5 8.75l2.75 2.75"/></svg>"##;
+
 const CAN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M3.5 4h25l-2.2 24.2a2 2 0 0 1-2 1.8H7.7a2 2 0 0 1-2-1.8z"/></svg>"##;
 const CAN_SHADE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M3.4 6h25.2l-.2 2L4 10.4z"/></svg>"##;
 const CAN_LID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="2" y="3" width="28" height="4" rx="1"/></svg>"##;
@@ -44,52 +45,6 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ImageTool {
-    Crop,
-    RotateLeft,
-    FlipHorizontal,
-    FlipVertical,
-    Reset,
-}
-
-impl ImageTool {
-    const ALL: [ImageTool; 5] = [
-        ImageTool::Crop,
-        ImageTool::RotateLeft,
-        ImageTool::FlipHorizontal,
-        ImageTool::FlipVertical,
-        ImageTool::Reset,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            ImageTool::Crop => "Crop",
-            ImageTool::RotateLeft => "Rotate left",
-            ImageTool::FlipHorizontal => "Flip horizontal",
-            ImageTool::FlipVertical => "Flip vertical",
-            ImageTool::Reset => "Reset",
-        }
-    }
-
-    fn hint(self) -> &'static str {
-        match self {
-            ImageTool::Reset => "Go back to the original image",
-            _ => self.label(),
-        }
-    }
-
-    fn icon(self) -> &'static str {
-        match self {
-            ImageTool::Crop => "icons/crop.svg",
-            ImageTool::RotateLeft => "icons/rotate-ccw-square.svg",
-            ImageTool::FlipHorizontal => "icons/square-centerline-dashed-horizontal.svg",
-            ImageTool::FlipVertical => "icons/square-centerline-dashed-vertical.svg",
-            ImageTool::Reset => "icons/rotate-ccw.svg",
-        }
-    }
-}
-
 pub struct Tool {
     pub kind: Kind,
     pub pressed_at: Point<Pixels>,
@@ -102,13 +57,13 @@ pub enum ToolEvent {
     Press(Kind, Point<Pixels>),
     Create(Kind),
     AddImages,
-    Image(ImageTool),
+    EditImage,
     Back,
     Trash,
 }
 
 pub fn draw(
-    image: Option<Edit>,
+    has_image: bool,
     hovered: Option<Kind>,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
@@ -116,14 +71,12 @@ pub fn draw(
 ) -> Div {
     let colors = palette(cx);
     let slide = Transition::new(SLIDE_TIME).easing(SLIDE_EASING);
-    let target = if image.is_some() { 1.0 } else { 0.0 };
+    let target = if has_image { 1.0 } else { 0.0 };
     let slide = transition("slide", target, slide, window, cx);
     let create = (slide < 1.0)
         .then(|| create_tools(hovered, &colors, on_event.clone(), window, cx).left(-WIDTH * slide));
-    let image = (slide > 0.0).then(|| {
-        image_tools(image.unwrap_or_default(), &colors, on_event.clone())
-            .left(WIDTH * (1.0 - slide))
-    });
+    let image =
+        (slide > 0.0).then(|| image_tools(&colors, on_event.clone()).left(WIDTH * (1.0 - slide)));
     div()
         .flex_none()
         .w(WIDTH)
@@ -200,35 +153,30 @@ fn create_tools(
                         .flex()
                         .flex_col()
                         .items_center()
-                        .child(picture_icon(colors))
+                        .child(tile(PICTURE, colors))
                         .child(name("Add image", colors)),
                 ),
         )
 }
 
 fn image_tools(
-    edit: Edit,
     colors: &Palette,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    let is_offered = |tool: &ImageTool| *tool != ImageTool::Reset || edit != Edit::default();
-    let tools = ImageTool::ALL.into_iter().filter(is_offered).map(|tool| {
-        let on_event = on_event.clone();
-        button(tool.label(), colors)
-            .test_support()
-            .tooltip(move |window, cx| Tooltip::new(tool.hint()).build(window, cx))
-            .on_click(move |_, window, cx| on_event(ToolEvent::Image(tool), window, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(tile(tool.icon(), colors))
-                    .child(name(tool.label(), colors)),
-            )
-    });
+    let edit = on_event.clone();
+    let edit = button("Edit", colors)
+        .test_support()
+        .tooltip(|window, cx| Tooltip::new("Edit").build(window, cx))
+        .on_click(move |_, window, cx| edit(ToolEvent::EditImage, window, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(tile(EDIT, colors))
+                .child(name("Edit", colors)),
+        );
     let (focus, text) = (colors.focus, colors.text);
-    let back = on_event.clone();
     div()
         .absolute()
         .top_0()
@@ -251,7 +199,7 @@ fn image_tools(
                 .focus_visible(move |button| button.border_color(focus))
                 .cursor_pointer()
                 .tooltip(|window, cx| Tooltip::new("Back").build(window, cx))
-                .on_click(move |_, window, cx| back(ToolEvent::Back, window, cx))
+                .on_click(move |_, window, cx| on_event(ToolEvent::Back, window, cx))
                 .child(
                     svg()
                         .data(BACK)
@@ -260,7 +208,7 @@ fn image_tools(
                         .group_hover("back", move |icon| icon.text_color(text)),
                 ),
         )
-        .children(tools)
+        .child(edit)
 }
 
 fn draw_tool(
@@ -373,23 +321,12 @@ fn board_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
         .child(square(17., 17., 2., 0.5))
 }
 
-fn picture_icon(colors: &Palette) -> impl IntoElement + use<> {
+fn tile(icon: &'static [u8], colors: &Palette) -> impl IntoElement + use<> {
     div()
         .size(px(32.))
         .rounded(px(4.))
         .bg(colors.tool_tile)
-        .child(svg().data(PICTURE).size_full().text_color(colors.text))
-}
-
-fn tile(icon: &'static str, colors: &Palette) -> impl IntoElement + use<> {
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(32.))
-        .rounded(px(4.))
-        .bg(colors.tool_tile)
-        .child(svg().path(icon).size(px(20.)).text_color(colors.text))
+        .child(svg().data(icon).size_full().text_color(colors.text))
 }
 
 fn trash_icon(colors: &Palette) -> impl IntoElement + use<> {
@@ -408,20 +345,4 @@ fn trash_icon(colors: &Palette) -> impl IntoElement + use<> {
         .child(layer(CAN, colors.can))
         .child(layer(CAN_SHADE, colors.can_shade))
         .child(layer(CAN_LID, colors.can))
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui_kit::AssetSource;
-
-    use super::ImageTool;
-    use crate::icons::Assets;
-
-    #[test]
-    fn every_image_tool_has_its_icon() {
-        for tool in ImageTool::ALL {
-            let icon = Assets.load(tool.icon()).ok().flatten();
-            assert!(icon.is_some(), "{tool:?}");
-        }
-    }
 }

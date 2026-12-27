@@ -117,7 +117,7 @@ On a board:
 | Double click a note              | Edits its text                              |
 | Double click a board             | Opens it                                    |
 | Double click an image            | Shows it large                              |
-| Select an image                  | Shows its tools: crop, rotate, flip, reset  |
+| Select an image, click **Edit**  | Opens it to crop, rotate or flip it         |
 | Click a name in the path         | Goes back to that board                     |
 | `Ctrl` + `O`, or the folder icon | Opens another project                       |
 | `Enter`, while naming a board    | Keeps the new name. `Escape` discards it    |
@@ -134,18 +134,19 @@ On a large image:
 | Right click, **Copy image**      | Copies it at full size                      |
 | `Escape`, or click outside       | Goes back to the board                      |
 
-While you crop an image:
+While you edit an image:
 
 | Control                          | What it does                                |
 | -------------------------------- | ------------------------------------------- |
+| **Crop**                         | Shows the whole image and the part to keep  |
 | Drag a handle or an edge         | Changes the part that stays                 |
 | Drag inside, or arrow keys       | Moves that part. `Shift` moves it more      |
 | Drag outside of it               | Starts a new one                            |
-| **Save**                         | Crops the image on the board                |
+| **Rotate left**, or a **Flip**   | Turns or mirrors the image                  |
+| **Save**                         | Applies everything, as one step to undo     |
 | `Escape`, or **Cancel**          | Leaves the image as it was                  |
 
 Editing an image never changes its file: the crop, the rotation and the flip are saved in `board.json`.
-**Reset** brings back the original at any time.
 
 The path at the top, such as `Home / Menu`, starts at the folder that was opened. The app never
 goes above it. A board that was already visited keeps its position and zoom until the app closes.

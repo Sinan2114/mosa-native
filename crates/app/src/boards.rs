@@ -4,7 +4,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Card, Edit, Error};
+use board::{Card, Error};
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName};
@@ -14,11 +14,11 @@ use gpui_kit::*;
 use crate::canvas::{
     Canvas, OpenBoard, OpenImage, Released, RenamedBoard, TrashedCard, draw_draft,
 };
-use crate::crop::{CloseCropper, Cropper};
 use crate::history::Way;
+use crate::image_editor::{CloseImageEditor, ImageEditor};
 use crate::images::Images;
 use crate::saver::{Saver, moved_path};
-use crate::toolbar::{self, ImageTool, Kind, Tool, ToolEvent};
+use crate::toolbar::{self, Kind, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
 use crate::viewer::{CloseViewer, Viewer};
 use crate::watcher::{self, Change};
@@ -58,7 +58,7 @@ pub struct Boards {
     hovered: Option<Kind>,
     trash: Option<Entity<TrashPanel>>,
     viewer: Option<Entity<Viewer>>,
-    cropper: Option<Entity<Cropper>>,
+    image_editor: Option<Entity<ImageEditor>>,
 }
 
 impl Boards {
@@ -93,7 +93,7 @@ impl Boards {
             hovered: None,
             trash: None,
             viewer: None,
-            cropper: None,
+            image_editor: None,
         }
     }
 
@@ -170,7 +170,7 @@ impl Boards {
         }
         self.path = path;
         self.page = page;
-        if self.viewer.take().is_some() | self.cropper.take().is_some() {
+        if self.viewer.take().is_some() | self.image_editor.take().is_some() {
             self.focus_page(window, cx);
         }
         cx.notify();
@@ -327,7 +327,7 @@ impl Boards {
                 self.create(kind, None, window, cx);
             }
             ToolEvent::AddImages => self.choose_images(window, cx),
-            ToolEvent::Image(tool) => self.edit_image(tool, window, cx),
+            ToolEvent::EditImage => self.edit_image(window, cx),
             ToolEvent::Back => {
                 self.leave(window, cx);
                 self.focus_page(window, cx);
@@ -337,39 +337,25 @@ impl Boards {
         cx.notify();
     }
 
-    fn edit_image(&mut self, tool: ImageTool, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Page::Board(canvas) = &self.page else {
             return;
         };
         let Some((name, edit)) = canvas.read(cx).selected_image(cx) else {
             return;
         };
-        let edit = match tool {
-            ImageTool::Crop => return self.crop_image(&canvas.clone(), name, edit, window, cx),
-            ImageTool::RotateLeft => edit.rotated_left(),
-            ImageTool::FlipHorizontal => edit.flipped_across(),
-            ImageTool::FlipVertical => edit.flipped_down(),
-            ImageTool::Reset => Edit::default(),
-        };
-        canvas.update(cx, |canvas, cx| canvas.edit_image(&name, edit, window, cx));
-    }
-
-    fn crop_image(
-        &mut self,
-        canvas: &Entity<Canvas>,
-        name: String,
-        edit: Edit,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let cropper = cx.new(|cx| Cropper::new(canvas.clone(), name, edit, window, cx));
-        cx.subscribe_in(&cropper, window, |this, _, _: &CloseCropper, window, cx| {
-            this.cropper = None;
-            this.focus_page(window, cx);
-            cx.notify();
-        })
+        let editor = cx.new(|cx| ImageEditor::new(canvas.clone(), name, edit, window, cx));
+        cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, _: &CloseImageEditor, window, cx| {
+                this.image_editor = None;
+                this.focus_page(window, cx);
+                cx.notify();
+            },
+        )
         .detach();
-        self.cropper = Some(cropper);
+        self.image_editor = Some(editor);
     }
 
     fn choose_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -632,8 +618,8 @@ impl Render for Boards {
                 };
                 let draft = self.render_draft(canvas, cx);
                 let page = canvas.clone().into_any_element();
-                let image = canvas.read(cx).selected_image(cx).map(|(_, edit)| edit);
-                let toolbar = toolbar::draw(image, self.hovered, on_event, window, cx);
+                let has_image = canvas.read(cx).selected_image(cx).is_some();
+                let toolbar = toolbar::draw(has_image, self.hovered, on_event, window, cx);
                 (page, Some(toolbar), draft)
             }
             Page::Problem(problem) => {
@@ -668,7 +654,7 @@ impl Render for Boards {
             )
             .children(draft)
             .children(self.viewer.clone())
-            .children(self.cropper.clone())
+            .children(self.image_editor.clone())
     }
 }
 
@@ -1462,50 +1448,6 @@ mod tests {
         settle(cx);
     }
 
-    #[gpui_kit::test]
-    fn an_image_is_rotated_and_flipped_with_one_click_each(cx: &mut TestAppContext) {
-        let (dir, boards, cx) = open(cx);
-        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
-        let (layout, original) = (read("board.json"), read("Lantern.svg"));
-        assert!(!has_tool("Rotate left", cx));
-        let at = grip(&boards, "Welcome.md", cx);
-        cx.simulate_click(at, Modifiers::default());
-        assert!(!has_tool("Rotate left", cx) && has_tool("Note", cx));
-        let at = grip(&boards, "Lantern.svg", cx);
-        cx.simulate_click(at, Modifiers::default());
-        assert!(has_tool("Rotate left", cx) && !has_tool("Note", cx));
-        assert!(!has_tool("Reset", cx));
-
-        let look = || {
-            let edit = lantern(&dir).edit;
-            (edit.rotate, edit.flip)
-        };
-        for (label, after) in [
-            ("Rotate left", (270, false)),
-            ("Flip horizontal", (90, true)),
-            ("Flip vertical", (90, false)),
-            ("Reset", (0, false)),
-        ] {
-            use_tool(label, cx);
-            assert_eq!(look(), after, "{label}");
-        }
-        assert!(!has_tool("Reset", cx));
-        assert_eq!(read("board.json"), layout);
-        for after in [(90, false), (90, true), (270, false), (0, false)] {
-            cx.simulate_keystrokes("secondary-z");
-            settle(cx);
-            assert_eq!(look(), after);
-        }
-        assert_eq!(read("board.json"), layout);
-        cx.simulate_keystrokes("secondary-y");
-        settle(cx);
-        assert_eq!(look(), (270, false));
-        assert_eq!(read("Lantern.svg"), original);
-
-        use_tool("Back", cx);
-        assert!(!has_tool("Rotate left", cx) && has_tool("Note", cx));
-    }
-
     fn pull(id: &'static str, by: (f32, f32), cx: &mut VisualTestContext) {
         settle(cx);
         cx.update(|window, cx| {
@@ -1515,74 +1457,102 @@ mod tests {
         settle(cx);
     }
 
+    fn press(id: &'static str, cx: &mut VisualTestContext) {
+        settle(cx);
+        cx.update(|window, cx| window.click(id, cx));
+        settle(cx);
+    }
+
+    fn is_editing(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> bool {
+        settle(cx);
+        boards.read_with(cx, |boards, _| boards.image_editor.is_some())
+    }
+
     #[gpui_kit::test]
-    fn an_image_is_cropped_with_its_handles(cx: &mut TestAppContext) {
+    fn the_bar_offers_to_edit_only_one_image(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        assert!(!has_tool("Edit", cx));
+        let at = grip(&boards, "Welcome.md", cx);
+        cx.simulate_click(at, Modifiers::default());
+        assert!(!has_tool("Edit", cx) && has_tool("Note", cx));
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
+        assert!(has_tool("Edit", cx) && !has_tool("Note", cx));
+        use_tool("Back", cx);
+        assert!(!has_tool("Edit", cx) && has_tool("Note", cx));
+        cx.simulate_keystrokes("secondary-a");
+        assert!(!has_tool("Edit", cx));
+    }
+
+    #[gpui_kit::test]
+    fn an_image_is_edited_and_saved_at_once(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
         let (layout, original) = (read("board.json"), read("Lantern.svg"));
-        let at = grip(&boards, "Lantern.svg", cx);
-        cx.simulate_click(at, Modifiers::default());
-        let is_cropping = |cx: &mut VisualTestContext| {
-            settle(cx);
-            boards.read_with(cx, |boards, _| boards.cropper.is_some())
-        };
         let bounds = |id: &'static str, cx: &mut VisualTestContext| {
             settle(cx);
             cx.update(|window, _| window.find(id).bounds())
         };
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
 
-        use_tool("Crop", cx);
-        assert!(is_cropping(cx));
-        let image = bounds("crop-image", cx);
-        assert_eq!(bounds("crop-selection", cx), image);
-        let half = |length: Pixels| f32::from(length) / 2.;
-        let (across, down) = (half(image.size.width), half(image.size.height));
-        pull("crop-top-left", (across, down), cx);
-        cx.simulate_keystrokes("delete secondary-z");
+        use_tool("Edit", cx);
+        press("rotate-left", cx);
+        cx.simulate_keystrokes("delete secondary-z left");
+        press("edit-cancel", cx);
+        assert!(!is_editing(&boards, cx));
+        use_tool("Edit", cx);
+        press("flip-vertical", cx);
         cx.simulate_keystrokes("escape");
-        assert!(!is_cropping(cx));
+        assert!(!is_editing(&boards, cx));
+        use_tool("Edit", cx);
+        press("edit-save", cx);
+        assert!(is_editing(&boards, cx));
         assert_eq!(read("board.json"), layout);
 
-        use_tool("Crop", cx);
+        press("crop", cx);
+        let whole = bounds("edited-image", cx);
+        assert_eq!(bounds("crop-selection", cx), whole);
+        let half = |length: Pixels| f32::from(length) / 2.;
+        let (across, down) = (half(whole.size.width), half(whole.size.height));
         pull("crop-top-left", (across, down), cx);
-        pull("crop-selection", (-across, -5000.), cx);
-        cx.update(|window, cx| window.click("crop-save", cx));
-        assert!(!is_cropping(cx));
-        let crop = lantern(&dir).edit.crop.unwrap();
-        assert_eq!((crop.x, crop.y), (0.0, 0.0));
-        assert!((crop.w - 0.5).abs() < 0.001 && (crop.h - 0.5).abs() < 0.001);
-        assert!(has_tool("Reset", cx));
-
-        use_tool("Rotate left", cx);
-        use_tool("Flip horizontal", cx);
-        use_tool("Crop", cx);
-        let selection = bounds("crop-selection", cx);
-        let image = bounds("crop-image", cx);
+        press("rotate-left", cx);
+        let (image, selection) = (bounds("edited-image", cx), bounds("crop-selection", cx));
         assert!((selection.right() - image.right()).abs() < px(1.));
-        assert!((selection.bottom() - image.bottom()).abs() < px(1.));
-        cx.update(|window, cx| window.click("crop-cancel", cx));
-        assert!(!is_cropping(cx));
-
-        for _ in 0..3 {
-            assert_ne!(read("board.json"), layout);
-            cx.simulate_keystrokes("secondary-z");
-            settle(cx);
-        }
+        assert!((selection.top() - image.top()).abs() < px(1.));
+        press("flip-horizontal", cx);
+        press("crop", cx);
+        assert!(cx.update(|window, _| window.try_find("crop-selection").is_none()));
         assert_eq!(read("board.json"), layout);
+
+        press("edit-save", cx);
+        assert!(!is_editing(&boards, cx));
+        let edit = lantern(&dir).edit;
+        assert_eq!((edit.rotate, edit.flip), (90, true));
+        let crop = edit.crop.unwrap();
+        for part in [crop.x, crop.y, crop.w, crop.h] {
+            assert!((part - 0.5).abs() < 0.001, "{crop:?}");
+        }
+        cx.simulate_keystrokes("secondary-z");
+        settle(cx);
+        assert_eq!(read("board.json"), layout);
+        cx.simulate_keystrokes("secondary-y");
+        settle(cx);
+        assert_eq!(lantern(&dir).edit, edit);
         assert_eq!(read("Lantern.svg"), original);
     }
 
     #[gpui_kit::test]
-    fn cropping_ends_when_the_image_is_gone(cx: &mut TestAppContext) {
+    fn editing_an_image_ends_when_the_image_is_gone(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         let at = grip(&boards, "Lantern.svg", cx);
         cx.simulate_click(at, Modifiers::default());
-        use_tool("Crop", cx);
+        use_tool("Edit", cx);
         fs::remove_file(dir.path().join("Lantern.svg")).unwrap();
         look(&boards, cx);
         wait(cx);
         settle(cx);
-        assert!(boards.read_with(cx, |boards, _| boards.cropper.is_none()));
+        assert!(boards.read_with(cx, |boards, _| boards.image_editor.is_none()));
     }
 
     fn drag_tool(label: &'static str, to: Point<Pixels>, cx: &mut VisualTestContext) {

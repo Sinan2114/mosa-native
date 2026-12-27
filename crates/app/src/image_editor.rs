@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use board::{Crop, Edit, Image};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -22,7 +22,7 @@ const DRAG_START: f64 = 3.0;
 const NUDGE: f64 = 1.0;
 const BIG_NUDGE: f64 = 10.0;
 
-pub struct CloseCropper;
+pub struct CloseImageEditor;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Side {
@@ -38,6 +38,50 @@ enum Grip {
     Edge(Side, Side),
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Tool {
+    Crop,
+    RotateLeft,
+    FlipHorizontal,
+    FlipVertical,
+}
+
+impl Tool {
+    const ALL: [Tool; 4] = [
+        Tool::Crop,
+        Tool::RotateLeft,
+        Tool::FlipHorizontal,
+        Tool::FlipVertical,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Tool::Crop => "crop",
+            Tool::RotateLeft => "rotate-left",
+            Tool::FlipHorizontal => "flip-horizontal",
+            Tool::FlipVertical => "flip-vertical",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Tool::Crop => "Crop",
+            Tool::RotateLeft => "Rotate left",
+            Tool::FlipHorizontal => "Flip horizontal",
+            Tool::FlipVertical => "Flip vertical",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Tool::Crop => "icons/crop.svg",
+            Tool::RotateLeft => "icons/rotate-ccw-square.svg",
+            Tool::FlipHorizontal => "icons/square-centerline-dashed-horizontal.svg",
+            Tool::FlipVertical => "icons/square-centerline-dashed-vertical.svg",
+        }
+    }
+}
+
 struct Held {
     grip: Grip,
     from: Spot,
@@ -45,17 +89,18 @@ struct Held {
     is_moved: bool,
 }
 
-pub struct Cropper {
+pub struct ImageEditor {
     canvas: Entity<Canvas>,
     name: String,
     images: Entity<Images>,
     focus: FocusHandle,
+    saved: Edit,
     edit: Edit,
-    crop: Crop,
+    is_cropping: bool,
     held: Option<Held>,
 }
 
-impl Cropper {
+impl ImageEditor {
     pub fn new(
         canvas: Entity<Canvas>,
         name: String,
@@ -67,11 +112,13 @@ impl Cropper {
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
         cx.observe(&canvas, |this, _, cx| {
             match this.image(cx) {
-                None => cx.emit(CloseCropper),
-                Some((_, image)) if image.edit != this.edit => {
-                    this.edit = image.edit;
-                    this.crop = image.edit.seen();
-                    this.held = None;
+                None => cx.emit(CloseImageEditor),
+                Some((_, image)) if image.edit != this.saved => {
+                    if this.edit == this.saved {
+                        this.edit = image.edit;
+                        this.held = None;
+                    }
+                    this.saved = image.edit;
                 }
                 Some(_) => {}
             }
@@ -87,8 +134,9 @@ impl Cropper {
             name,
             images,
             focus,
+            saved: edit,
             edit,
-            crop: edit.seen(),
+            is_cropping: false,
             held: None,
         }
     }
@@ -97,9 +145,38 @@ impl Cropper {
         self.canvas.read(cx).image(&self.name)
     }
 
+    fn shown(&self, cx: &App) -> Option<(PathBuf, Image)> {
+        let (path, mut image) = self.image(cx)?;
+        image.edit = self.edit;
+        if self.is_cropping {
+            image.edit.crop = None;
+        }
+        Some((path, image))
+    }
+
+    fn picture(&self, path: &Path, cx: &App) -> Picture {
+        let is_turned = (self.edit.rotate, self.edit.flip) != (self.saved.rotate, self.saved.flip);
+        match self.images.read(cx).picture(path) {
+            Picture::Ready(picture) => Picture::Ready(picture),
+            loading if is_turned => loading,
+            _ => self.canvas.read(cx).picture(path, cx),
+        }
+    }
+
     fn area(&self, window: &Window, cx: &App) -> Option<Area> {
-        let (_, image) = self.image(cx)?;
-        Some(fit(&whole(&image), window.viewport_size()))
+        let (_, image) = self.shown(cx)?;
+        Some(fit(&image, window.viewport_size()))
+    }
+
+    fn use_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.held = None;
+        match tool {
+            Tool::Crop => self.is_cropping = !self.is_cropping,
+            Tool::RotateLeft => self.edit = self.edit.rotated_left(),
+            Tool::FlipHorizontal => self.edit = self.edit.flipped_across(),
+            Tool::FlipVertical => self.edit = self.edit.flipped_down(),
+        }
+        cx.notify();
     }
 
     fn press(&mut self, grip: Grip, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -107,7 +184,7 @@ impl Cropper {
         self.held = Some(Held {
             grip,
             from: spot(at),
-            crop: self.crop,
+            crop: self.edit.seen(),
             is_moved: false,
         });
         cx.notify();
@@ -121,7 +198,8 @@ impl Cropper {
         let at = spot(at);
         held.is_moved |= (at.x - held.from.x).hypot(at.y - held.from.y) >= DRAG_START;
         if held.is_moved {
-            self.crop = dragged(held.crop, held.grip, held.from, at, area);
+            let crop = dragged(held.crop, held.grip, held.from, at, area);
+            self.edit = self.edit.cropped(crop);
             cx.notify();
         }
     }
@@ -163,7 +241,7 @@ impl Cropper {
         }
         let step = if modifiers.shift { BIG_NUDGE } else { NUDGE };
         match key.as_str() {
-            "escape" => cx.emit(CloseCropper),
+            "escape" => cx.emit(CloseImageEditor),
             "left" => self.nudge(-step, 0.0, window, cx),
             "right" => self.nudge(step, 0.0, window, cx),
             "up" => self.nudge(0.0, -step, window, cx),
@@ -174,20 +252,21 @@ impl Cropper {
 
     fn nudge(&mut self, dx: f64, dy: f64, window: &Window, cx: &mut Context<Self>) {
         if let Some(area) = self.area(window, cx)
+            && self.is_cropping
             && self.held.is_none()
         {
             let to = Spot { x: dx, y: dy };
-            self.crop = dragged(self.crop, Grip::Move, Spot::default(), to, area);
+            let crop = dragged(self.edit.seen(), Grip::Move, Spot::default(), to, area);
+            self.edit = self.edit.cropped(crop);
             cx.notify();
         }
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let edit = self.edit.cropped(self.crop);
         self.canvas.update(cx, |canvas, cx| {
-            canvas.edit_image(&self.name, edit, window, cx);
+            canvas.edit_image(&self.name, self.edit, window, cx);
         });
-        cx.emit(CloseCropper);
+        cx.emit(CloseImageEditor);
     }
 
     fn render_image(
@@ -197,22 +276,12 @@ impl Cropper {
         area: Area,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let picture = match self.images.read(cx).picture(path) {
-            Picture::Ready(picture) => Picture::Ready(picture),
-            _ => self.canvas.read(cx).picture(path, cx),
-        };
-        let shown = match picture {
+        let shown = match self.picture(path, cx) {
             Picture::Ready(data) => Some(images::draw(data, &image.edit)),
             _ => None,
         };
-        let Crop { x, y, w, h } = self.crop;
-        let (left, top) = (x * area.w, y * area.h);
-        let (right, bottom) = (left + w * area.w, top + h * area.h);
-        let shade = |x: f64, y: f64, right: f64, bottom: f64| {
-            place(x, y, right - x, bottom - y).bg(black().opacity(0.5))
-        };
         div()
-            .id("crop-image")
+            .id("edited-image")
             .test_support()
             .role(Role::Image)
             .aria_label(self.name.clone())
@@ -222,19 +291,36 @@ impl Cropper {
             .w(px(area.w as f32))
             .h(px(area.h as f32))
             .bg(cx.theme().muted)
-            .cursor_crosshair()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.press(Grip::New, event.position, cx);
-                }),
-            )
             .children(shown)
-            .child(shade(0.0, 0.0, area.w, top))
-            .child(shade(0.0, bottom, area.w, area.h))
-            .child(shade(0.0, top, left, bottom))
-            .child(shade(right, top, area.w, bottom))
-            .child(self.render_selection(place(left, top, right - left, bottom - top), cx))
+            .when(self.is_cropping, |image| {
+                image
+                    .cursor_crosshair()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            this.press(Grip::New, event.position, cx);
+                        }),
+                    )
+                    .children(self.render_crop(area, cx))
+            })
+    }
+
+    fn render_crop(&self, area: Area, cx: &Context<Self>) -> [AnyElement; 5] {
+        let Crop { x, y, w, h } = self.edit.seen();
+        let (left, top) = (x * area.w, y * area.h);
+        let (right, bottom) = (left + w * area.w, top + h * area.h);
+        let shade = |x: f64, y: f64, right: f64, bottom: f64| {
+            let shade = place(x, y, right - x, bottom - y);
+            shade.bg(black().opacity(0.5)).into_any_element()
+        };
+        let selection = place(left, top, right - left, bottom - top);
+        [
+            shade(0.0, 0.0, area.w, top),
+            shade(0.0, bottom, area.w, area.h),
+            shade(0.0, top, left, bottom),
+            shade(right, top, area.w, bottom),
+            self.render_selection(selection, cx).into_any_element(),
+        ]
     }
 
     fn render_selection(&self, selection: Div, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -339,11 +425,24 @@ impl Cropper {
     }
 
     fn render_tools(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let is_changed = self.edit.cropped(self.crop) != self.edit;
+        let is_changed = self.edit != self.saved;
+        let edits = Tool::ALL.map(|tool| {
+            let is_on = matches!(tool, Tool::Crop) && self.is_cropping;
+            let edge = cx.theme().popover_foreground;
+            Button::new(tool.id())
+                .ghost()
+                .size(px(32.))
+                .border(px(1.5))
+                .border_color(if is_on { edge } else { transparent_black() })
+                .icon(Icon::default().path(tool.icon()).size_5())
+                .accessibility_label(tool.label())
+                .tooltip(tool.label())
+                .on_click(cx.listener(move |this, _, _, cx| this.use_tool(tool, cx)))
+        });
         let tools = div()
-            .id("crop-tools")
+            .id("image-edit-tools")
             .role(Role::Toolbar)
-            .aria_label("Crop")
+            .aria_label("Edit image")
             .flex()
             .items_center()
             .gap(px(4.))
@@ -353,14 +452,16 @@ impl Cropper {
             .bg(cx.theme().popover)
             .text_color(cx.theme().popover_foreground)
             .shadow_lg()
+            .children(edits)
             .child(
-                Button::new("crop-cancel")
+                Button::new("edit-cancel")
+                    .ml(px(20.))
                     .h(px(32.))
                     .label(if is_changed { "Discard" } else { "Cancel" })
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseCropper))),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseImageEditor))),
             )
             .child(
-                Button::new("crop-save")
+                Button::new("edit-save")
                     .primary()
                     .h(px(32.))
                     .label("Save")
@@ -376,12 +477,6 @@ impl Cropper {
             .justify_center()
             .child(tools)
     }
-}
-
-fn whole(image: &Image) -> Image {
-    let mut image = image.clone();
-    image.edit.crop = None;
-    image
 }
 
 fn spot(at: Point<Pixels>) -> Spot {
@@ -462,12 +557,11 @@ fn span(anchor: f64, to: f64, least: f64) -> (f64, f64) {
     (start.min(1.0 - size).max(0.0), size)
 }
 
-impl EventEmitter<CloseCropper> for Cropper {}
+impl EventEmitter<CloseImageEditor> for ImageEditor {}
 
-impl Render for Cropper {
+impl Render for ImageEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = self.image(cx).map(|(path, image)| {
-            let image = whole(&image);
+        let shown = self.shown(cx).map(|(path, image)| {
             let area = fit(&image, window.viewport_size());
             let pixels = area.w * f64::from(window.scale_factor());
             let want = Want::new(path.clone(), &image, pixels);
@@ -482,10 +576,10 @@ impl Render for Cropper {
             move |_, _, window, _| Self::listen_to_mouse(&listening, window),
         );
         div()
-            .id("cropper")
+            .id("image-editor")
             .test_support()
             .role(Role::Dialog)
-            .aria_label(format!("Crop {}", self.name))
+            .aria_label(format!("Edit {}", self.name))
             .occlude()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::press_key))
@@ -504,6 +598,7 @@ mod tests {
     use std::prelude::v1::test;
 
     use super::*;
+    use crate::icons::Assets;
 
     const AREA: Area = Area {
         x: 100.0,
@@ -517,6 +612,14 @@ mod tests {
         let at = |(x, y)| Spot { x, y };
         let crop = dragged(Crop { x, y, w, h }, grip, at(from), at(to), AREA);
         [crop.x, crop.y, crop.w, crop.h].map(|n| (n * 1000.0).round() / 1000.0)
+    }
+
+    #[test]
+    fn every_tool_has_its_icon() {
+        for tool in Tool::ALL {
+            let icon = Assets.load(tool.icon()).ok().flatten();
+            assert!(icon.is_some(), "{tool:?}");
+        }
     }
 
     #[test]
