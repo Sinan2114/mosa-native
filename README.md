@@ -18,6 +18,7 @@ For Windows 10 or 11, 64 bits:
 1. Download `mosa-native-windows-x64.zip` from the
    [latest version](https://github.com/esteban-abanto-2709/mosa-native/releases).
 2. Extract it and open `mosa-native.exe`. There is nothing to install.
+   Keep `mosa.exe` next to it: it is the command for the terminal.
 
 The app is not signed, so Windows may warn about an unknown publisher the first time. To open
 it, choose **More info** and then **Run anyway**. Each download is built on GitHub from the
@@ -147,6 +148,29 @@ stays as plain text.
 | `scripts`      | What the release needs besides Cargo              |
 | `examples`     | A small board to try the app and to run the tests |
 | `target`       | What Cargo builds. It is created on its own       |
+
+## Picture of a board
+
+`mosa` saves a board as a PNG from a terminal, so an AI that arranges the cards can look at the
+result. It shows no window, works whether the app is open or not, and never changes the project:
+
+```sh
+mosa picture "Garden Party" party.png
+mosa picture "Garden Party" drinks.png --board "Menu"
+mosa picture "Garden Party" part.png --area "0,0,800,400"
+```
+
+From the code, write `cargo run -- picture` instead of `mosa picture`.
+
+- `--board` is the path of a board inside the project, such as `"Menu/Drinks"`. Without it, the
+  picture is of the project itself.
+- `--area` is `x,y,width,height`, with the same numbers as `board.json`. Without it, the picture
+  shows every card.
+- A picture has at most 2000 pixels on each side. What does not fit is made smaller, and the
+  command says so: ask for a part of the board to read its text.
+- The image replaces one with the same name. It can't be saved inside the project, where it
+  would become a card.
+- If something goes wrong, it writes what happened and ends with an exit code other than zero.
 
 ## Speed and memory
 
