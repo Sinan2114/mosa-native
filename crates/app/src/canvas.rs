@@ -43,6 +43,7 @@ const ZOOM_SPEED: f64 = 0.003;
 const SELECTION_WIDTH: Pixels = px(2.);
 const CLICK_DISTANCE: f64 = 3.0;
 const MIN_WIDTH: f64 = 160.0;
+const MIN_IMAGE_WIDTH: f64 = 80.0;
 const MIN_HEIGHT: f64 = 64.0;
 const EDGE: Pixels = px(6.);
 const GRIP_SIZE: f64 = 14.0;
@@ -1425,6 +1426,17 @@ impl Canvas {
                     is_moved.then(|| (size + by).max(min.min(size)).round())
                 };
                 let card = &mut self.cards[*index];
+                if let Some(image) = &card.image {
+                    let across = cursor.x - drag.from.x;
+                    let down = (cursor.y - drag.from.y) * image.width / image.height;
+                    let by = match side {
+                        Side::Right => across,
+                        Side::Bottom => down,
+                        Side::Corner => across.max(down),
+                    };
+                    card.width = resized(*width, by, MIN_IMAGE_WIDTH).unwrap_or(*width);
+                    return;
+                }
                 if *side != Side::Bottom {
                     let by = cursor.x - drag.from.x;
                     card.width = resized(*width, by, MIN_WIDTH).unwrap_or(*width);
@@ -2123,6 +2135,28 @@ mod tests {
         cx.run_until_parked();
         settle(cx);
         (canvas, cx)
+    }
+
+    #[gpui_kit::test]
+    fn an_image_keeps_its_proportions(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (canvas, cx) = open_images(&dir, &[("a.png", 0)], cx);
+        let mut drag = |x: f64, y: f64, dx: f32, dy: f32| {
+            let from = point(px(x as f32 + 40.), px(y as f32 + 40.));
+            cx.update(|window, cx| window.drag(from, from + point(px(dx), px(dy)), cx));
+            cx.run_until_parked();
+            settle(cx);
+            let area = canvas.read_with(cx, |canvas, _| canvas.cards[0].drawn_area());
+            assert_eq!(size_on_disk(&dir), (Some(area.w), None));
+            (area.w, area.h)
+        };
+        assert_eq!(drag(300.0, 50.0, 60.0, 0.0), (360.0, 240.0));
+        assert_eq!(drag(100.0, 240.0, 0.0, 40.0), (420.0, 280.0));
+        assert_eq!(drag(416.0, 276.0, -90.0, -100.0), (330.0, 220.0));
+        assert_eq!(drag(330.0, 50.0, -900.0, 0.0).0, MIN_IMAGE_WIDTH);
+        cx.simulate_keystrokes("secondary-z");
+        cx.run_until_parked();
+        assert_eq!(size_on_disk(&dir), (Some(330.0), None));
     }
 
     #[gpui_kit::test]
