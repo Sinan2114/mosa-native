@@ -29,7 +29,8 @@ pub struct Start {
     name: Entity<InputState>,
     parent: PathBuf,
     recent_file: Option<PathBuf>,
-    working: Option<Task<()>>,
+    opening: Option<(PathBuf, Task<()>)>,
+    creating: Option<Task<()>>,
     problem: Option<SharedString>,
 }
 
@@ -92,7 +93,8 @@ impl Start {
                 .or_else(dirs::home_dir)
                 .unwrap_or_default(),
             recent_file,
-            working: None,
+            opening: None,
+            creating: None,
             problem: problem.or(unread),
         };
         this.find_missing(cx);
@@ -180,29 +182,43 @@ impl Start {
     }
 
     fn open(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let same = |(opening, _): &(PathBuf, Task<()>)| *opening == folder;
+        if self.opening.as_ref().is_some_and(same) {
+            return;
+        }
         self.problem = None;
-        let recent_file = self.recent_file.clone();
-        self.working = Some(cx.spawn_in(window, async move |this, cx| {
-            let opened = windows::open_folder(folder, recent_file, cx).await;
-            let _ = this.update_in(cx, |this, window, cx| match opened {
-                Ok(()) => window.remove_window(),
-                Err(problem) => {
-                    this.find_missing(cx);
-                    this.fail(problem, cx);
-                }
-            });
-        }));
+        let opening = cx.spawn_in(window, {
+            let folder = folder.clone();
+            async move |this, cx| {
+                let opened = windows::open_folder(folder, cx).await;
+                let _ = this.update_in(cx, |this, window, cx| match opened {
+                    Ok(()) => window.remove_window(),
+                    Err(problem) => {
+                        this.opening = None;
+                        this.find_missing(cx);
+                        this.fail(problem, cx);
+                    }
+                });
+            }
+        });
+        self.opening = Some((folder, opening));
         cx.notify();
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating.is_some() {
+            return;
+        }
         let (parent, name) = (self.parent.clone(), self.name.read(cx).value());
         let creating = cx.background_spawn(async move { create_folder(&parent, &name) });
-        self.working = Some(cx.spawn_in(window, async move |this, cx| {
+        self.creating = Some(cx.spawn_in(window, async move |this, cx| {
             let created = creating.await;
-            let _ = this.update_in(cx, |this, window, cx| match created {
-                Ok(folder) => this.open(folder, window, cx),
-                Err(problem) => this.fail(problem, cx),
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.creating = None;
+                match created {
+                    Ok(folder) => this.open(folder, window, cx),
+                    Err(problem) => this.fail(problem, cx),
+                }
             });
         }));
     }
@@ -643,6 +659,7 @@ mod tests {
     ) -> (Entity<Start>, &'a mut VisualTestContext) {
         cx.update(gpui_kit::init);
         let file = file.to_path_buf();
+        cx.update(|cx| windows::init(Some(file.clone()), cx));
         let mut start = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             theme::follow_system(window, cx);
