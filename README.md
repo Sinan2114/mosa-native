@@ -102,6 +102,8 @@ On a board:
 | Arrow keys, `Shift` for more     | Move the selected cards                     |
 | Drag the edge of a card          | Changes its size and saves it               |
 | `Delete` or `Backspace`          | Sends the selected cards to the trash       |
+| `Ctrl` + `Z`                     | Undoes the last change                      |
+| `Ctrl` + `Shift` + `Z`, or `Y`   | Repeats what was undone                     |
 | Click a selected board's name    | Renames it and its folder                   |
 | Double click a note              | Edits its text                              |
 | Double click a board             | Opens it                                    |
@@ -116,6 +118,11 @@ goes above it. A board that was already visited keeps its position and zoom unti
 The trash, at the bottom left, lists what was deleted. **Restore** returns a card to its board and
 position, or to Home if that board no longer exists. **Delete forever** and **Empty trash** ask
 first. Deleted cards are kept in the `.trash` folder of the project.
+
+Undo and redo cover creating, deleting, moving, resizing and renaming, and change the files back too.
+They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
+program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
+the board is open. While you edit a note, the shortcuts act on its text.
 
 A note is saved when you pause typing and when you stop editing. If another program changed
 its file in the meantime, the app asks which version to keep.
