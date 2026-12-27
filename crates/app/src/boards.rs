@@ -151,7 +151,8 @@ impl Boards {
             .into_iter()
             .chain(self.path.iter().map(String::as_str));
         let items = names.enumerate().map(|(level, name)| {
-            let item = BreadcrumbItem::new(name.to_string()).min_w_0().truncate();
+            let item = BreadcrumbItem::new(name.to_string())
+                .when(level > 0, |item| item.min_w_0().truncate());
             if level == self.path.len() {
                 return item;
             }
