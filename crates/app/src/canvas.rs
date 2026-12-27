@@ -416,7 +416,6 @@ impl Canvas {
     }
 
     pub fn refresh(&mut self, mut cards: Vec<Card>, window: &Window, cx: &mut Context<Self>) {
-        self.set_trouble(None, cx);
         let held = self.held(cx);
         self.is_behind = !held.is_empty();
         let places: Vec<_> = cards.iter().map(Place::of).collect();

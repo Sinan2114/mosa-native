@@ -160,7 +160,13 @@ fn open_board(
         let projects = &mut cx.global_mut::<Windows>().projects;
         projects.retain(|(_, window)| open.contains(window));
         projects.push((real, window.window_handle()));
-        cx.new(|cx| Boards::new(folder, cards, window, cx))
+        cx.new(|cx| {
+            let mut boards = Boards::new(folder, cards, window, cx);
+            if !cfg!(test) {
+                boards.watch(window, cx);
+            }
+            boards
+        })
     })
 }
 

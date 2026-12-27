@@ -16,6 +16,7 @@ use crate::history::Way;
 use crate::saver::{Saver, moved_path};
 use crate::toolbar::{self, Kind, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
+use crate::watcher::{self, Change};
 use crate::windows;
 
 const HOME: &str = "Home";
@@ -44,6 +45,8 @@ pub struct Boards {
     reading: Option<Task<()>>,
     is_looking: bool,
     look_after: Option<Duration>,
+    watching: Option<Task<()>>,
+    unwatched: Option<SharedString>,
     saver: Entity<Saver>,
     tool: Option<Tool>,
     hovered: Option<Kind>,
@@ -72,6 +75,8 @@ impl Boards {
             reading: None,
             is_looking: false,
             look_after: None,
+            watching: None,
+            unwatched: None,
             saver,
             tool: None,
             hovered: None,
@@ -174,6 +179,30 @@ impl Boards {
         }
     }
 
+    pub fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (sender, changes) = async_channel::unbounded();
+        let root = self.root.clone();
+        let starting = cx.background_spawn(async move { watcher::start(root, sender) });
+        self.watching = Some(cx.spawn_in(window, async move |this, cx| {
+            let started = starting.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.unwatched = started.as_ref().err().map(|error| {
+                    format!("Changes made by other programs won't show up: {error}").into()
+                });
+                this.look(Duration::ZERO, window, cx);
+            });
+            while let Ok(change) = changes.recv().await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if change == Change::Root {
+                        this.watch(window, cx);
+                    } else if change.concerns(&this.visit(this.path.clone(), cx).folder) {
+                        this.look(PAUSE, window, cx);
+                    }
+                });
+            }
+        }));
+    }
+
     fn look(&mut self, after: Duration, window: &mut Window, cx: &mut Context<Self>) {
         self.look_after = Some(self.look_after.map_or(after, |wait| wait.min(after)));
         if mem::replace(&mut self.is_looking, true) {
@@ -231,7 +260,8 @@ impl Boards {
                 let root = self.root.clone();
                 let canvas = Self::canvas(root, folder.clone(), cards, &self.saver, window, cx);
                 self.visited.insert(folder, canvas.clone());
-                (canvas, None)
+                self.look(PAUSE, window, cx);
+                (canvas, self.unwatched.clone())
             }
             (Ok(cards), Some(canvas)) => {
                 if settled.is_some() && self.saver.read(cx).settled(&folder) == settled {
@@ -239,7 +269,7 @@ impl Boards {
                 } else {
                     self.look(RETRY, window, cx);
                 }
-                (canvas, None)
+                (canvas, self.unwatched.clone())
             }
             (Err(error), Some(canvas)) => {
                 self.look(RETRY, window, cx);
@@ -961,6 +991,16 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_change_made_while_a_board_opens_is_not_lost(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        enter(&boards, "Menu", cx);
+        fs::write(dir.path().join("Menu/New.md"), "").unwrap();
+        assert_eq!(names(&boards, cx).len(), 1);
+        wait(cx);
+        assert_eq!(names(&boards, cx).len(), 2);
+    }
+
+    #[gpui_kit::test]
     fn an_open_board_that_disappears_is_told_and_comes_back(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         enter(&boards, "Menu", cx);
@@ -974,6 +1014,60 @@ mod tests {
         look(&boards, cx);
         wait(cx);
         assert_eq!(names(&boards, cx), ["Drinks.md"]);
+    }
+
+    fn until(
+        what: &str,
+        cx: &mut VisualTestContext,
+        is_done: impl Fn(&mut VisualTestContext) -> bool,
+    ) {
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(PAUSE);
+            settle(cx);
+            if is_done(cx) {
+                return;
+            }
+        }
+        panic!("it never happened: {what}");
+    }
+
+    #[gpui_kit::test]
+    fn what_another_program_does_shows_up_on_its_own(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        cx.executor().allow_parking();
+        let root = dir.path().join("Menu");
+        boards.update_in(cx, |boards, window, cx| {
+            boards.root = root.clone();
+            boards.go(Vec::new(), window, cx);
+            boards.watch(window, cx);
+        });
+        until("the board opens", cx, |cx| {
+            names(&boards, cx) == ["Drinks.md"]
+        });
+
+        fs::write(root.join("New.md"), "").unwrap();
+        until("a new note", cx, |cx| names(&boards, cx).len() == 2);
+        write_position(&root, "New.md", 700);
+        until("a move", cx, |cx| {
+            spot(&boards, "New.md", cx) == (700.0, 0.0)
+        });
+
+        let away = dir.path().join("Food");
+        for _ in 0..2 {
+            fs::rename(&root, &away).unwrap();
+            until("the project is gone", cx, |cx| {
+                problem(&boards, cx).is_some()
+            });
+            fs::rename(&away, &root).unwrap();
+            until("the project is back", cx, |cx| {
+                problem(&boards, cx).is_none()
+            });
+            fs::write(root.join("Last.md"), "").unwrap();
+            until("a later note", cx, |cx| names(&boards, cx).len() == 3);
+            fs::remove_file(root.join("Last.md")).unwrap();
+            until("it is deleted", cx, |cx| names(&boards, cx).len() == 2);
+        }
     }
 
     #[gpui_kit::test]
