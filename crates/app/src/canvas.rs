@@ -302,6 +302,21 @@ impl Canvas {
         self.selected.clear();
     }
 
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+    }
+
+    pub fn can_travel(&self, way: Way) -> bool {
+        self.history.can(way)
+    }
+
+    pub fn click_travel(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_drag(window, cx);
+        self.stop_editing(window, cx);
+        self.focus(window, cx);
+        self.travel(way, window, cx);
+    }
+
     pub fn forget(&mut self) {
         self.history.clear();
     }

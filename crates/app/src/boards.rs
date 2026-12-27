@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 use board::{Card, Error};
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Icon, IconName};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::canvas::{Canvas, OpenBoard, RenamedBoard, TrashedCard, draw_draft};
+use crate::history::Way;
 use crate::saver::{Saver, moved_path};
 use crate::toolbar::{self, Kind, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
@@ -222,6 +223,7 @@ impl Boards {
     fn toggle_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
         if self.trash.take().is_some() {
+            self.focus_page(window, cx);
             return;
         }
         let (root, saver) = (self.root.clone(), self.saver.clone());
@@ -229,12 +231,19 @@ impl Boards {
         cx.subscribe_in(&trash, window, |this, _, event, window, cx| match event {
             TrashEvent::Close => {
                 this.trash = None;
+                this.focus_page(window, cx);
                 cx.notify();
             }
             TrashEvent::Restored => this.go(this.path.clone(), window, cx),
         })
         .detach();
         self.trash = Some(trash);
+    }
+
+    fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Page::Board(canvas) = &self.page {
+            canvas.update(cx, |canvas, cx| canvas.focus(window, cx));
+        }
     }
 
     fn create(
@@ -296,6 +305,36 @@ impl Boards {
         Some(place.child(draft))
     }
 
+    fn render_travel(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let Page::Board(canvas) = &self.page else {
+            return None;
+        };
+        let button =
+            |way, id: &'static str, label: &'static str, keys: &str, icon: &'static str| {
+                let page = canvas.clone();
+                Button::new(id)
+                    .ghost()
+                    .size(px(28.))
+                    .icon(Icon::default().path(icon).size_4())
+                    .accessibility_label(label)
+                    .tooltip(format!("{label} ({keys})"))
+                    .disabled(!canvas.read(cx).can_travel(way))
+                    .on_click(move |_, window, cx| {
+                        page.update(cx, |canvas, cx| canvas.click_travel(way, window, cx));
+                    })
+            };
+        let undo = button(Way::Undo, "undo", "Undo", "Ctrl+Z", "icons/undo-2.svg");
+        let redo = button(
+            Way::Redo,
+            "redo",
+            "Redo",
+            "Ctrl+Shift+Z",
+            "icons/redo-2.svg",
+        );
+        let buttons = div().flex().flex_none().items_center().gap_1().ml_auto();
+        Some(buttons.child(undo).child(redo))
+    }
+
     fn render_path(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let names = [HOME]
             .into_iter()
@@ -332,6 +371,7 @@ impl Boards {
             .border_color(cx.theme().border)
             .child(another)
             .child(Breadcrumb::new().id("path").min_w_0().children(items))
+            .children(self.render_travel(cx))
     }
 
     fn render_problem(
@@ -1349,5 +1389,63 @@ mod tests {
         click_card(&boards, "Rain plan.md", cx);
         keys("secondary-z", cx);
         assert_eq!(layout(&dir), moved);
+    }
+
+    #[gpui_kit::test]
+    fn the_buttons_undo_and_redo(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = layout(&dir);
+        click("undo", cx);
+        assert_eq!(layout(&dir), before);
+        click_board_name(&boards, "Menu", cx);
+        click_board_name(&boards, "Menu", cx);
+        wait_for_double_click(cx);
+        cx.simulate_input("Food");
+        keys("enter", cx);
+        click("undo", cx);
+        assert_eq!(layout(&dir), before);
+        assert!(dir.path().join("Menu/Drinks.md").exists());
+        click("redo", cx);
+        assert!(dir.path().join("Food/Drinks.md").exists());
+        click("redo", cx);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+    }
+
+    #[gpui_kit::test]
+    fn the_shortcuts_work_after_closing_the_trash(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = layout(&dir);
+        for close in ["escape", "button"] {
+            delete(&boards, "Menu", cx);
+            click("Trash", cx);
+            if close == "escape" {
+                keys("escape", cx);
+            } else {
+                click("Trash", cx);
+            }
+            keys("secondary-z", cx);
+            assert_eq!(layout(&dir), before, "{close}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn both_redo_shortcuts_work_in_a_note(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        cx.update(|_, cx| windows::init(None, cx));
+        let read = || fs::read_to_string(dir.path().join("Welcome.md")).unwrap();
+        for redo in ["secondary-shift-z", "secondary-y"] {
+            enter(&boards, "Welcome.md", cx);
+            let before = read();
+            cx.simulate_input("#");
+            keys("secondary-z escape", cx);
+            assert_eq!(read(), before);
+            enter(&boards, "Welcome.md", cx);
+            cx.simulate_input("#");
+            keys("secondary-z", cx);
+            keys(redo, cx);
+            keys("escape", cx);
+            assert_eq!(read().matches('#').count(), before.matches('#').count() + 1);
+        }
     }
 }

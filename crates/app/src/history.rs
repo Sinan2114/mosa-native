@@ -132,6 +132,14 @@ impl History {
         self.waiting.pop_front()
     }
 
+    pub fn can(&self, way: Way) -> bool {
+        let steps = match way {
+            Way::Undo => &self.past,
+            Way::Redo => &self.future,
+        };
+        !steps.is_empty()
+    }
+
     pub fn clear(&mut self) {
         self.past.clear();
         self.future.clear();
