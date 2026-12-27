@@ -21,7 +21,7 @@ impl Spot {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
     pub x: f64,
     pub y: f64,

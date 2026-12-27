@@ -1,5 +1,6 @@
 use std::env;
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf, absolute};
 use std::process;
@@ -15,7 +16,7 @@ use crate::saver::Saver;
 use crate::{icons, theme};
 
 pub const COMMAND: &str = "picture";
-const USAGE: &str = "Usage: mosa picture <project folder> <image.png> [--board \"Menu/Drinks\"]";
+const USAGE: &str = "Usage: mosa picture <project folder> <image.png> [--board \"Menu/Drinks\"] [--area \"x,y,width,height\"]";
 const MARGIN: f64 = 32.0;
 const MAX_SIDE: f64 = 2000.0;
 
@@ -24,6 +25,7 @@ struct Request {
     project: PathBuf,
     board: PathBuf,
     image: PathBuf,
+    area: Option<Area>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -38,9 +40,9 @@ pub fn run() {
     let request = parse(env::args_os().skip(2)).and_then(|request| {
         let folder = find_board(&request)?;
         check_image(&request)?;
-        Ok((folder, request.image))
+        Ok((folder, request))
     });
-    let (folder, image) = match request {
+    let (folder, Request { image, area, .. }) = match request {
         Ok(request) => request,
         Err(problem) => finish(Err(problem)),
     };
@@ -48,7 +50,7 @@ pub fn run() {
         .with_assets(icons::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            cx.spawn(async move |cx| finish(take(folder, &image, cx).await))
+            cx.spawn(async move |cx| finish(take(folder, &image, area, cx).await))
                 .detach();
         });
 }
@@ -70,15 +72,21 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Request, String> {
     let mut args = args.into_iter();
     let mut paths = Vec::new();
     let mut board = PathBuf::new();
+    let mut area = None;
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy();
         if !text.starts_with("--") {
             paths.push(PathBuf::from(arg));
             continue;
         }
-        let value = args.next().ok_or(format!("{text} needs a value.\n{USAGE}"));
         match &*text {
-            "--board" => board = value?.into(),
+            "--board" => {
+                let value = args.next();
+                board = value
+                    .ok_or(format!("--board needs a name.\n{USAGE}"))?
+                    .into();
+            }
+            "--area" => area = Some(parse_area(&mut args)?),
             _ => return Err(format!("Unknown option: {text}\n{USAGE}")),
         }
     }
@@ -88,7 +96,28 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Request, String> {
         project,
         board,
         image,
+        area,
     })
+}
+
+fn parse_area(args: &mut impl Iterator<Item = OsString>) -> Result<Area, String> {
+    let mut numbers = Vec::new();
+    while numbers.len() < 4
+        && let Some(arg) = args.next()
+    {
+        let arg = arg.to_string_lossy();
+        numbers.extend(arg.split(',').map(|part| part.trim().parse::<f64>().ok()));
+    }
+    match numbers[..] {
+        [Some(x), Some(y), Some(w), Some(h)]
+            if [x, y, w, h].iter().all(|n| n.is_finite()) && w > 0.0 && h > 0.0 =>
+        {
+            Ok(Area { x, y, w, h })
+        }
+        _ => Err(format!(
+            "--area needs four numbers, with a width and a height above zero.\n{USAGE}"
+        )),
+    }
 }
 
 fn find_board(request: &Request) -> Result<PathBuf, String> {
@@ -167,8 +196,13 @@ impl Frame {
         } else {
             "its real size".into()
         };
+        let hint = if self.scale < 1.0 {
+            "\nTo read small text, ask for a part of it with --area \"x,y,width,height\"."
+        } else {
+            ""
+        };
         format!(
-            "Saved {} ({} x {} pixels).\nIt shows the area {x},{y},{w},{h} of the board at {size}.",
+            "Saved {} ({} x {} pixels).\nIt shows the area {x},{y},{w},{h} of the board at {size}.{hint}",
             image.display(),
             self.width,
             self.height
@@ -176,7 +210,30 @@ impl Frame {
     }
 }
 
-async fn take(folder: PathBuf, image: &Path, cx: &mut AsyncApp) -> Result<String, String> {
+fn choose(asked: Option<Area>, cards: &[Area]) -> Result<Area, String> {
+    let all = surround(cards).ok_or("The board has no cards.")?;
+    let Some(area) = asked else {
+        return Ok(all);
+    };
+    if cards.iter().any(|card| card.overlaps(&area)) {
+        return Ok(area);
+    }
+    let Area { x, y, w, h } = all;
+    Err(format!(
+        "There are no cards in that area. All the cards are in {x},{y},{w},{h}"
+    ))
+}
+
+fn undrawn(error: impl Display) -> String {
+    format!("The board could not be drawn: {error}")
+}
+
+async fn take(
+    folder: PathBuf,
+    image: &Path,
+    area: Option<Area>,
+    cx: &mut AsyncApp,
+) -> Result<String, String> {
     let shown = folder.display().to_string();
     let reading = cx.update(|cx| read_patiently(folder.clone(), cx));
     let cards = reading.await.map_err(|error| {
@@ -186,10 +243,6 @@ async fn take(folder: PathBuf, image: &Path, cx: &mut AsyncApp) -> Result<String
             format!("Could not open {shown}: {error}")
         }
     })?;
-    if cards.is_empty() {
-        return Err(format!("The board has no cards: {shown}"));
-    }
-    let undrawn = |error| format!("The board could not be drawn: {error}");
     let (window, canvas) = cx
         .update(|cx| open_hidden(folder, cards, cx))
         .await
@@ -197,12 +250,11 @@ async fn take(folder: PathBuf, image: &Path, cx: &mut AsyncApp) -> Result<String
     let (frame, picture) = window
         .update(cx, |_, window, cx| {
             window.draw(cx).clear(cx);
-            let area = surround(&canvas.read(cx).areas()).unwrap_or_default();
-            let frame = Frame::new(area);
-            draw(&frame, &canvas, window, cx).map(|picture| (frame, picture))
+            let frame = Frame::new(choose(area, &canvas.read(cx).areas())?);
+            let picture = draw(&frame, &canvas, window, cx).map_err(undrawn)?;
+            Ok::<_, String>((frame, picture))
         })
-        .flatten()
-        .map_err(undrawn)?;
+        .map_err(undrawn)??;
     let mut bytes = Cursor::new(Vec::new());
     picture
         .write_to(&mut bytes, ImageFormat::Png)
@@ -279,6 +331,7 @@ mod tests {
             project: "Año 1".into(),
             board: "Menú/Hot drinks".into(),
             image: "out.png".into(),
+            area: None,
         };
         let board = ["--board", "Menú/Hot drinks"];
         for args in [
@@ -293,9 +346,36 @@ mod tests {
             &["a", "b", "c"],
             &["a", "b.png", "--board"],
             &["a", "b.png", "--other", "1"],
+            &["a", "b.png", "--area"],
+            &["a", "b.png", "--area", "1,2,3"],
+            &["a", "b.png", "--area", "1,2,3,x"],
+            &["a", "b.png", "--area", "1,2,0,4"],
+            &["a", "b.png", "--area", "1,2,NaN,4"],
+            &["a", "b.png", "--area", "1,2,3,4,5"],
         ] {
             assert!(read(args).unwrap_err().contains(USAGE), "{args:?}");
         }
+    }
+
+    #[test]
+    fn an_area_can_come_split_by_the_terminal() {
+        for numbers in [&["-10,2.5,300,40"][..], &["-10", "2.5", "300", "40"]] {
+            let args = [&["--area"], numbers, &["a", "b.png"]].concat();
+            let request = read(&args).unwrap();
+            assert_eq!(request.area, Some(area(-10.0, 2.5, 300.0, 40.0)));
+            assert_eq!(request.image, PathBuf::from("b.png"));
+        }
+    }
+
+    #[test]
+    fn an_area_must_have_cards() {
+        let cards = [area(0.0, 0.0, 300.0, 64.0)];
+        let part = area(290.0, 50.0, 100.0, 100.0);
+        assert_eq!(choose(Some(part), &cards), Ok(part));
+        assert_eq!(choose(None, &cards), Ok(surround(&cards).unwrap()));
+        let nothing = choose(Some(area(400.0, 0.0, 9.0, 9.0)), &cards);
+        assert!(nothing.unwrap_err().ends_with("-32,-32,364,128"));
+        assert!(choose(None, &[]).is_err());
     }
 
     #[test]
@@ -309,6 +389,7 @@ mod tests {
                 project: project.into(),
                 board: board.into(),
                 image: PathBuf::new(),
+                area: None,
             })
         };
         for board in ["", "Menú", "Menú/Hot drinks"] {
@@ -330,6 +411,7 @@ mod tests {
                 project: project.clone(),
                 board: PathBuf::new(),
                 image: dir.path().join(image),
+                area: None,
             })
         };
         assert_eq!(check("Año 1.PNG"), Ok(()));
