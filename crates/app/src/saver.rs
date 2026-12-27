@@ -30,27 +30,33 @@ pub fn board_name(folder: &Path) -> Cow<'_, str> {
 }
 
 type Moves = BTreeMap<String, Move>;
+type Done = Box<dyn FnOnce(&mut Window, &mut App) + Send>;
+type Work = Box<dyn FnOnce() -> Done + Send>;
 
 #[derive(Default)]
 struct Changes {
     moves: BTreeMap<PathBuf, Moves>,
     texts: BTreeMap<File, String>,
+    work: Vec<Work>,
 }
 
 impl Changes {
     fn is_empty(&self) -> bool {
-        self.moves.is_empty() && self.texts.is_empty()
+        self.moves.is_empty() && self.texts.is_empty() && self.work.is_empty()
     }
 }
 
 struct Job {
     moves: BTreeMap<PathBuf, Moves>,
     texts: Vec<(File, Option<Note>, String)>,
+    work: Vec<Work>,
 }
 
 struct Outcome {
     moves: Vec<(PathBuf, Moves, Result<(), Error>)>,
     texts: Vec<(File, String, Result<Note, Error>)>,
+    done: Vec<Done>,
+    held: Vec<Work>,
 }
 
 impl Job {
@@ -67,9 +73,22 @@ impl Job {
             };
             (file, text, result)
         };
+        let moves: Vec<_> = self.moves.into_iter().map(place).collect();
+        let texts: Vec<_> = self.texts.into_iter().map(save).collect();
+        let failed = moves.iter().any(|(_, _, result)| result.is_err())
+            || texts.iter().any(
+                |(_, _, result)| matches!(result, Err(error) if !matches!(error, Error::Changed)),
+            );
+        let (work, held) = if failed {
+            (Vec::new(), self.work)
+        } else {
+            (self.work, Vec::new())
+        };
         Outcome {
-            moves: self.moves.into_iter().map(place).collect(),
-            texts: self.texts.into_iter().map(save).collect(),
+            moves,
+            texts,
+            done: work.into_iter().map(|work| work()).collect(),
+            held,
         }
     }
 }
@@ -80,6 +99,7 @@ pub struct Saver {
     notes: HashMap<File, Note>,
     saving: HashSet<File>,
     moving: HashSet<PathBuf>,
+    working: bool,
     changes: u64,
     conflicts: BTreeMap<File, String>,
     running: bool,
@@ -126,7 +146,9 @@ impl Saver {
             .keys()
             .chain(self.conflicts.keys())
             .chain(&self.saving);
-        let busy = self.moving.contains(folder)
+        let busy = self.working
+            || !self.waiting.work.is_empty()
+            || self.moving.contains(folder)
             || self.waiting.moves.contains_key(folder)
             || files.any(|file| file.folder == folder);
         (!busy).then_some(self.changes)
@@ -169,6 +191,60 @@ impl Saver {
         self.start(window, cx);
     }
 
+    #[allow(dead_code)]
+    pub fn run<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(T, &mut Window, &mut App) + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.changes += 1;
+        self.waiting.work.push(Box::new(move || {
+            let result = work();
+            Box::new(move |window, cx| done(result, window, cx))
+        }));
+        self.start(window, cx);
+    }
+
+    #[allow(dead_code)]
+    pub fn has_conflict_in(&self, path: &Path) -> bool {
+        let mut files = self.conflicts.keys();
+        files.any(|file| file.folder.join(&file.name).starts_with(path))
+    }
+
+    #[allow(dead_code)]
+    pub fn renamed(&mut self, folder: &Path, from: &str, to: &str) {
+        let (before, after) = (folder.join(from), folder.join(to));
+        let follow = |file: File| File {
+            folder: moved_path(&file.folder, &before, &after).unwrap_or(file.folder),
+            name: file.name,
+        };
+        self.notes = mem::take(&mut self.notes)
+            .into_iter()
+            .map(|(file, note)| (follow(file), note))
+            .collect();
+        for texts in [&mut self.conflicts, &mut self.waiting.texts] {
+            *texts = mem::take(texts)
+                .into_iter()
+                .map(|(file, text)| (follow(file), text))
+                .collect();
+        }
+        if let Some(moves) = self.waiting.moves.get_mut(folder)
+            && let Some(mut moved) = moves.remove(from)
+        {
+            moved.name = to.into();
+            moves.insert(to.into(), moved);
+        }
+        self.waiting.moves = mem::take(&mut self.waiting.moves)
+            .into_iter()
+            .map(|(folder, moves)| {
+                let folder = moved_path(&folder, &before, &after).unwrap_or(folder);
+                (folder, moves)
+            })
+            .collect();
+    }
+
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if mem::replace(&mut self.running, true) {
             return;
@@ -176,8 +252,14 @@ impl Saver {
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(job) = this.update(cx, |this, _| this.take()) {
                 let outcome = cx.background_spawn(async move { job.run() }).await;
+                let done = this.update(cx, |this, _| this.collect(outcome));
+                let _ = cx.update(|window, cx| {
+                    for done in done.into_iter().flatten() {
+                        done(window, cx);
+                    }
+                });
                 let failed = this
-                    .update_in(cx, |this, window, cx| this.finish(outcome, window, cx))
+                    .update_in(cx, |this, window, cx| this.finish(window, cx))
                     .unwrap_or(false);
                 if failed {
                     cx.background_executor().timer(RETRY).await;
@@ -210,6 +292,7 @@ impl Saver {
         let waiting = mem::take(&mut self.waiting);
         self.saving = waiting.texts.keys().cloned().collect();
         self.moving = waiting.moves.keys().cloned().collect();
+        self.working = !waiting.work.is_empty();
         let texts = waiting.texts.into_iter().map(|(file, text)| {
             let before = self.notes.get(&file).cloned();
             (file, before, text)
@@ -217,13 +300,16 @@ impl Saver {
         Job {
             moves: waiting.moves,
             texts: texts.collect(),
+            work: waiting.work,
         }
     }
 
-    fn finish(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn collect(&mut self, outcome: Outcome) -> Vec<Done> {
         self.problem = None;
         self.saving.clear();
         self.moving.clear();
+        self.working = false;
+        self.waiting.work.splice(0..0, outcome.held);
         for (folder, mut moves, result) in outcome.moves {
             if let Err(error) = result {
                 self.problem = Some(format!("{}: {error}", board_name(&folder)).into());
@@ -247,6 +333,10 @@ impl Saver {
                 }
             }
         }
+        outcome.done
+    }
+
+    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.running = !self.waiting.is_empty();
         if self.closing {
             if self.unsaved().is_some() {
@@ -275,6 +365,12 @@ impl Saver {
         })
         .detach();
     }
+}
+
+#[allow(dead_code)]
+pub fn moved_path(path: &Path, before: &Path, after: &Path) -> Option<PathBuf> {
+    let inside = path.strip_prefix(before).ok()?;
+    Some(after.components().chain(inside.components()).collect())
 }
 
 #[cfg(test)]
@@ -443,5 +539,79 @@ mod tests {
         cx.simulate_prompt_answer("Close without saving");
         cx.run_until_parked();
         assert!(cx.windows().is_empty());
+    }
+
+    fn rename(dir: &TempDir, saver: &Entity<Saver>, cx: &mut VisualTestContext) {
+        let (folder, weak) = (dir.path().to_path_buf(), saver.downgrade());
+        saver.update_in(cx, |saver, window, cx| {
+            let inside = folder.clone();
+            saver.run(
+                move || board::rename_board(&inside, "Menu", "Food"),
+                move |name, _, cx| {
+                    let name = name.unwrap();
+                    let _ = weak.update(cx, |saver, _| saver.renamed(&folder, "Menu", &name));
+                },
+                window,
+                cx,
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_change_waits_for_the_saves_before_it_and_the_later_ones_follow(cx: &mut TestAppContext) {
+        let (dir, saver, cx) = open(cx);
+        let menu = dir.path().join("Menu");
+        fs::create_dir(&menu).unwrap();
+        fs::write(menu.join("Note.md"), "").unwrap();
+        let type_inside = |text: &str, cx: &mut VisualTestContext| {
+            saver.update_in(cx, |saver, window, cx| {
+                saver.save_text(&file(&menu), text.into(), window, cx);
+            });
+        };
+        let move_menu = |x: i64, cx: &mut VisualTestContext| {
+            let name = "Menu".into();
+            saver.update_in(cx, |saver, window, cx| {
+                saver.save_move(dir.path(), Move { name, x, y: 0 }, window, cx);
+            });
+        };
+        type_inside("first", cx);
+        move_menu(1, cx);
+        rename(&dir, &saver, cx);
+        assert!(saver.read_with(cx, |saver, _| saver.settled(dir.path()).is_none()));
+        let job = saver.update(cx, |saver, _| saver.take());
+        let outcome = job.run();
+        type_inside("second", cx);
+        move_menu(2, cx);
+        let done = saver.update(cx, |saver, _| saver.collect(outcome));
+        cx.update(|window, cx| done.into_iter().for_each(|done| done(window, cx)));
+        cx.run_until_parked();
+
+        let text = fs::read_to_string(dir.path().join("Food/Note.md")).unwrap();
+        assert_eq!(text, "second");
+        assert!(!menu.exists());
+        let cards = board::read(dir.path()).unwrap();
+        assert_eq!(
+            (&*cards[0].name, cards[0].position),
+            ("Food", Some((2.0, 0.0)))
+        );
+        assert!(saver.read_with(cx, |saver, _| saver.settled(dir.path()).is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn a_change_is_held_while_a_save_fails(cx: &mut TestAppContext) {
+        let (dir, saver, cx) = open(cx);
+        fs::create_dir(dir.path().join("Menu")).unwrap();
+        let layout = dir.path().join("board.json");
+        fs::write(&layout, "{").unwrap();
+        save(&dir, &saver, 7, cx);
+        rename(&dir, &saver, cx);
+        cx.run_until_parked();
+        assert!(dir.path().join("Menu").exists());
+
+        fs::write(&layout, "{}").unwrap();
+        cx.executor().advance_clock(RETRY);
+        cx.run_until_parked();
+        assert!(dir.path().join("Food").exists());
+        assert_eq!(saved(&dir), Some((7.0, 0.0)));
     }
 }
