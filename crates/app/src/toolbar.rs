@@ -196,7 +196,9 @@ fn more_button(
     let more = button(label, colors)
         .test_support()
         .aria_expanded(is_open)
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .when(!is_open, |more| {
+            more.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        })
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(
             div().flex().justify_center().child(
@@ -384,7 +386,9 @@ fn card_tools(
     let color = button("Color", colors)
         .test_support()
         .aria_expanded(is_open)
-        .tooltip(|window, cx| Tooltip::new("Color").build(window, cx))
+        .when(!is_open, |color| {
+            color.tooltip(|window, cx| Tooltip::new("Color").build(window, cx))
+        })
         .on_click(move |_, window, cx| color(ToolEvent::Color, window, cx))
         .child(
             div()

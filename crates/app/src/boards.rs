@@ -130,6 +130,7 @@ impl Boards {
             this.open_image(canvas, name.clone(), window, cx);
         })
         .detach();
+        cx.observe_in(&canvas, window, Self::sync_colors).detach();
         cx.subscribe_in(&canvas, window, |this, canvas, event, window, cx| {
             let OpenSwatch(name) = event;
             this.open_swatch(canvas, name.clone(), window, cx);
@@ -399,11 +400,10 @@ impl Boards {
             return;
         };
         let panel = cx.new(|cx| ColorPanel::new(tools.color, true, window, cx));
-        cx.subscribe_in(&panel, window, move |this, panel, event, window, cx| {
+        cx.subscribe_in(&panel, window, move |this, _, event, window, cx| {
             match event {
                 ColorEvent::Pick(color) => {
                     canvas.update(cx, |canvas, cx| canvas.recolor(*color, window, cx));
-                    panel.update(cx, |panel, cx| panel.show(*color, window, cx));
                 }
                 ColorEvent::Close => {
                     this.open = None;
@@ -414,6 +414,23 @@ impl Boards {
         })
         .detach();
         self.open = Some(Open::Colors(panel));
+    }
+
+    fn sync_colors(&mut self, canvas: Entity<Canvas>, window: &mut Window, cx: &mut Context<Self>) {
+        let (panel, color) = match &self.open {
+            Some(Open::Colors(panel)) => {
+                let tools = canvas.read(cx).card_tools(cx);
+                (panel, tools.map(|tools| tools.color))
+            }
+            Some(Open::Swatch(name, panel)) => {
+                let swatch = canvas.read(cx).swatch(name);
+                (panel, swatch.map(|(color, _)| color))
+            }
+            _ => return,
+        };
+        if let Some(color) = color {
+            panel.update(cx, |panel, cx| panel.show(color, window, cx));
+        }
     }
 
     fn open_swatch(
@@ -429,13 +446,12 @@ impl Boards {
         };
         let panel = cx.new(|cx| ColorPanel::new(color, false, window, cx));
         let (canvas, dyed) = (canvas.clone(), name.clone());
-        cx.subscribe_in(&panel, window, move |this, panel, event, window, cx| {
+        cx.subscribe_in(&panel, window, move |this, _, event, window, cx| {
             match event {
                 ColorEvent::Pick(Some(color)) => {
                     canvas.update(cx, |canvas, cx| {
                         canvas.dye_swatch(&dyed, *color, window, cx)
                     });
-                    panel.update(cx, |panel, cx| panel.show(Some(*color), window, cx));
                 }
                 ColorEvent::Pick(None) => {}
                 ColorEvent::Close => {
@@ -1731,8 +1747,15 @@ mod tests {
         assert_eq!(colors(&dir), [teal, teal, teal, first[3]]);
         assert!(has_tool("Teal", cx));
 
+        let shown = |cx: &mut VisualTestContext| {
+            boards.read_with(cx, |boards, cx| match &boards.open {
+                Some(Open::Colors(panel)) => panel.read(cx).current(),
+                _ => panic!("the colors are closed"),
+            })
+        };
+        assert_eq!(shown(cx), teal);
         keys("secondary-z", cx);
-        assert_eq!(layout(&dir), before);
+        assert_eq!((layout(&dir), shown(cx)), (before, None));
         keys("secondary-y", cx);
         assert_eq!(colors(&dir), [teal, teal, teal, first[3]]);
         press("No color", cx);

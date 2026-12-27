@@ -91,6 +91,11 @@ impl ColorPanel {
         }
     }
 
+    #[cfg(test)]
+    pub fn current(&self) -> Option<u32> {
+        self.current
+    }
+
     fn typed(&self, cx: &App) -> Option<u32> {
         read_hex(&self.field.read(cx).value())
     }

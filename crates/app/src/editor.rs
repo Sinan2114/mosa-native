@@ -105,6 +105,7 @@ impl Editor {
             .p_0()
             .text_size(scaled(text_size))
             .line_height(scaled(line_height))
+            .when_some(self.print.paper, |field, paper| field.text_color(paper.ink))
             .when_some(height, |field, height| field.h(scaled(height)));
         div().children(ink).child(field)
     }
