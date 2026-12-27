@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 
-use board::Card;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::canvas::Canvas;
+
 pub struct Start {
-    board: Option<(PathBuf, Vec<Card>)>,
+    board: Option<Entity<Canvas>>,
     problem: Option<SharedString>,
 }
 
@@ -55,9 +56,9 @@ impl Start {
         });
         cx.spawn_in(window, async move |this, cx| {
             let (folder, cards) = reading.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 match cards {
-                    Ok(cards) => this.board = Some((folder, cards)),
+                    Ok(cards) => this.board = Some(cx.new(|_| Canvas::new(cards, window))),
                     Err(error) => {
                         let folder = folder.display();
                         this.problem = Some(format!("Could not open {folder}: {error}").into());
@@ -72,7 +73,10 @@ impl Start {
 
 impl Render for Start {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let screen = div()
+        if let Some(board) = &self.board {
+            return board.clone().into_any_element();
+        }
+        div()
             .size_full()
             .flex()
             .flex_col()
@@ -81,12 +85,7 @@ impl Render for Start {
             .gap_4()
             .p_8()
             .bg(cx.theme().background)
-            .text_color(cx.theme().foreground);
-        if let Some((folder, cards)) = &self.board {
-            let name = folder.file_name().unwrap_or_default().to_string_lossy();
-            return screen.child(format!("{name}: {} cards", cards.len()));
-        }
-        screen
+            .text_color(cx.theme().foreground)
             .child(div().text_2xl().child("Mosa Native"))
             .child(
                 Button::new("open-folder")
@@ -101,5 +100,6 @@ impl Render for Start {
                     .text_color(cx.theme().danger)
                     .child(problem)
             }))
+            .into_any_element()
     }
 }
