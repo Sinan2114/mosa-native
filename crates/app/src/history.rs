@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use board::{Place, Shift};
+use board::{Place, Removed, Shift};
 
 use crate::geometry::Spot;
 
@@ -41,8 +41,17 @@ impl Moved {
     }
 }
 
+pub struct Gone {
+    pub name: String,
+    pub removed: Removed,
+    pub spot: Spot,
+}
+
 pub enum Step {
     Move(Vec<Moved>),
+    Rename { from: String, to: String },
+    Trash(Vec<String>),
+    Restore(Vec<Gone>),
 }
 
 #[derive(Default)]
@@ -87,6 +96,31 @@ impl History {
             (Some(Way::Redo), Some(step)) => {
                 let index = self.taken_at.min(self.past.len());
                 self.past.insert(index, step);
+            }
+        }
+    }
+
+    pub fn keep(&mut self, way: Way, step: Step) {
+        self.steps(way).push(step);
+    }
+
+    pub fn renamed(&mut self, way: Way, from: &str, to: &str) {
+        let follow = |name: &mut String| {
+            if name == from {
+                *name = to.into();
+            }
+        };
+        for step in self.steps(way).iter_mut().rev() {
+            match step {
+                Step::Move(moved) => moved.iter_mut().for_each(|moved| follow(&mut moved.name)),
+                Step::Trash(names) => names.iter_mut().for_each(follow),
+                Step::Restore(_) => {}
+                Step::Rename { from: name, .. } => {
+                    if name == from {
+                        *name = to.into();
+                        return;
+                    }
+                }
             }
         }
     }
