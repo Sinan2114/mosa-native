@@ -7,6 +7,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - .cargo/**
+      - about.*
+      - scripts/**
 
 permissions:
   contents: read
@@ -33,19 +35,33 @@ jobs:
             echo "::error::$GITHUB_REF_NAME is not in main"
             exit 1
           }
-          version=$(cargo metadata --no-deps --format-version 1 |
-            jq -r '.packages[] | select(.name == "mosa-native").version')
+          package=$(cargo pkgid -p mosa-native)
+          version=${package##*[@#]}
           [ "$GITHUB_REF_NAME" = "v$version" ] || {
             echo "::error::The tag is $GITHUB_REF_NAME and the app is $version"
             exit 1
           }
       - run: rustup update stable --no-self-update
       - run: cargo build --release --locked -p mosa-native
+      - name: List the third-party licenses
+        shell: bash
+        env:
+          VERSION: 0.9.3
+          SHA256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
+        run: |
+          name="cargo-about-$VERSION-x86_64-pc-windows-msvc"
+          cd "$RUNNER_TEMP"
+          curl -sSfLO "https://github.com/EmbarkStudios/cargo-about/releases/download/$VERSION/$name.tar.gz"
+          echo "$SHA256 *$name.tar.gz" | sha256sum -c
+          tar xzf "$name.tar.gz"
+          export PATH="$PWD/$name:$PATH"
+          cd "$GITHUB_WORKSPACE"
+          bash scripts/third-party-licenses.sh THIRD-PARTY-LICENSES.txt
       - name: Pack
         shell: pwsh
         run: |
           New-Item -ItemType Directory mosa-native
-          Copy-Item target/release/mosa-native.exe, LICENSE mosa-native
+          Copy-Item target/release/mosa-native.exe, LICENSE, THIRD-PARTY-LICENSES.txt mosa-native
           Compress-Archive mosa-native mosa-native-windows-x64.zip
       - uses: actions/upload-artifact@v7
         with:

@@ -84,6 +84,7 @@ stays as plain text.
 | `crates/app`   | The app: window, canvas and mouse                 |
 | `crates/board` | Reads and saves boards, without any interface     |
 | `docs`         | How to publish a version, and images              |
+| `scripts`      | What the release needs besides Cargo              |
 | `examples`     | A small board to try the app and to run the tests |
 | `target`       | What Cargo builds. It is created on its own       |
 
