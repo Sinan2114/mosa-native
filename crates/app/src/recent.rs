@@ -34,6 +34,10 @@ pub fn add(file: &Path, folder: &Path) -> io::Result<()> {
     })
 }
 
+pub fn remove(file: &Path, folder: &Path) -> io::Result<()> {
+    change(file, |folders| folders.retain(|other| other != folder))
+}
+
 fn change(file: &Path, edit: impl FnOnce(&mut Vec<PathBuf>)) -> io::Result<()> {
     static CHANGING: Mutex<()> = Mutex::new(());
     let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -74,7 +78,11 @@ mod tests {
 
         fs::remove_dir(&two).unwrap();
         add(&file, &one).unwrap();
-        assert_eq!(read(&file).unwrap(), [one, two]);
+        assert_eq!(read(&file).unwrap(), [one.clone(), two.clone()]);
+
+        remove(&file, &one).unwrap();
+        assert_eq!(read(&file).unwrap(), [two]);
+        assert!(one.is_dir());
     }
 
     #[test]

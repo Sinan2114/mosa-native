@@ -7,6 +7,7 @@ mod format;
 mod geometry;
 mod note;
 mod recent;
+mod recent_list;
 mod saver;
 mod start;
 
