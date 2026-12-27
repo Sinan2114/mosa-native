@@ -261,6 +261,7 @@ pub fn replace_note(dir: &Path, name: &str, text: &str) -> Result<Note, Error> {
         Err(_) => Note::new(String::new()),
     };
     let written = before.with_text(&text.replace("\r\n", "\n"));
+    fs::create_dir_all(dir)?;
     write_file(&dir.join(name), written.as_bytes())?;
     Ok(Note::new(written))
 }

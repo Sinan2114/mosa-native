@@ -185,6 +185,8 @@ fn count_label(board: &Board) -> String {
 
 pub struct OpenBoard(pub String);
 
+pub struct Released;
+
 pub struct TrashedCard(pub PathBuf);
 
 pub struct RenamedBoard {
@@ -250,6 +252,8 @@ pub struct Canvas {
     editing: Option<Editing>,
     opening: Option<Task<()>>,
     notice: Option<SharedString>,
+    trouble: Option<SharedString>,
+    is_behind: bool,
     waits_for_new: bool,
     selected: HashSet<String>,
     naming: Option<Naming>,
@@ -287,6 +291,8 @@ impl Canvas {
             editing: None,
             opening: None,
             notice: None,
+            trouble: None,
+            is_behind: false,
             waits_for_new: false,
             selected: HashSet::new(),
             naming: None,
@@ -396,8 +402,23 @@ impl Canvas {
         cx.notify();
     }
 
+    pub fn set_trouble(&mut self, trouble: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.trouble != trouble {
+            self.trouble = trouble;
+            cx.notify();
+        }
+    }
+
+    fn release(&mut self, cx: &mut Context<Self>) {
+        if mem::take(&mut self.is_behind) {
+            cx.emit(Released);
+        }
+    }
+
     pub fn refresh(&mut self, mut cards: Vec<Card>, window: &Window, cx: &mut Context<Self>) {
+        self.set_trouble(None, cx);
         let held = self.held(cx);
+        self.is_behind = !held.is_empty();
         let places: Vec<_> = cards.iter().map(Place::of).collect();
         let spots: HashMap<_, _> = self.cards.iter().map(|c| (&c.name, c.spot)).collect();
         for card in &mut cards {
@@ -1169,6 +1190,7 @@ impl Canvas {
             self.cards[index].set_text(editor.read(cx).text(cx));
             self.focus.focus(window, cx);
         }
+        self.release(cx);
         cx.notify();
     }
 
@@ -1205,6 +1227,7 @@ impl Canvas {
                         this.notice = Some(format!("{file} cannot be read: {error}").into());
                     }
                 }
+                this.release(cx);
                 cx.notify();
             });
         }));
@@ -1246,7 +1269,7 @@ impl Canvas {
             .w_full()
             .children(conflict)
             .children(
-                [problem, self.notice.clone()]
+                [problem, self.trouble.clone(), self.notice.clone()]
                     .into_iter()
                     .flatten()
                     .map(|message: SharedString| strip().child(message)),
@@ -1399,6 +1422,7 @@ impl Canvas {
         let Some(drag) = self.drag.take() else {
             return;
         };
+        self.release(cx);
         cx.notify();
         let (pressed, started_at) = match drag.action {
             Action::Move {
@@ -1864,6 +1888,7 @@ fn arrange(cards: Vec<Card>, view: View, size: gpui_kit::Size<Pixels>) -> Vec<Pl
 }
 
 impl EventEmitter<OpenBoard> for Canvas {}
+impl EventEmitter<Released> for Canvas {}
 impl EventEmitter<RenamedBoard> for Canvas {}
 impl EventEmitter<TrashedCard> for Canvas {}
 
@@ -1876,6 +1901,10 @@ impl Canvas {
 
     pub fn notice(&self) -> Option<SharedString> {
         self.notice.clone()
+    }
+
+    pub fn trouble(&self) -> Option<SharedString> {
+        self.trouble.clone()
     }
 
     pub fn grip(&self, name: &str) -> Point<Pixels> {

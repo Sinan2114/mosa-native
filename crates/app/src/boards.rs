@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::mem;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use board::{Card, Error};
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
@@ -10,7 +11,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::canvas::{Canvas, OpenBoard, RenamedBoard, TrashedCard, draw_draft};
+use crate::canvas::{Canvas, OpenBoard, Released, RenamedBoard, TrashedCard, draw_draft};
 use crate::history::Way;
 use crate::saver::{Saver, moved_path};
 use crate::toolbar::{self, Kind, Tool, ToolEvent};
@@ -19,6 +20,10 @@ use crate::windows;
 
 const HOME: &str = "Home";
 const DRAG_START: f64 = 3.0;
+const PAUSE: Duration = Duration::from_millis(150);
+const RETRY: Duration = Duration::from_millis(500);
+const READ_AGAIN: Duration = Duration::from_millis(200);
+const EXTRA_READS: usize = 5;
 
 enum Page {
     Board(Entity<Canvas>),
@@ -37,6 +42,8 @@ pub struct Boards {
     page: Page,
     visited: HashMap<PathBuf, Entity<Canvas>>,
     reading: Option<Task<()>>,
+    is_looking: bool,
+    look_after: Option<Duration>,
     saver: Entity<Saver>,
     tool: Option<Tool>,
     hovered: Option<Kind>,
@@ -63,6 +70,8 @@ impl Boards {
             path: Vec::new(),
             page: Page::Board(home),
             reading: None,
+            is_looking: false,
+            look_after: None,
             saver,
             tool: None,
             hovered: None,
@@ -87,6 +96,10 @@ impl Boards {
         .detach();
         cx.subscribe(&canvas, |this, _, event, cx| this.follow(event, cx))
             .detach();
+        cx.subscribe_in(&canvas, window, |this, _, _: &Released, window, cx| {
+            this.look(PAUSE, window, cx);
+        })
+        .detach();
         cx.subscribe(&canvas, |this, _, TrashedCard(file), cx| {
             this.visited.retain(|folder, _| !folder.starts_with(file));
             if let Some(trash) = &this.trash {
@@ -143,16 +156,50 @@ impl Boards {
             let page = Page::Board(canvas.clone());
             self.show(path.clone(), page, window, cx);
         }
-        let visit = Visit {
-            settled: self.saver.read(cx).settled(&folder),
-            folder: folder.clone(),
-            path,
-        };
-        let reading = cx.background_spawn(async move { board::read(&folder) });
+        let visit = self.visit(path, cx);
+        let reading = read_patiently(folder, cx);
         self.reading = Some(cx.spawn_in(window, async move |this, cx| {
             let cards = reading.await;
             let _ = this.update_in(cx, |this, window, cx| this.arrive(visit, cards, window, cx));
         }));
+    }
+
+    fn visit(&self, path: Vec<String>, cx: &App) -> Visit {
+        let mut folder = self.root.clone();
+        folder.extend(&path);
+        Visit {
+            settled: self.saver.read(cx).settled(&folder),
+            folder,
+            path,
+        }
+    }
+
+    fn look(&mut self, after: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        self.look_after = Some(self.look_after.map_or(after, |wait| wait.min(after)));
+        if mem::replace(&mut self.is_looking, true) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(Some(wait)) = this.read_with(cx, |this, _| this.look_after) {
+                cx.background_executor().timer(wait).await;
+                let Ok((visit, reading)) = this.update(cx, |this, cx| {
+                    this.look_after = None;
+                    let visit = this.visit(this.path.clone(), cx);
+                    let reading = read_patiently(visit.folder.clone(), cx);
+                    (visit, reading)
+                }) else {
+                    return;
+                };
+                let cards = reading.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.path == visit.path {
+                        this.arrive(visit, cards, window, cx);
+                    }
+                    this.is_looking = this.look_after.is_some();
+                });
+            }
+        })
+        .detach();
     }
 
     fn arrive(
@@ -167,32 +214,43 @@ impl Boards {
             folder,
             settled,
         } = visit;
-        let visited = self.visited.get(&folder);
-        match cards {
-            Ok(cards) => {
-                if let Some(canvas) = visited {
-                    if settled.is_some() && self.saver.read(cx).settled(&folder) == settled {
-                        canvas.update(cx, |canvas, cx| canvas.refresh(cards, window, cx));
-                    }
+        let visited = self.visited.get(&folder).cloned();
+        let (canvas, trouble) = match (cards, visited) {
+            (Err(error), None) => {
+                if !is_missing(&error) {
+                    self.look(RETRY, window, cx);
+                }
+                let problem = describe(&folder, &error);
+                return self.show(path, Page::Problem(problem), window, cx);
+            }
+            (Err(error), Some(_)) if is_missing(&error) => {
+                let problem = describe(&folder, &error);
+                return self.show(path, Page::Problem(problem), window, cx);
+            }
+            (Ok(cards), None) => {
+                let root = self.root.clone();
+                let canvas = Self::canvas(root, folder.clone(), cards, &self.saver, window, cx);
+                self.visited.insert(folder, canvas.clone());
+                (canvas, None)
+            }
+            (Ok(cards), Some(canvas)) => {
+                if settled.is_some() && self.saver.read(cx).settled(&folder) == settled {
+                    canvas.update(cx, |canvas, cx| canvas.refresh(cards, window, cx));
                 } else {
-                    let canvas = Self::canvas(
-                        self.root.clone(),
-                        folder.clone(),
-                        cards,
-                        &self.saver,
-                        window,
-                        cx,
-                    );
-                    self.visited.insert(folder, canvas.clone());
-                    self.show(path, Page::Board(canvas), window, cx);
+                    self.look(RETRY, window, cx);
                 }
+                (canvas, None)
             }
-            Err(error) => {
-                if visited.is_none() || settled.is_some() || is_missing(&error) {
-                    let problem = describe(&folder, &error);
-                    self.show(path, Page::Problem(problem), window, cx);
-                }
+            (Err(error), Some(canvas)) => {
+                self.look(RETRY, window, cx);
+                let trouble = format!("This is the last version that could be read. {error}");
+                (canvas, Some(trouble.into()))
             }
+        };
+        canvas.update(cx, |canvas, cx| canvas.set_trouble(trouble, cx));
+        let is_shown = matches!(&self.page, Page::Board(page) if *page == canvas);
+        if !is_shown || self.path != path {
+            self.show(path, Page::Board(canvas), window, cx);
         }
     }
 
@@ -401,6 +459,19 @@ impl Boards {
             .child(div().max_w(px(560.)).text_center().child(problem))
             .children(back)
     }
+}
+
+pub fn read_patiently(folder: PathBuf, cx: &App) -> Task<Result<Vec<Card>, Error>> {
+    let executor = cx.background_executor().clone();
+    cx.background_spawn(async move {
+        for _ in 0..EXTRA_READS {
+            match board::read(&folder) {
+                Err(error) if !is_missing(&error) => executor.timer(READ_AGAIN).await,
+                result => return result,
+            }
+        }
+        board::read(&folder)
+    })
 }
 
 pub fn is_missing(error: &Error) -> bool {
@@ -780,18 +851,129 @@ mod tests {
         go_home(cx);
         fs::write(&layout, "{").unwrap();
         enter(&boards, "Menu", cx);
-        assert!(problem(&boards, cx).unwrap().contains("damaged"));
-
-        go_home(cx);
-        fs::write(&layout, "{}").unwrap();
-        enter(&boards, "Menu", cx);
+        assert_eq!(trouble(&boards, cx), None);
+        wait(cx);
+        assert!(trouble(&boards, cx).unwrap().contains("damaged"));
         assert_eq!(names(&boards, cx), ["Drinks.md"]);
+
+        fs::write(&layout, "{}").unwrap();
+        wait(cx);
+        assert_eq!(trouble(&boards, cx), None);
 
         go_home(cx);
         fs::remove_dir_all(dir.path().join("Menu")).unwrap();
         double_click(&boards, "Menu", cx);
         settle(cx);
         assert!(problem(&boards, cx).unwrap().contains("is gone"));
+    }
+
+    fn trouble(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> Option<SharedString> {
+        boards.read_with(cx, |boards, cx| match &boards.page {
+            Page::Board(canvas) => canvas.read(cx).trouble(),
+            Page::Problem(problem) => panic!("{problem}"),
+        })
+    }
+
+    fn wait(cx: &mut VisualTestContext) {
+        for _ in 0..20 {
+            cx.executor().advance_clock(READ_AGAIN);
+            cx.run_until_parked();
+        }
+        settle(cx);
+    }
+
+    fn look(boards: &Entity<Boards>, cx: &mut VisualTestContext) {
+        boards.update_in(cx, |boards, window, cx| boards.look(PAUSE, window, cx));
+    }
+
+    fn is_looking(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> bool {
+        boards.read_with(cx, |boards, _| boards.is_looking)
+    }
+
+    #[gpui_kit::test]
+    fn a_layout_caught_half_written_is_read_again(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let layout = dir.path().join("board.json");
+        write_position(dir.path(), "Welcome.md", 700);
+        let whole = fs::read_to_string(&layout).unwrap();
+        fs::write(&layout, &whole[..whole.len() / 2]).unwrap();
+        look(&boards, cx);
+        cx.executor().advance_clock(PAUSE + READ_AGAIN);
+        cx.run_until_parked();
+        assert_eq!(trouble(&boards, cx), None);
+
+        fs::write(&layout, whole).unwrap();
+        cx.executor().advance_clock(READ_AGAIN);
+        cx.run_until_parked();
+        assert_eq!(spot(&boards, "Welcome.md", cx), (700.0, 0.0));
+        assert_eq!(trouble(&boards, cx), None);
+        assert!(!is_looking(&boards, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_board_damaged_from_the_start_opens_when_it_is_fixed(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let layout = dir.path().join("Menu/board.json");
+        fs::write(&layout, "{").unwrap();
+        enter(&boards, "Menu", cx);
+        wait(cx);
+        assert!(problem(&boards, cx).unwrap().contains("damaged"));
+        fs::write(&layout, "{}").unwrap();
+        wait(cx);
+        assert_eq!(names(&boards, cx), ["Drinks.md"]);
+        assert!(!is_looking(&boards, cx));
+    }
+
+    #[gpui_kit::test]
+    fn what_changed_while_editing_is_shown_on_leaving(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        enter(&boards, "Rain plan.md", cx);
+        write_position(dir.path(), "Rain plan.md", 900);
+        write_position(dir.path(), "Welcome.md", 700);
+        let before = spot(&boards, "Rain plan.md", cx);
+        look(&boards, cx);
+        wait(cx);
+        assert_eq!(spot(&boards, "Rain plan.md", cx), before);
+        assert_eq!(spot(&boards, "Welcome.md", cx), (700.0, 0.0));
+
+        cx.simulate_keystrokes("escape");
+        wait(cx);
+        assert_eq!(spot(&boards, "Rain plan.md", cx), (900.0, 0.0));
+        assert!(!is_looking(&boards, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_change_that_arrives_during_a_save_is_not_lost(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        settle(cx);
+        let before = spot(&boards, "Rain plan.md", cx);
+        write_position(dir.path(), "Welcome.md", 700);
+        let move_card = |cx: &mut VisualTestContext| {
+            drag(&boards, "Rain plan.md", (30., 0.), cx);
+        };
+        arrive_late(&dir, &boards, move_card, cx);
+        wait(cx);
+        assert_eq!(spot(&boards, "Welcome.md", cx), (700.0, 0.0));
+        assert_eq!(
+            spot(&boards, "Rain plan.md", cx),
+            (before.0 + 30.0, before.1)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_open_board_that_disappears_is_told_and_comes_back(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        enter(&boards, "Menu", cx);
+        let (from, to) = (dir.path().join("Menu"), dir.path().join("Food"));
+        fs::rename(&from, &to).unwrap();
+        look(&boards, cx);
+        wait(cx);
+        assert!(problem(&boards, cx).unwrap().contains("is gone"));
+        assert!(!is_looking(&boards, cx));
+        fs::rename(&to, &from).unwrap();
+        look(&boards, cx);
+        wait(cx);
+        assert_eq!(names(&boards, cx), ["Drinks.md"]);
     }
 
     #[gpui_kit::test]

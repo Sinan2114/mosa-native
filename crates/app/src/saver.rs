@@ -72,7 +72,11 @@ impl Job {
     fn run(self) -> Outcome {
         let place = |(folder, moves): (PathBuf, Moves)| {
             let list: Vec<_> = moves.values().cloned().collect();
-            let result = board::save_moves(&folder, &list);
+            let result = if folder.is_dir() {
+                board::save_moves(&folder, &list)
+            } else {
+                Ok(())
+            };
             (folder, moves, result)
         };
         let save = |(file, before, text): (File, Option<Note>, String)| {
@@ -608,6 +612,28 @@ mod tests {
         cx.simulate_prompt_answer("Close without saving");
         cx.run_until_parked();
         assert!(cx.windows().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_that_is_gone_does_not_stop_the_other_saves(cx: &mut TestAppContext) {
+        let (dir, saver, cx) = open(cx);
+        let gone = tempfile::tempdir().unwrap();
+        fs::write(gone.path().join("Note.md"), "").unwrap();
+        open_note(&gone, &saver, cx);
+        let folder = gone.path().to_path_buf();
+        fs::remove_dir_all(&folder).unwrap();
+        save(&gone, &saver, 1, cx);
+        type_text(&gone, &saver, "typed", cx);
+        save(&dir, &saver, 2, cx);
+        cx.run_until_parked();
+        assert_eq!(saved(&dir), Some((2.0, 0.0)));
+        assert!(saver.read_with(cx, |saver, _| saver.problem().is_none()));
+
+        saver.update_in(cx, |saver, window, cx| {
+            saver.keep_mine(&file(&folder), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(written(&gone), "typed");
     }
 
     fn rename(dir: &TempDir, saver: &Entity<Saver>, cx: &mut VisualTestContext) {

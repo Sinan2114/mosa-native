@@ -4,7 +4,7 @@ use board::Card;
 use gpui_kit::base::input::Redo;
 use gpui_kit::*;
 
-use crate::boards::{Boards, is_missing};
+use crate::boards::{Boards, is_missing, read_patiently};
 use crate::saver::board_name;
 use crate::start::Start;
 use crate::{recent, theme};
@@ -114,10 +114,7 @@ pub async fn open_folder(folder: PathBuf, cx: &mut AsyncApp) -> Result<(), Share
     if shown {
         return Ok(());
     }
-    let reading = cx.background_spawn({
-        let folder = folder.clone();
-        async move { board::read(&folder) }
-    });
+    let reading = cx.update(|cx| read_patiently(folder.clone(), cx));
     let shown = folder.display();
     let cards = reading.await.map_err(|error| {
         if is_missing(&error) {
