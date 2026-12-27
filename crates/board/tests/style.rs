@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use board::{
-    Card, Content, Place, Shift, Style, create_heading, create_swatch, read, read_trash, shift,
-    trash,
+    Card, Content, Place, Shift, Style, change_note, create_heading, create_swatch, read,
+    read_trash, shift, trash,
 };
 use tempfile::TempDir;
 
@@ -97,6 +97,18 @@ fn a_note_becomes_a_heading_and_back_with_the_same_file() {
     change(dir.path(), "a.md", |place| place.style = None);
     assert_eq!(card(dir.path(), "a.md"), before);
     assert_eq!(fs::read(dir.path().join("a.md")).unwrap(), b"# One\r\ntwo");
+}
+
+#[test]
+fn a_text_is_changed_only_if_it_is_the_one_expected() {
+    let dir = open();
+    let file = dir.path().join("d.md");
+    fs::write(&file, "#A9CDF0\r\n").unwrap();
+    change_note(dir.path(), "d.md", "#A9CDF0\n", "#000000\n").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"#000000\r\n");
+    assert!(change_note(dir.path(), "d.md", "#A9CDF0\n", "#111111\n").is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"#000000\r\n");
+    assert!(change_note(dir.path(), "gone.md", "", "#111111\n").is_err());
 }
 
 #[test]

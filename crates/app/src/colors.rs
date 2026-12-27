@@ -33,6 +33,7 @@ pub enum ColorEvent {
 
 pub struct ColorPanel {
     current: Option<u32>,
+    can_clear: bool,
     field: Entity<InputState>,
     is_wrong: bool,
     _typing: Subscription,
@@ -41,7 +42,12 @@ pub struct ColorPanel {
 impl EventEmitter<ColorEvent> for ColorPanel {}
 
 impl ColorPanel {
-    pub fn new(current: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        current: Option<u32>,
+        can_clear: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let field = cx.new(|cx| {
             let mut field = InputState::new(window, cx).placeholder("#RRGGBB");
             field.set_value(shown(current), window, cx);
@@ -68,6 +74,7 @@ impl ColorPanel {
         });
         Self {
             current,
+            can_clear,
             field,
             is_wrong: false,
             _typing: typing,
@@ -155,7 +162,8 @@ fn read_hex(typed: &str) -> Option<u32> {
 impl Render for ColorPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sample = self.typed(cx).or(self.current);
-        let cells = [("No color", None)]
+        let clear = self.can_clear.then_some(("No color", None));
+        let cells = clear
             .into_iter()
             .chain(COLORS.map(|(name, color)| (name, Some(color))));
         let field = Input::new(&self.field)

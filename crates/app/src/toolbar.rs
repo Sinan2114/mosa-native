@@ -26,6 +26,15 @@ const NOTE_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 
 const PICTURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="7.75" y="7.75" width="16.5" height="16.5" rx="2.5"/><circle cx="13" cy="13" r="1.75"/><path d="m24.25 18-3.7-3.6a1.2 1.2 0 0 0-1.7 0L9.5 23.5"/></svg>"##;
 
+const TEAL: u32 = 0x318295;
+const PINK: u32 = 0xe15678;
+const SWATCHES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(2 1) rotate(-3.2)" d="M1 0h16a1 1 0 0 1 1 1v21a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1z"/><path transform="translate(12.2 8) rotate(4)" d="M1 0h16a1 1 0 0 1 1 1v21a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1z"/></svg>"##;
+const BACK_SWATCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(2 1) rotate(-3.2)" d="M0 1a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v15H0z"/></svg>"##;
+const BACK_NAME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(2 1) rotate(-3.2)" d="M0 16h18v6a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1z"/></svg>"##;
+const FRONT_SWATCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(12.2 8) rotate(4)" d="M0 1a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v15H0z"/></svg>"##;
+const FRONT_NAME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(12.2 8) rotate(4)" d="M0 16h18v6a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1z"/></svg>"##;
+const DASHES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000"><rect x=".5" y=".5" width="31" height="23" stroke-dasharray="2 1.5"/></svg>"##;
+const LETTER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><path d="M10 9.7V6h12v3.7h-1.2c-.3-1.5-.8-2.2-2-2.2h-1.2v8.2c0 .6.3.8 1.7.9V18h-6.6v-1.4c1.4-.1 1.7-.3 1.7-.9V7.5h-1.2c-1.2 0-1.7.7-2 2.2z"/></svg>"##;
 const MORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16"><circle cx="9" cy="8" r="2"/><circle cx="16" cy="8" r="2"/><circle cx="23" cy="8" r="2"/></svg>"##;
 
 const EDIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.75 11.75v10.5h10.5M6.75 14.25h12v11"/><path d="M17 8.75h3.5a4 4 0 0 1 4 4v3M19.25 6 16.5 8.75l2.75 2.75"/></svg>"##;
@@ -38,15 +47,20 @@ const CAN_LID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 pub enum Kind {
     Note,
     Board,
+    Swatch,
+    Heading,
 }
 
 impl Kind {
-    const ALL: [Kind; 2] = [Kind::Note, Kind::Board];
+    const FIRST: [Kind; 2] = [Kind::Note, Kind::Board];
+    const MORE: [Kind; 2] = [Kind::Swatch, Kind::Heading];
 
     pub fn label(self) -> &'static str {
         match self {
             Kind::Note => "Note",
             Kind::Board => "Board",
+            Kind::Swatch => "Color",
+            Kind::Heading => "Heading",
         }
     }
 }
@@ -93,6 +107,7 @@ pub struct CardTools {
 pub enum Menu {
     Color,
     CardMore,
+    CreateMore,
 }
 
 pub struct Bar {
@@ -114,6 +129,7 @@ pub enum ToolEvent {
     Press(Kind, Point<Pixels>),
     Create(Kind),
     AddImages,
+    CreateMore,
     Color,
     CardMore,
     Convert(Convert),
@@ -133,7 +149,7 @@ pub fn draw(
     let target = if bar.cards.is_some() { 1.0 } else { 0.0 };
     let slide = transition("slide", target, slide, window, cx);
     let create = (slide < 1.0).then(|| {
-        create_tools(bar.hovered, &colors, on_event.clone(), window, cx).left(-WIDTH * slide)
+        create_tools(&mut bar, &colors, on_event.clone(), window, cx).left(-WIDTH * slide)
     });
     let cards = (slide > 0.0)
         .then(|| card_tools(&mut bar, &colors, on_event.clone()).left(WIDTH * (1.0 - slide)));
@@ -269,27 +285,34 @@ pub fn popover(has_arrow: bool, cx: &App) -> Div {
 }
 
 fn create_tools(
-    hovered: Option<Kind>,
+    bar: &mut Bar,
     colors: &Palette,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let tools: Vec<_> = Kind::ALL
-        .into_iter()
-        .map(|kind| {
-            let target = if hovered == Some(kind) { 1.0 } else { 0.0 };
-            let id = SharedString::from(format!("lift-{}", kind.label()));
-            let lift = transition(id, target, Transition::new(LIFT_TIME), window, cx);
-            draw_tool(kind, lift, colors, on_event.clone())
-        })
-        .collect();
+    let tools = kinds(
+        Kind::FIRST,
+        bar.hovered,
+        colors,
+        on_event.clone(),
+        window,
+        cx,
+    );
+    let more = on_event.clone();
+    let more = more_button(
+        "More",
+        bar.popover(Menu::CreateMore),
+        colors,
+        move |window, cx| more(ToolEvent::CreateMore, window, cx),
+    );
     div()
         .absolute()
         .top_0()
         .w_full()
         .pt(px(10.))
         .children(tools)
+        .child(more)
         .child(
             div()
                 .mx(px(20.))
@@ -315,6 +338,38 @@ fn create_tools(
                         .child(name("Add image", colors)),
                 ),
         )
+}
+
+fn kinds(
+    kinds: [Kind; 2],
+    hovered: Option<Kind>,
+    colors: &Palette,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> [AnyElement; 2] {
+    kinds.map(|kind| {
+        let target = if hovered == Some(kind) { 1.0 } else { 0.0 };
+        let id = SharedString::from(format!("lift-{}", kind.label()));
+        let lift = transition(id, target, Transition::new(LIFT_TIME), window, cx);
+        draw_tool(kind, lift, colors, on_event.clone())
+    })
+}
+
+pub fn create_menu(
+    hovered: Option<Kind>,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let colors = palette(cx);
+    let tools = kinds(Kind::MORE, hovered, &colors, on_event, window, cx);
+    div()
+        .flex()
+        .px(px(8.))
+        .py(px(12.))
+        .children(tools.map(|tool| div().w(px(64.)).child(tool)))
+        .into_any_element()
 }
 
 fn card_tools(
@@ -409,6 +464,8 @@ fn draw_tool(
     let icon = match kind {
         Kind::Note => note_icon(lift, colors).into_any_element(),
         Kind::Board => board_icon(lift, colors).into_any_element(),
+        Kind::Swatch => swatch_icon(lift, colors).into_any_element(),
+        Kind::Heading => heading_icon(colors).into_any_element(),
     };
     let label = kind.label();
     button(label, colors)
@@ -507,6 +564,36 @@ fn board_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
         .child(square(17., 8., 3.5, 0.25))
         .child(square(8., 17., 2., 0.75))
         .child(square(17., 17., 2., 0.5))
+}
+
+fn swatch_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
+    let layer = |data, color: Hsla| {
+        let layer = svg().data(data).absolute().inset_0().size_full();
+        layer.text_color(color)
+    };
+    let shade = colors.tool_shadow.blend(colors.tool_lift.opacity(lift));
+    div()
+        .relative()
+        .size(px(32.))
+        .child(layer(SWATCHES, shade).top(px(1.)))
+        .child(layer(BACK_SWATCH, rgb(TEAL).into()))
+        .child(layer(BACK_NAME, colors.tool_paper))
+        .child(layer(FRONT_SWATCH, rgb(PINK).into()))
+        .child(layer(FRONT_NAME, colors.tool_paper))
+}
+
+fn heading_icon(colors: &Palette) -> impl IntoElement + use<> {
+    let layer = |data, color: Hsla| {
+        let layer = svg().data(data).absolute().inset_0().size_full();
+        layer.text_color(color)
+    };
+    div()
+        .relative()
+        .my(px(4.))
+        .w(px(32.))
+        .h(px(24.))
+        .child(layer(DASHES, colors.subtle))
+        .child(layer(LETTER, colors.tool_mark))
 }
 
 fn tile(icon: &'static [u8], colors: &Palette) -> impl IntoElement + use<> {

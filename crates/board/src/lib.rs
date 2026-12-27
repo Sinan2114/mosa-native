@@ -284,6 +284,14 @@ pub fn save_note(dir: &Path, name: &str, before: &Note, text: &str) -> Result<No
     })
 }
 
+pub fn change_note(dir: &Path, name: &str, before: &str, text: &str) -> Result<(), Error> {
+    let note = read_note(dir, name)?;
+    if note.text != before {
+        return Err(Error::Moved(name.into()));
+    }
+    save_note(dir, name, &note, text).map(|_| ())
+}
+
 pub fn replace_note(dir: &Path, name: &str, text: &str) -> Result<Note, Error> {
     let before = match read_note(dir, name) {
         Ok(note) => note,

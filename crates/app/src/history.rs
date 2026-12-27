@@ -47,9 +47,17 @@ pub struct Gone {
     pub spot: Spot,
 }
 
+#[derive(Clone)]
+pub struct Dyed {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+}
+
 pub enum Step {
     Move(Vec<Moved>),
     Rename { from: String, to: String },
+    Swatch(Dyed),
     Trash(Vec<String>),
     Restore(Vec<Gone>),
 }
@@ -114,6 +122,7 @@ impl History {
             match step {
                 Step::Move(moved) => moved.iter_mut().for_each(|moved| follow(&mut moved.name)),
                 Step::Trash(names) => names.iter_mut().for_each(follow),
+                Step::Swatch(dyed) => follow(&mut dyed.name),
                 Step::Restore(_) => {}
                 Step::Rename { from: name, .. } => {
                     if name == from {

@@ -100,6 +100,7 @@ On a board:
 | Drag a card                      | Moves it, or all the selected ones          |
 | Drag Note or Board from the left | Creates it where it is dropped              |
 | Click Note or Board              | Creates it in the middle of the view        |
+| Click the dots under Board       | Offers a color swatch and a heading         |
 | Click Add image                  | Chooses images from the computer            |
 | Drop image files on the board    | Adds them where they are dropped            |
 | `Ctrl` + `V`                     | Adds the copied image, or image files       |
@@ -115,6 +116,7 @@ On a board:
 | `Ctrl` + `Shift` + `Z`, or `Y`   | Repeats what was undone                     |
 | Click a selected board's name    | Renames it and its folder                   |
 | Double click a note              | Edits its text                              |
+| Double click a swatch            | Changes its color                           |
 | Double click a board             | Opens it                                    |
 | Double click an image            | Shows it large                              |
 | Select cards, click **Color**    | Changes their color, or takes it off        |
@@ -174,7 +176,8 @@ shows through its transparent parts.
 
 A heading is a note with large text and no card behind it, to name an area of the board. Turning a note
 into a heading only adds `"style": "heading"` to `board.json`: its text, color and size are kept for when
-it comes back. A note with a style that this app does not know is shown as a normal note.
+it comes back. A swatch shows a
+color and its hex code, which is the text of its `.md` file. A note with a style that this app does not know is shown as a normal note.
 
 A note is saved when you pause typing and when you stop editing. If another program changed
 its file in the meantime, the app asks which version to keep.
