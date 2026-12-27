@@ -6,7 +6,7 @@ Mosa Native is written in Rust and draws its own interface: there is no browser 
 Your ideas stay in plain files that you can open, move and back up without the app. No
 account, no database, no cloud.
 
-> **Status:** just started. There is nothing to use yet.
+> **Status:** early. You can open a board and move its cards. Editing notes comes next.
 
 ## First goal: version 0.1
 
@@ -38,10 +38,27 @@ build tools.
 cargo run
 ```
 
-| Folder       | What it is                                    |
-| ------------ | --------------------------------------------- |
-| `crates/app` | The app                                       |
-| `target`     | What Cargo builds. It is created on its own   |
+Then choose the folder of a board. To open one directly, such as the example in this
+repository:
+
+```sh
+cargo run -- "examples/Garden Party"
+```
+
+Moving a card changes the `board.json` of that folder, so use a copy to play around.
+
+| Control                | What it does           |
+| ---------------------- | ---------------------- |
+| Wheel                  | Moves around the board |
+| `Ctrl` + wheel         | Zooms at the cursor    |
+| Drag a card            | Moves it and saves it  |
+
+| Folder         | What it is                                        |
+| -------------- | ------------------------------------------------- |
+| `crates/app`   | The app: window, canvas and mouse                 |
+| `crates/board` | Reads and saves boards, without any interface     |
+| `examples`     | A small board to try the app and to run the tests |
+| `target`       | What Cargo builds. It is created on its own       |
 
 ## License
 
