@@ -10,6 +10,7 @@ use crate::saver::Saver;
 
 const CARD_WIDTH: f64 = 300.0;
 const PADDING: f64 = 12.0;
+const BORDER: Pixels = px(1.);
 const TEXT_SIZE: f64 = 14.0;
 const LINE_HEIGHT: f64 = 20.0;
 const LETTER_WIDTH: f64 = 7.0;
@@ -241,11 +242,11 @@ impl Canvas {
                 Some(height) => card_box.min_h(scaled(height)),
                 None => card_box,
             })
-            .p(scaled(PADDING))
+            .p(scaled(PADDING) - BORDER)
             .text_size(scaled(TEXT_SIZE))
             .line_height(scaled(LINE_HEIGHT))
             .rounded(scaled(4.0))
-            .border_1()
+            .border(BORDER)
             .border_color(cx.theme().border)
             .bg(if card.is_note {
                 cx.theme().background
