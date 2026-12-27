@@ -14,7 +14,7 @@ use gpui_kit::*;
 use crate::boards::is_missing;
 use crate::editor::Editor;
 use crate::format::{Format, Line};
-use crate::geometry::{Area, Spot, View, free_spot};
+use crate::geometry::{Area, Spot, View, free_spot, reading_order};
 use crate::history::{Gone, History, Moved, Seat, Step, Way};
 use crate::icons::Glyph;
 use crate::images::{self, Images, Picture, Want};
@@ -162,6 +162,14 @@ impl Placed {
             y: self.spot.y,
             w: self.width,
             h: self.drawn_height,
+        }
+    }
+
+    fn drawn_or_guessed_area(&self) -> Area {
+        if self.drawn_height == 0.0 {
+            self.guessed_area()
+        } else {
+            self.drawn_area()
         }
     }
 
@@ -396,6 +404,17 @@ impl Canvas {
 
     pub fn picture(&self, path: &Path, cx: &App) -> Picture {
         self.images.read(cx).picture(path)
+    }
+
+    pub fn next_image(&self, name: &str, step: isize, cx: &App) -> Option<String> {
+        let is_image = |index: &usize| self.is_shown(*index, cx) || self.cards[*index].name == name;
+        let images: Vec<_> = (0..self.cards.len()).filter(is_image).collect();
+        let area = |index: &usize| self.cards[*index].drawn_or_guessed_area();
+        let areas: Vec<_> = images.iter().map(area).collect();
+        let order = reading_order(&areas);
+        let mut names = order.iter().map(|at| &self.cards[images[*at]].name);
+        let place = names.clone().position(|other| other == name)?;
+        names.nth(place.checked_add_signed(step)?).cloned()
     }
 
     fn is_shown(&self, index: usize, cx: &App) -> bool {
@@ -1695,11 +1714,7 @@ impl Canvas {
     fn wanted_images(&self, scale: f64) -> Vec<Want> {
         let want = |card: &Placed| {
             let image = card.image.as_ref()?;
-            let area = if card.drawn_height == 0.0 {
-                card.guessed_area()
-            } else {
-                card.drawn_area()
-            };
+            let area = card.drawn_or_guessed_area();
             let path = self.folder.join(&card.name);
             let width = card.width * self.view.zoom * scale;
             self.is_near(&area).then(|| Want::new(path, image, width))

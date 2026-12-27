@@ -159,8 +159,24 @@ impl Viewer {
     }
 
     fn press_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" {
-            cx.emit(CloseViewer);
+        let Keystroke { modifiers, key, .. } = &event.keystroke;
+        if modifiers.modified() {
+            return;
+        }
+        match key.as_str() {
+            "escape" => cx.emit(CloseViewer),
+            "left" => self.step(-1, cx),
+            "right" => self.step(1, cx),
+            _ => {}
+        }
+    }
+
+    fn step(&mut self, step: isize, cx: &mut Context<Self>) {
+        if let Some(name) = self.canvas.read(cx).next_image(&self.name, step, cx) {
+            self.name = name;
+            self.zoomed = None;
+            self.held = None;
+            cx.notify();
         }
     }
 
@@ -402,6 +418,17 @@ impl Render for Viewer {
             .bg(black().opacity(0.7))
             .child(listener.absolute().size_full())
             .children(shown)
+    }
+}
+
+#[cfg(test)]
+impl Viewer {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn is_zoomed(&self) -> bool {
+        self.zoomed.is_some()
     }
 }
 

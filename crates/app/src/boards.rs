@@ -888,6 +888,42 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_arrows_go_through_the_images(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        add_photo(&dir, "last.png", (40, 30), (100, 700), &boards, cx);
+        add_photo(&dir, "first.png", (40, 30), (100, -9000), &boards, cx);
+        fs::write(dir.path().join("Broken.png"), "not an image").unwrap();
+        look(&boards, cx);
+        wait(cx);
+        let before = shown(&boards, cx);
+        enter(&boards, "last.png", cx);
+        let name = |cx: &mut VisualTestContext| {
+            settle(cx);
+            boards.read_with(cx, |boards, cx| {
+                boards.viewer.as_ref().unwrap().read(cx).name().to_string()
+            })
+        };
+        assert_eq!(name(cx), "last.png");
+        let steps = [
+            ("right", "last.png"),
+            ("left", "Lantern.svg"),
+            ("left", "first.png"),
+            ("left", "first.png"),
+            ("right", "Lantern.svg"),
+        ];
+        cx.update(|window, cx| window.click("zoom-in", cx));
+        for (key, shown) in steps {
+            cx.simulate_keystrokes(key);
+            assert_eq!(name(cx), shown);
+        }
+        boards.read_with(cx, |boards, cx| {
+            assert!(!boards.viewer.as_ref().unwrap().read(cx).is_zoomed());
+        });
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(&boards, cx), before);
+    }
+
+    #[gpui_kit::test]
     fn the_large_image_closes_when_its_file_is_gone(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         settle(cx);
