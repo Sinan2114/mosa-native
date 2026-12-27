@@ -124,6 +124,11 @@ They are also at the top right. Undoing a new note sends it to the trash, with i
 program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
 the board is open. While you edit a note, the shortcuts act on its text.
 
+Changes made by another program, such as an AI working in the same folder, show up on their own.
+Zoom, position and selection stay as they are, and a card that you are dragging, resizing or editing
+is left alone until you finish. If the folder of the open board is renamed or deleted, the app says so.
+While a project is open, Windows does not let you rename the folders above it.
+
 A note is saved when you pause typing and when you stop editing. If another program changed
 its file in the meantime, the app asks which version to keep.
 
