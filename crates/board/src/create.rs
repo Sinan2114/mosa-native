@@ -1,19 +1,21 @@
 use std::collections::HashSet;
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 use serde_json::json;
 
 use crate::{
-    Board, Card, Content, Edit, Error, IGNORED, Layout, image, normalized, replace,
-    temporary_beside,
+    Board, Card, Content, Edit, Error, IGNORED, Layout, Style, image, normalized, replace,
+    temporary_beside, write_color,
 };
 
 const FORBIDDEN: &str = r#"\/:*?"<>|"#;
 const LONGEST_NAME: usize = 120;
 const NOTE_WIDTH: i64 = 300;
+const HEADING_WIDTH: i64 = 400;
+const SWATCH: u32 = 0xa9cdf0;
 const COLORS: [u32; 7] = [
     0xd9ed92, 0x99d98c, 0x52b69a, 0x4aaba2, 0x5e9cb9, 0x95acbd, 0xb8c7d1,
 ];
@@ -42,20 +44,51 @@ fn is_reserved(name: &str) -> bool {
 }
 
 pub fn create_note(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
+    create_text(dir, "Note", String::new(), Some(NOTE_WIDTH), None, x, y)
+}
+
+pub fn create_heading(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
+    let (text, style) = ("Heading".into(), Some(Style::Heading));
+    create_text(dir, "Heading", text, Some(HEADING_WIDTH), style, x, y)
+}
+
+pub fn create_swatch(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
+    let text = format!("{}\n", write_color(SWATCH).to_uppercase());
+    create_text(dir, "Color", text, None, Some(Style::Swatch), x, y)
+}
+
+fn create_text(
+    dir: &Path,
+    base: &str,
+    text: String,
+    width: Option<i64>,
+    style: Option<Style>,
+    x: i64,
+    y: i64,
+) -> Result<Card, Error> {
     let mut layout = Layout::read(dir)?;
-    let name = claim(dir, "Note", ".md", |path| {
-        fs::File::create_new(path).map(|_| ())
+    let name = claim(dir, base, ".md", |path| {
+        fs::File::create_new(path)?.write_all(text.as_bytes())
     })?;
-    layout.add(json!({ "name": name, "x": x, "y": y, "w": NOTE_WIDTH }));
+    let mut entry = json!({ "name": name, "x": x, "y": y });
+    if let Some(width) = width {
+        entry["w"] = width.into();
+    }
+    if let Some(style) = style {
+        entry["style"] = style.name().into();
+    }
+    layout.add(entry);
     layout.write(dir).inspect_err(|_| {
         let _ = fs::remove_file(dir.join(&name));
     })?;
     Ok(Card {
         name,
-        content: Content::Note(String::new()),
+        content: Content::Note(text),
         position: Some((x as f64, y as f64)),
-        width: Some(NOTE_WIDTH as f64),
+        width: width.map(|width| width as f64),
         height: None,
+        color: None,
+        style,
     })
 }
 
@@ -71,13 +104,12 @@ pub fn create_board(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
     })?;
     Ok(Card {
         name,
-        content: Content::Board(Board {
-            color: Some(color),
-            ..Default::default()
-        }),
+        content: Content::Board(Board::default()),
         position: Some((x as f64, y as f64)),
         width: None,
         height: None,
+        color: Some(color),
+        style: None,
     })
 }
 
@@ -124,6 +156,8 @@ fn add_image(
         position: Some((x as f64, y as f64)),
         width: None,
         height: None,
+        color: None,
+        style: None,
     })
 }
 

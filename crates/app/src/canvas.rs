@@ -3,7 +3,9 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Board, Card, Content, Edit, Error, Height, Image, Move, Place, Removed};
+use board::{
+    Board, Card, Content, Edit, Error, Height, Image, Move, Place, Removed, Style, Trashed,
+};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
@@ -15,13 +17,13 @@ use crate::boards::is_missing;
 use crate::editor::Editor;
 use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot, reading_order};
-use crate::history::{Gone, History, Moved, Seat, Step, Way};
+use crate::history::{Dyed, Gone, History, Moved, Seat, Step, Way};
 use crate::icons::Glyph;
 use crate::images::{self, Images, Picture, Want};
-use crate::note::{LINE_HEIGHT, TEXT_SIZE, draw_line};
+use crate::note::{HEADING_SIZE, LINE_HEIGHT, Print, TEXT_SIZE, draw_line};
 use crate::saver::{File, Saver};
-use crate::theme::{self, ink_on, palette};
-use crate::toolbar::Kind;
+use crate::theme::{self, HEADING_FONT, Paper, ink_on, palette};
+use crate::toolbar::{CardTools, Convert, Kind};
 
 const CARD_WIDTH: f64 = 300.0;
 const BOARD_WIDTH: f64 = 144.0;
@@ -29,8 +31,16 @@ const BOARD_HEIGHT: f64 = 124.0;
 const BOARD_NAME_SIZE: f64 = 15.0;
 const NOTE_DROP_OFFSET: (f64, f64) = (150.0, 30.0);
 const BOARD_DROP_OFFSET: (f64, f64) = (72.0, 40.0);
+const SWATCH_DROP_OFFSET: (f64, f64) = (72.0, 70.0);
+const HEADING_DROP_OFFSET: (f64, f64) = (200.0, 20.0);
+const HEADING_WIDTH: f64 = 400.0;
 const IMAGE_DROP_OFFSET: (f64, f64) = (150.0, 40.0);
 const IMAGE_STEP: f64 = 320.0;
+const HEADING_PADDING: (f64, f64) = (2.0, 4.0);
+const SWATCH_WIDTH: f64 = 144.0;
+const SWATCH_COLOR: f64 = 112.0;
+const SWATCH_NAME: f64 = 32.0;
+const NO_COLOR: u32 = 0xd5d9de;
 const PREVIEW_WIDTH: f64 = 200.0;
 const PADDING: f64 = 12.0;
 const CAPTION_SIDE: f64 = 24.0;
@@ -91,7 +101,7 @@ impl Placed {
                 look = Some(BoardLook {
                     count: count_label(&board).into(),
                     glyph: Glyph::new(board.icon.as_deref()),
-                    color: board.color.unwrap_or(theme::BOARD),
+                    color: card.color.unwrap_or(theme::BOARD),
                 });
                 (card.name.clone(), false)
             }
@@ -102,14 +112,6 @@ impl Placed {
             Content::Other => (card.name.clone(), false),
         };
         let (x, y) = card.position.unwrap_or_default();
-        let width = match look {
-            Some(_) => BOARD_WIDTH,
-            None => card.width.unwrap_or(CARD_WIDTH),
-        };
-        let height = match look {
-            Some(_) => Some(BOARD_HEIGHT),
-            None => card.height.filter(|_| image.is_none()),
-        };
         let mut placed = Self {
             name: card.name,
             text: String::new(),
@@ -118,11 +120,12 @@ impl Placed {
             look,
             image,
             spot: Spot { x, y },
-            width,
-            height,
+            width: 0.0,
+            height: None,
             drawn_height: 0.0,
             place,
         };
+        placed.fit();
         placed.set_text(text);
         placed
     }
@@ -148,9 +151,47 @@ impl Placed {
         if let Some(image) = &mut self.image {
             image.edit = seat.place.edit;
         }
-        if self.look.is_none() {
-            self.width = seat.place.width.unwrap_or(CARD_WIDTH);
-            self.height = seat.place.height.filter(|_| self.image.is_none());
+        self.fit();
+    }
+
+    fn fit(&mut self) {
+        let own_width = self.place.width.unwrap_or(CARD_WIDTH);
+        (self.width, self.height) = match self.style() {
+            _ if self.look.is_some() => (BOARD_WIDTH, Some(BOARD_HEIGHT)),
+            Some(Style::Swatch) => (SWATCH_WIDTH, None),
+            Some(Style::Heading) => (own_width, None),
+            _ => (
+                own_width,
+                self.place.height.filter(|_| self.image.is_none()),
+            ),
+        };
+    }
+
+    fn style(&self) -> Option<Style> {
+        self.place.style.filter(|_| self.is_note)
+    }
+
+    fn is_heading(&self) -> bool {
+        self.style() == Some(Style::Heading)
+    }
+
+    fn is_swatch(&self) -> bool {
+        self.style() == Some(Style::Swatch)
+    }
+
+    fn takes_color(&self) -> bool {
+        self.look.is_none() && !self.is_heading() && !self.is_swatch()
+    }
+
+    fn paper(&self) -> Option<Paper> {
+        let color = self.place.color.filter(|_| self.takes_color());
+        color.map(Paper::new)
+    }
+
+    fn print(&self) -> Print {
+        Print {
+            paper: self.paper(),
+            is_heading: self.is_heading(),
         }
     }
 
@@ -177,12 +218,21 @@ impl Placed {
     }
 
     fn guessed_height(&self) -> f64 {
+        if self.is_swatch() {
+            return SWATCH_COLOR + SWATCH_NAME;
+        }
+        let (text_size, line_height) = self.print().size();
         let lines = |text: &str, side: f64| {
-            let letters = ((self.width - 2.0 * side) / LETTER_WIDTH).max(1.0);
+            let letter = LETTER_WIDTH * text_size / TEXT_SIZE;
+            let letters = ((self.width - 2.0 * side) / letter).max(1.0);
             let lines = text.trim_end().lines();
             let rows = lines.map(|line| (line.chars().count() as f64 / letters).ceil().max(1.0));
-            rows.sum::<f64>().max(1.0) * LINE_HEIGHT
+            rows.sum::<f64>().max(1.0) * line_height
         };
+        if self.is_heading() {
+            let (side, top) = HEADING_PADDING;
+            return lines(&self.text, side) + 2.0 * top;
+        }
         let Some(image) = &self.image else {
             return lines(&self.text, PADDING) + 2.0 * PADDING;
         };
@@ -217,6 +267,8 @@ fn count_label(board: &Board) -> String {
 pub struct OpenBoard(pub String);
 
 pub struct OpenImage(pub String);
+
+pub struct OpenSwatch(pub String);
 
 pub struct Released;
 
@@ -369,6 +421,11 @@ impl Canvas {
         self.selected.clear();
     }
 
+    pub fn finish_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_drag(window, cx);
+        self.stop_editing(window, cx);
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
     }
@@ -406,6 +463,13 @@ impl Canvas {
         Some((self.folder.join(name), card.image.clone()?))
     }
 
+    pub fn image_background(&self, name: &str, cx: &App) -> Hsla {
+        let paper = self
+            .index_of(name)
+            .and_then(|index| self.cards[index].paper());
+        paper.map_or(cx.theme().muted, |paper| paper.color)
+    }
+
     pub fn picture(&self, path: &Path, cx: &App) -> Picture {
         self.images.read(cx).picture(path)
     }
@@ -427,6 +491,84 @@ impl Canvas {
         card.image.is_some() && !matches!(picture, Picture::Failed)
     }
 
+    fn selected_cards(&self) -> impl Iterator<Item = &Placed> {
+        let is_selected = |card: &&Placed| self.selected.contains(&card.name);
+        self.cards.iter().filter(is_selected)
+    }
+
+    pub fn card_tools(&self, cx: &App) -> Option<CardTools> {
+        let mut colored = self.selected_cards().filter(|card| card.takes_color());
+        let first = colored.next();
+        let color = first.and_then(|card| card.place.color);
+        let is_same = colored.all(|card| card.place.color == color);
+        let convert = self.conversion();
+        (first.is_some() || convert.is_some()).then(|| CardTools {
+            takes_color: first.is_some(),
+            convert,
+            color: color.filter(|_| is_same),
+            has_only_images: self.selected_cards().all(|card| card.image.is_some()),
+            can_edit_image: self.selected_image(cx).is_some(),
+        })
+    }
+
+    fn conversion(&self) -> Option<Convert> {
+        self.selected_cards().next()?;
+        if self.selected_cards().all(Placed::is_heading) {
+            return Some(Convert::ToNote);
+        }
+        let is_plain = |card: &Placed| card.is_note && card.style().is_none();
+        let are_plain = self.selected_cards().all(is_plain);
+        are_plain.then_some(Convert::ToHeading)
+    }
+
+    pub fn convert(&mut self, convert: Convert, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conversion() != Some(convert) {
+            return;
+        }
+        let names = self.selected_cards().map(|card| card.name.clone());
+        let style = match convert {
+            Convert::ToHeading => Some(Style::Heading),
+            Convert::ToNote => None,
+        };
+        let names = names.collect();
+        self.change(names, |place| place.style = style, window, cx);
+    }
+
+    pub fn recolor(&mut self, color: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        let takes_it = |card: &&Placed| card.takes_color();
+        let names = self.selected_cards().filter(takes_it);
+        let names = names.map(|card| card.name.clone()).collect();
+        self.change(names, |place| place.color = color, window, cx);
+    }
+
+    fn change(
+        &mut self,
+        names: Vec<String>,
+        change: impl Fn(&mut Place),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_drag(window, cx);
+        self.stop_editing(window, cx);
+        self.focus(window, cx);
+        let mut moved = Vec::new();
+        for name in names {
+            let Some(index) = self.index_of(&name) else {
+                continue;
+            };
+            let from = self.cards[index].seat();
+            let mut to = from;
+            change(&mut to.place);
+            if to != from {
+                moved.push(Moved { name, from, to });
+            }
+        }
+        if !moved.is_empty() {
+            self.put_back(moved, None, window, cx);
+        }
+        cx.notify();
+    }
+
     pub fn selected_image(&self, cx: &App) -> Option<String> {
         let mut names = self.selected.iter();
         let (Some(name), None) = (names.next(), names.next()) else {
@@ -443,24 +585,7 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.drop_drag(window, cx);
-        self.stop_editing(window, cx);
-        self.focus(window, cx);
-        let Some(index) = self.index_of(name) else {
-            return;
-        };
-        let from = self.cards[index].seat();
-        if from.place.edit == edit {
-            return;
-        }
-        let place = Place { edit, ..from.place };
-        let moved = Moved {
-            name: name.into(),
-            from,
-            to: Seat { place, ..from },
-        };
-        self.put_back(vec![moved], None, window, cx);
-        cx.notify();
+        self.change(vec![name.into()], |place| place.edit = edit, window, cx);
     }
 
     pub fn center(&self) -> Point<Pixels> {
@@ -487,6 +612,8 @@ impl Canvas {
         let work = move || match kind {
             Kind::Note => board::create_note(&folder, x, y),
             Kind::Board => board::create_board(&folder, x, y),
+            Kind::Swatch => board::create_swatch(&folder, x, y),
+            Kind::Heading => board::create_heading(&folder, x, y),
         };
         let done = move |created: Result<Card, Error>, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
@@ -610,8 +737,11 @@ impl Canvas {
         self.cards.push(Placed::new(card));
         if mem::take(&mut self.waits_for_new) {
             self.select_only(index);
-            if self.cards[index].is_note {
-                self.open_note(index, Point::default(), window, cx);
+            if self.cards[index].is_swatch() {
+                self.focus(window, cx);
+                cx.emit(OpenSwatch(self.cards[index].name.clone()));
+            } else if self.cards[index].is_note {
+                self.open_note(index, None, window, cx);
             } else {
                 self.start_naming(index, window, cx);
             }
@@ -796,9 +926,12 @@ impl Canvas {
         if !was_selected || event.click_count == 2 {
             self.select_only(index);
         }
-        if event.click_count == 2 && self.cards[index].is_note {
+        if event.click_count == 2 && self.cards[index].is_swatch() {
             window.prevent_default();
-            self.open_note(index, event.position, window, cx);
+            cx.emit(OpenSwatch(self.cards[index].name.clone()));
+        } else if event.click_count == 2 && self.cards[index].is_note {
+            window.prevent_default();
+            self.open_note(index, Some(event.position), window, cx);
         } else if event.click_count == 2 && self.cards[index].look.is_some() {
             if self.cards[index].text != self.cards[index].name {
                 return;
@@ -933,6 +1066,7 @@ impl Canvas {
         match step {
             Step::Move(moved) => self.put_back(moved, Some(way), window, cx),
             Step::Rename { from, to } => self.send_name(from, to, Some(way), window, cx),
+            Step::Swatch(dyed) => self.dye(dyed, Some(way), window, cx),
             Step::Trash(names) if self.has_conflict(&names, cx) => {
                 self.history.keep(way, Step::Trash(names));
             }
@@ -980,7 +1114,7 @@ impl Canvas {
                         let verb = match way {
                             Some(Way::Undo) => "undo",
                             Some(Way::Redo) => "redo",
-                            None => "change the image",
+                            None => "change the card",
                         };
                         this.warn(format!("Couldn't {verb}: {error}"), cx);
                         None
@@ -992,6 +1126,78 @@ impl Canvas {
         self.history.start();
         self.saver
             .update(cx, |saver, cx| saver.run(work, done, window, cx));
+    }
+
+    pub fn swatch(&self, name: &str) -> Option<(Option<u32>, Point<Pixels>)> {
+        let card = &self.cards[self
+            .index_of(name)
+            .filter(|at| self.cards[*at].is_swatch())?];
+        let area = card.drawn_or_guessed_area();
+        let corner = self.view.to_screen(Spot {
+            x: area.x + area.w,
+            y: area.y,
+        });
+        let corner = self.bounds.origin + point(px(corner.x as f32), px(corner.y as f32));
+        Some((board::parse_color(card.text.trim()), corner))
+    }
+
+    pub fn dye_swatch(
+        &mut self,
+        name: &str,
+        color: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_editing(window, cx);
+        self.focus(window, cx);
+        let Some(index) = self.index_of(name) else {
+            return;
+        };
+        let from = self.cards[index].text.clone();
+        if board::parse_color(from.trim()) == Some(color) {
+            return;
+        }
+        let dyed = Dyed {
+            name: name.into(),
+            from,
+            to: format!("{}\n", board::write_color(color).to_uppercase()),
+        };
+        self.dye(dyed, None, window, cx);
+    }
+
+    fn dye(&mut self, dyed: Dyed, way: Option<Way>, window: &mut Window, cx: &mut Context<Self>) {
+        let Dyed { name, from, to } = dyed.clone();
+        if let Some(index) = self.index_of(&name) {
+            self.cards[index].set_text(to.clone());
+        }
+        let (folder, this) = (self.folder.clone(), cx.weak_entity());
+        let work = move || board::change_note(&folder, &name, &from, &to);
+        let done = move |result: Result<(), Error>, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let Dyed { name, from, to } = dyed;
+                let step = match result {
+                    Ok(()) => Some(Step::Swatch(Dyed {
+                        name,
+                        from: to,
+                        to: from,
+                    })),
+                    Err(error) => {
+                        let mut cards = this.cards.iter_mut();
+                        if let Some(card) = cards.find(|card| card.name == name && card.text == to)
+                        {
+                            card.set_text(from);
+                        }
+                        this.warn(format!("Couldn't change the color: {error}"), cx);
+                        None
+                    }
+                };
+                this.finish(way, step, window, cx);
+            });
+        };
+        self.history.start();
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+        cx.notify();
     }
 
     fn refuse(&mut self, moved: &[Moved]) {
@@ -1040,7 +1246,7 @@ impl Canvas {
                 Some(Height::Auto) => None,
                 None => card.place.height,
             },
-            edit: card.place.edit,
+            ..card.place
         };
         let step = Moved {
             name: card.name.clone(),
@@ -1295,7 +1501,7 @@ impl Canvas {
     fn open_note(
         &mut self,
         index: usize,
-        at: Point<Pixels>,
+        at: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1334,15 +1540,28 @@ impl Canvas {
     fn edit(
         &mut self,
         index: usize,
-        at: Point<Pixels>,
+        at: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let card = &self.cards[index];
         let (file, fixed_height) = (self.file(index), card.height.is_some());
         let saver = self.saver.clone();
-        let editor = cx.new(|cx| Editor::new(file, &card.text, fixed_height, saver, window, cx));
+        let editor = cx.new(|cx| {
+            Editor::new(
+                file,
+                &card.text,
+                fixed_height,
+                card.print(),
+                saver,
+                window,
+                cx,
+            )
+        });
         let field = editor.read(cx).field().clone();
+        if at.is_none() {
+            field.update(cx, |field, cx| field.select_all(window, cx));
+        }
         let moves = cx.observe_in(&field, window, |this, field, window, cx| {
             let caret = field.read(cx).cursor();
             if let Some(editing) = &mut this.editing
@@ -1371,8 +1590,10 @@ impl Canvas {
                 editing.may_grow = fits;
                 let field = editing.editor.read(cx).field().clone();
                 field.update(cx, |field, cx| {
-                    let (caret, _) = field.index_for_mouse_position(at);
-                    field.set_selections(vec![(caret..caret, false)], cx);
+                    if let Some(at) = at {
+                        let (caret, _) = field.index_for_mouse_position(at);
+                        field.set_selections(vec![(caret..caret, false)], cx);
+                    }
                 });
             }
         });
@@ -1790,6 +2011,10 @@ impl Canvas {
                 let picture = self.images.read(cx).picture(&self.folder.join(&card.name));
                 draw_picture(card, picture, is_selected, zoom, cx)
             }
+            None if card.is_heading() => {
+                let ring = is_selected.then(|| selection_ring(cx));
+                card_box(card, editor, zoom, cx).relative().children(ring)
+            }
             None => card_box(card, editor, zoom, cx).shadow(shadow),
         };
         let (this, name) = (cx.entity(), card.name.clone());
@@ -1803,7 +2028,8 @@ impl Canvas {
             },
             |_, _, _, _| {},
         );
-        let sides = card.look.is_none().then(|| self.render_sides(index, cx));
+        let is_fixed = card.look.is_some() || card.is_swatch();
+        let sides = (!is_fixed).then(|| self.render_sides(index, cx));
         div()
             .id(format!("card-{name}"))
             .group("card")
@@ -1819,7 +2045,7 @@ impl Canvas {
             )
     }
 
-    fn render_sides(&self, index: usize, cx: &Context<Self>) -> [Stateful<Div>; 3] {
+    fn render_sides(&self, index: usize, cx: &Context<Self>) -> Vec<Stateful<Div>> {
         let card = &self.cards[index].name;
         let is_selected = self.selected.contains(card);
         let side = |id: &'static str, side: Side| {
@@ -1833,27 +2059,26 @@ impl Canvas {
         };
         let size = px((GRIP_SIZE * self.view.zoom) as f32);
         let hit = size.max(MIN_GRIP);
-        [
+        let is_heading = self.cards[index].is_heading();
+        let corner = if is_heading {
+            side("corner", Side::Right).cursor_ew_resize()
+        } else {
+            side("corner", Side::Corner).cursor_nwse_resize()
+        };
+        let mut sides = vec![
             side("right", Side::Right)
                 .top_0()
                 .bottom_0()
                 .right(-EDGE / 2.)
                 .w(EDGE)
                 .cursor_ew_resize(),
-            side("bottom", Side::Bottom)
-                .left_0()
-                .right_0()
-                .bottom(-EDGE / 2.)
-                .h(EDGE)
-                .cursor_ns_resize(),
-            side("corner", Side::Corner)
+            corner
                 .right_0()
                 .bottom_0()
                 .size(hit)
                 .flex()
                 .items_end()
                 .justify_end()
-                .cursor_nwse_resize()
                 .child(
                     svg()
                         .data(GRIP)
@@ -1864,7 +2089,17 @@ impl Canvas {
                                 .group_hover("card", |grip| grip.opacity(1.))
                         }),
                 ),
-        ]
+        ];
+        if !is_heading {
+            let bottom = side("bottom", Side::Bottom)
+                .left_0()
+                .right_0()
+                .bottom(-EDGE / 2.)
+                .h(EDGE)
+                .cursor_ns_resize();
+            sides.insert(1, bottom);
+        }
+        sides
     }
 
     fn render_box(&self, cx: &App) -> Option<impl IntoElement + use<>> {
@@ -1952,9 +2187,77 @@ fn adds_to_selection(event: &MouseDownEvent) -> bool {
     shift || control || platform
 }
 
+fn selection_ring(cx: &App) -> Div {
+    div()
+        .absolute()
+        .inset(-SELECTION_WIDTH)
+        .border(SELECTION_WIDTH)
+        .border_color(palette(cx).text)
+}
+
+fn draw_heading(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div {
+    let scaled = |length: f64| px((length * zoom) as f32);
+    let ((side, top), (text_size, line_height)) = (HEADING_PADDING, HEADING_SIZE);
+    div()
+        .w(scaled(card.width))
+        .min_h(scaled(line_height + 2.0 * top))
+        .py(scaled(top))
+        .px(scaled(side))
+        .font_family(HEADING_FONT)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(scaled(text_size))
+        .line_height(scaled(line_height))
+        .map(|heading| match editor {
+            Some(editor) => heading.child(
+                div()
+                    .mx(-Editor::side_padding())
+                    .child(editor.draw(None, zoom)),
+            ),
+            None => {
+                let lines = card.lines.iter();
+                heading.children(lines.map(|line| draw_line(line, card.print(), zoom, cx)))
+            }
+        })
+}
+
+fn draw_swatch(card: &Placed, zoom: f64, cx: &App) -> Div {
+    let scaled = |length: f64| px((length * zoom) as f32);
+    let color = board::parse_color(card.text.trim()).unwrap_or(NO_COLOR);
+    div()
+        .w(scaled(SWATCH_WIDTH))
+        .rounded(scaled(4.0))
+        .border(BORDER)
+        .border_color(cx.theme().border)
+        .bg(cx.theme().background)
+        .child(
+            div()
+                .h(scaled(SWATCH_COLOR) - BORDER)
+                .rounded_t(scaled(4.0) - BORDER)
+                .bg(rgb(color)),
+        )
+        .child(
+            div()
+                .h(scaled(SWATCH_NAME) - BORDER)
+                .flex()
+                .items_center()
+                .px(scaled(PADDING))
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_size(scaled(12.0))
+                .line_height(scaled(16.0))
+                .text_color(cx.theme().muted_foreground)
+                .child(board::write_color(color).to_uppercase()),
+        )
+}
+
 fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div {
+    match card.style() {
+        Some(Style::Heading) => return draw_heading(card, editor, zoom, cx),
+        Some(Style::Swatch) => return draw_swatch(card, zoom, cx),
+        _ => {}
+    }
     let scaled = |length: f64| px((length * zoom) as f32);
     let padding = scaled(PADDING) - BORDER;
+    let paper = card.paper();
     let side_padding = if editor.is_some() {
         (padding - Editor::side_padding()).max(px(0.))
     } else {
@@ -1973,21 +2276,26 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         .line_height(scaled(LINE_HEIGHT))
         .rounded(scaled(4.0))
         .border(BORDER)
-        .border_color(if editor.is_some() {
-            cx.theme().ring
-        } else {
-            cx.theme().border
+        .border_color(match paper {
+            _ if editor.is_some() => cx.theme().ring,
+            Some(paper) => paper.color,
+            None => cx.theme().border,
         })
-        .bg(if card.is_note {
-            cx.theme().background
-        } else {
-            cx.theme().secondary
+        .bg(match paper {
+            Some(paper) => paper.color,
+            None if card.is_note => cx.theme().background,
+            None => cx.theme().secondary,
         })
+        .when_some(paper, |card_box, paper| card_box.text_color(paper.ink))
         .map(|card_box| {
             if let Some(editor) = editor {
                 card_box.child(editor.draw(card.text_height(), zoom))
             } else if card.is_note {
-                card_box.children(card.lines.iter().map(|line| draw_line(line, zoom, cx)))
+                card_box.children(
+                    card.lines
+                        .iter()
+                        .map(|line| draw_line(line, card.print(), zoom, cx)),
+                )
             } else {
                 card_box.child(card.text.clone())
             }
@@ -1996,13 +2304,7 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
 
 fn draw_picture(card: &Placed, picture: Picture, is_selected: bool, zoom: f64, cx: &App) -> Div {
     let scaled = |length: f64| px((length * zoom) as f32);
-    let ring = is_selected.then(|| {
-        div()
-            .absolute()
-            .inset(-SELECTION_WIDTH)
-            .border(SELECTION_WIDTH)
-            .border_color(palette(cx).text)
-    });
+    let ring = is_selected.then(|| selection_ring(cx));
     let Some(image) = card.image.as_ref() else {
         return div();
     };
@@ -2016,7 +2318,9 @@ fn draw_picture(card: &Placed, picture: Picture, is_selected: bool, zoom: f64, c
             return card_box(card, None, zoom, cx).relative().children(ring);
         }
         Picture::Loading => size(div()).bg(cx.theme().secondary),
-        Picture::Ready(data) => size(div()).child(images::draw(data, &image.edit)),
+        Picture::Ready(data) => size(div())
+            .when_some(card.paper(), |shown, paper| shown.bg(paper.color))
+            .child(images::draw(data, &image.edit)),
     };
     let caption = image.title.clone().map(|title| {
         div()
@@ -2095,13 +2399,15 @@ fn draw_board(
 pub struct Preview(Placed);
 
 impl Preview {
-    pub fn new(name: &str, content: &Content) -> Self {
+    pub fn new(card: &Trashed) -> Self {
         Self(Placed::new(Card {
-            name: name.into(),
-            content: content.clone(),
+            name: card.name.clone(),
+            content: card.content.clone(),
             position: None,
             width: Some(PREVIEW_WIDTH),
             height: None,
+            color: card.color,
+            style: card.style,
         }))
     }
 
@@ -2155,6 +2461,8 @@ fn drop_offset(kind: Kind) -> (f64, f64) {
     match kind {
         Kind::Note => NOTE_DROP_OFFSET,
         Kind::Board => BOARD_DROP_OFFSET,
+        Kind::Swatch => SWATCH_DROP_OFFSET,
+        Kind::Heading => HEADING_DROP_OFFSET,
     }
 }
 
@@ -2169,22 +2477,28 @@ pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
             let name = card.text.clone().into_any_element();
             draw_board(look, name, Vec::new(), zoom, cx)
         }
+        None if card.is_heading() => card_box(&card, None, zoom, cx),
         None => card_box(&card, None, zoom, cx).shadow(shadow),
     };
     drawn.absolute().left(scaled(-left)).top(scaled(-top))
 }
 
 fn draft(kind: Kind) -> Card {
-    let (content, name) = match kind {
-        Kind::Note => (Content::Note(String::new()), "Note.md"),
-        Kind::Board => (Content::Board(Board::default()), "Untitled"),
+    let note = |text: &str| Content::Note(text.into());
+    let (content, name, style) = match kind {
+        Kind::Note => (note(""), "Note.md", None),
+        Kind::Board => (Content::Board(Board::default()), "Untitled", None),
+        Kind::Swatch => (note("#A9CDF0"), "Color.md", Some(Style::Swatch)),
+        Kind::Heading => (note("Heading"), "Heading.md", Some(Style::Heading)),
     };
     Card {
         name: name.into(),
         content,
         position: None,
-        width: None,
+        width: (kind == Kind::Heading).then_some(HEADING_WIDTH),
         height: None,
+        color: None,
+        style,
     }
 }
 
@@ -2215,6 +2529,7 @@ fn arrange(cards: Vec<Card>, view: View, size: gpui_kit::Size<Pixels>) -> Vec<Pl
 
 impl EventEmitter<OpenBoard> for Canvas {}
 impl EventEmitter<OpenImage> for Canvas {}
+impl EventEmitter<OpenSwatch> for Canvas {}
 impl EventEmitter<Released> for Canvas {}
 impl EventEmitter<RenamedBoard> for Canvas {}
 impl EventEmitter<TrashedCard> for Canvas {}
@@ -2299,6 +2614,8 @@ mod tests {
             position: Some((x, y)),
             width: None,
             height: None,
+            color: None,
+            style: None,
         }
     }
 
@@ -2350,6 +2667,31 @@ mod tests {
         let path = dir.path().join(name);
         image::RgbImage::new(60, 40).save(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn a_style_changes_the_size_and_an_unknown_one_does_not() {
+        let placed = |style| {
+            let sizes = (Some(250.0), Some(90.0));
+            Placed::new(Card {
+                width: sizes.0,
+                height: sizes.1,
+                color: Some(0xffd14d),
+                style,
+                ..card("One.md", 0.0, 0.0)
+            })
+        };
+        let size = |style| {
+            let card = placed(style);
+            (card.width, card.height, card.paper().is_some())
+        };
+        assert_eq!(size(None), (250.0, Some(90.0), true));
+        assert_eq!(size(Some(Style::Unknown)), (250.0, Some(90.0), true));
+        assert_eq!(size(Some(Style::Heading)), (250.0, None, false));
+        assert_eq!(size(Some(Style::Swatch)), (SWATCH_WIDTH, None, false));
+        let (note, mut heading) = (placed(None), placed(Some(Style::Heading)));
+        heading.sit(note.seat());
+        assert!(heading == note);
     }
 
     #[gpui_kit::test]

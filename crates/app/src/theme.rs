@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::*;
 
@@ -20,6 +22,7 @@ pub struct Palette {
     pub tool_mark: Hsla,
     pub tool_name: Hsla,
     pub tool_tile: Hsla,
+    pub tool_tile_open: Hsla,
     pub tool_rule: Hsla,
     pub tool_shadow: Hsla,
     pub tool_lift: Hsla,
@@ -30,9 +33,13 @@ pub struct Palette {
     pub box_edge: Hsla,
 }
 
+pub const HEADING_FONT: &str = "Source Serif 4";
+const HEADING_FILE: &[u8] = include_bytes!("../assets/SourceSerif4-Semibold.ttf");
 pub const BOARD: u32 = 0xa6dba0;
 const BOARD_INK: u32 = 0x25402a;
 const DARK: f32 = 0.179;
+const SLATE: u32 = 0x323b4a;
+const READABLE: f32 = 4.5;
 pub const LOGO: u32 = 0x5882f8;
 pub const CLOSE: u32 = 0xc42b1c;
 const PRIMARY: u32 = 0x4169e1;
@@ -62,6 +69,7 @@ pub fn palette(cx: &App) -> Palette {
             tool_mark: rgb(0xe6e6e6).into(),
             tool_name: rgba(0xffffff80).into(),
             tool_tile: rgba(0xffffff1a).into(),
+            tool_tile_open: rgba(0xffffff26).into(),
             tool_rule: rgba(0xffffff14).into(),
             tool_shadow: rgba(0x00000040).into(),
             tool_lift: rgba(0x00000033).into(),
@@ -91,6 +99,7 @@ pub fn palette(cx: &App) -> Palette {
             tool_mark: rgb(0x48505e).into(),
             tool_name: rgba(0x00000099).into(),
             tool_tile: rgba(0x0000000d).into(),
+            tool_tile_open: rgba(0x0000001c).into(),
             tool_rule: rgba(0x00000014).into(),
             tool_shadow: rgba(0x333d4e4d).into(),
             tool_lift: rgba(0x333d4e33).into(),
@@ -103,7 +112,42 @@ pub fn palette(cx: &App) -> Palette {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Paper {
+    pub color: Hsla,
+    pub ink: Hsla,
+}
+
+impl Paper {
+    pub fn new(color: u32) -> Self {
+        Self {
+            color: rgb(color).into(),
+            ink: rgb(readable_on(color)).into(),
+        }
+    }
+}
+
+fn readable_on(color: u32) -> u32 {
+    let light = luminance(color) + 0.05;
+    let is_readable = |ink: &u32| {
+        let ink = luminance(*ink) + 0.05;
+        light.max(ink) / light.min(ink) >= READABLE
+    };
+    [SLATE, 0xffffff]
+        .into_iter()
+        .find(is_readable)
+        .unwrap_or(0x000000)
+}
+
 pub fn ink_on(color: u32) -> Hsla {
+    if luminance(color) < DARK {
+        white()
+    } else {
+        rgb(BOARD_INK).into()
+    }
+}
+
+fn luminance(color: u32) -> f32 {
     let light = |shift: u32| {
         let part = ((color >> shift) & 0xff) as f32 / 255.;
         if part <= 0.04045 {
@@ -112,10 +156,13 @@ pub fn ink_on(color: u32) -> Hsla {
             ((part + 0.055) / 1.055).powf(2.4)
         }
     };
-    if 0.2126 * light(16) + 0.7152 * light(8) + 0.0722 * light(0) < DARK {
-        white()
-    } else {
-        rgb(BOARD_INK).into()
+    0.2126 * light(16) + 0.7152 * light(8) + 0.0722 * light(0)
+}
+
+pub fn add_fonts(cx: &App) {
+    let fonts = vec![Cow::Borrowed(HEADING_FILE)];
+    if let Err(error) = cx.text_system().add_fonts(fonts) {
+        eprintln!("The font of the headings could not be loaded: {error}");
     }
 }
 
@@ -174,4 +221,28 @@ fn apply(window: &mut Window, cx: &mut App) {
         colors.button_primary_hover = rgb(PRIMARY_HOVER).into();
         colors.button_primary_active = rgb(PRIMARY_HOVER).into();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn text_is_readable_on_every_color() {
+        let steps = || (0..=255).step_by(5);
+        for (r, g, b) in
+            steps().flat_map(|r| steps().flat_map(move |g| steps().map(move |b| (r, g, b))))
+        {
+            let color = r << 16 | g << 8 | b;
+            let (paper, ink) = (
+                luminance(color) + 0.05,
+                luminance(readable_on(color)) + 0.05,
+            );
+            assert!(paper.max(ink) / paper.min(ink) >= READABLE, "{color:06x}");
+        }
+        assert_eq!(readable_on(0xffe08a), SLATE);
+        assert_eq!(readable_on(0x5f6672), 0xffffff);
+    }
 }

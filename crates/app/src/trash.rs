@@ -66,7 +66,7 @@ impl TrashPanel {
                 match cards {
                     Ok(cards) => {
                         let with_preview = |card: Trashed| {
-                            let preview = Preview::new(&card.name, &card.content);
+                            let preview = Preview::new(&card);
                             (card, preview)
                         };
                         this.cards = Some(cards.into_iter().map(with_preview).collect());

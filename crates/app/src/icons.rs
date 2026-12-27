@@ -11,10 +11,13 @@ const LETTERS: &str = "text:";
 gpui_kit::assets::icon_assets!(
     ImageIcons,
     [
+        Ban,
         Crop,
+        Heading,
         RotateCcwSquare,
         SquareCenterlineDashedHorizontal,
         SquareCenterlineDashedVertical,
+        StickyNote,
     ]
 );
 

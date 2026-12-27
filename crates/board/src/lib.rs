@@ -1,6 +1,7 @@
 mod create;
 mod edit;
 mod image;
+mod style;
 mod trash;
 
 use std::collections::HashMap;
@@ -19,9 +20,14 @@ use unicode_normalization::UnicodeNormalization;
 
 use edit::number;
 
-pub use create::{clean_name, copy_image, create_board, create_note, rename_board, save_image};
+pub use create::{
+    clean_name, copy_image, create_board, create_heading, create_note, create_swatch, rename_board,
+    save_image,
+};
 pub use edit::{Crop, Edit};
 pub use image::{Image, Stamp, is_image};
+use style::read_color;
+pub use style::{Style, parse_color, write_color};
 pub use trash::{
     Removed, Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash, undo_trash,
 };
@@ -37,6 +43,8 @@ pub struct Card {
     pub position: Option<(f64, f64)>,
     pub width: Option<f64>,
     pub height: Option<f64>,
+    pub color: Option<u32>,
+    pub style: Option<Style>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,7 +60,6 @@ pub struct Board {
     pub boards: usize,
     pub cards: usize,
     pub icon: Option<String>,
-    pub color: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,6 +93,8 @@ pub struct Place {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub edit: Edit,
+    pub color: Option<u32>,
+    pub style: Option<Style>,
 }
 
 impl Place {
@@ -98,12 +107,21 @@ impl Place {
                 Content::Image(image) => image.edit,
                 _ => Edit::default(),
             },
+            color: card.color,
+            style: card.style,
         }
     }
 
     fn numbers(&self) -> [(&'static str, Option<f64>); 4] {
         let (x, y) = self.position.unzip();
         [("x", x), ("y", y), ("w", self.width), ("h", self.height)]
+    }
+
+    fn looks(&self) -> [(&'static str, Option<Value>); 5] {
+        let [crop, rotate, flip] = self.edit.values();
+        let color = self.color.map(|color| write_color(color).into());
+        let style = self.style.map(|style| style.name().into());
+        [crop, rotate, flip, ("color", color), ("style", style)]
     }
 }
 
@@ -214,6 +232,8 @@ pub fn read(dir: &Path) -> Result<Vec<Card>, Error> {
             position: number("x").zip(number("y")),
             width: number("w").filter(|w| *w > 0.0),
             height: number("h").filter(|h| *h > 0.0),
+            color: entry.and_then(read_color),
+            style: entry.and_then(Style::read),
             name,
         };
         found.push((index, card));
@@ -264,6 +284,14 @@ pub fn save_note(dir: &Path, name: &str, before: &Note, text: &str) -> Result<No
     })
 }
 
+pub fn change_note(dir: &Path, name: &str, before: &str, text: &str) -> Result<(), Error> {
+    let note = read_note(dir, name)?;
+    if note.text != before {
+        return Err(Error::Moved(name.into()));
+    }
+    save_note(dir, name, &note, text).map(|_| ())
+}
+
 pub fn replace_note(dir: &Path, name: &str, text: &str) -> Result<Note, Error> {
     let before = match read_note(dir, name) {
         Ok(note) => note,
@@ -289,12 +317,6 @@ fn count_inside(dir: &Path) -> (usize, usize) {
     (boards.len(), cards.len())
 }
 
-fn parse_color(hex: &str) -> Option<u32> {
-    let digits = hex.strip_prefix('#')?;
-    let is_hex = digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
-    is_hex.then(|| u32::from_str_radix(digits, 16).ok())?
-}
-
 fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
     let text = |key| entry.and_then(|entry| entry.get(key)?.as_str());
     if path.is_dir() {
@@ -303,7 +325,6 @@ fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
             boards,
             cards,
             icon: text("icon").map(String::from),
-            color: text("color").and_then(parse_color),
         });
     }
     if !path.is_file() {
@@ -424,9 +445,15 @@ impl Layout {
             }
             set(entry, key, to.map(number));
         }
-        let shown = Edit::read(entry).values();
-        let edits = from.edit.values().into_iter().zip(to.edit.values());
-        for (((key, from), (_, to)), (_, shown)) in edits.zip(shown) {
+        let value = Value::Object(entry.clone());
+        let shown = Place {
+            edit: Edit::read(entry),
+            color: read_color(&value),
+            style: Style::read(&value),
+            ..Place::default()
+        };
+        let looks = from.looks().into_iter().zip(to.looks());
+        for (((key, from), (_, to)), (_, shown)) in looks.zip(shown.looks()) {
             if from == to {
                 continue;
             }

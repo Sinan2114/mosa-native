@@ -8,7 +8,7 @@ Mosa Native rewrites this file: do not edit it. The user's own rules go in `.cla
 ## If `mosa.md` is next to this file
 
 It belongs to Mosa, another app that opens the same folders and can show more than this one:
-columns, lines, tags, colored notes. Its rules about files are valid too. When both files
+columns, lines, tags. Its rules about files are valid too. When both files
 are here, create only what both apps show, which is what this file describes, and use the rest
 only if the user asks for it. Take pictures of the board as explained here.
 
@@ -67,9 +67,14 @@ Each folder has its own, with the position of **its** cards:
   top to bottom, use `flip` and add 180 degrees.
 - `h`: a fixed height for a note, which cuts the text that does not fit. Leave it out, and the
   note is as tall as its text. An image does not use it: its height follows its proportions.
-- `icon` and `color`, only for boards. Give every new board both. The icon is a name from Phosphor
-  Icons (`sword`, `crown`, `map-trifold`, `book-open`) or up to four capital letters or digits:
-  `text:REC`. The color is always `#rrggbb`.
+- `color`: the background of a note, a file or a board, always `#rrggbb`. In an image it shows
+  through the transparent parts. Use it with a meaning, such as a topic or a character, not as
+  decoration. The app picks a text color that can be read on it.
+- `style`, only for notes: `heading` or `swatch`. A `heading` is large text with no card behind it,
+  to name an area of the board. A `swatch` is a sample of a color: its `.md` file has only the hex
+  code, such as `#A9CDF0`. Neither uses `color` or `h`. Any other style shows as a normal note.
+- `icon`, only for boards: a name from Phosphor Icons (`sword`, `crown`, `map-trifold`, `book-open`)
+  or up to four capital letters or digits: `text:REC`. Give every new board an icon and a color.
 
 The order of `cards` is the order of the layers: the last one is on top.
 
@@ -83,6 +88,8 @@ Work out the sizes before you write the positions:
 - **Note:** 24 of height plus 20 for each line on the card, 28 for a `#` heading and 24 for a `##`.
   Blank lines count too. With a width of 300 a line fits about 36 letters, and a longer one takes
   two or more: `ceil(letters / 36)`. For other widths, `(w - 24) / 7.5` letters.
+- **Heading:** 8 of height plus 36 for each line. With a width of 400 a line fits about 26 letters.
+- **Swatch:** 144 × 144, always.
 - **Board:** 144 × 124, always.
 - **Image:** `w × pixels high / pixels wide`, counting only the part that `crop` leaves and
   swapping both if `rotate` is 90 or 270. With a `title`, add 36 plus 20 for each line of

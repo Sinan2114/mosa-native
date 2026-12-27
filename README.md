@@ -9,7 +9,8 @@ account, no database, no cloud.
 ![The example board, with formatted notes and an image](docs/board.png)
 
 > **Status:** early. You can open a board and the boards inside it, move, resize, create
-> and delete cards, add images and GIFs, see them large, and edit notes.
+> and delete cards, add images and GIFs, see them large, edit notes, and use colors
+> and headings.
 
 ## Download
 
@@ -100,6 +101,7 @@ On a board:
 | Drag a card                      | Moves it, or all the selected ones          |
 | Drag Note or Board from the left | Creates it where it is dropped              |
 | Click Note or Board              | Creates it in the middle of the view        |
+| Click the dots under Board       | Offers a color swatch and a heading         |
 | Click Add image                  | Chooses images from the computer            |
 | Drop image files on the board    | Adds them where they are dropped            |
 | `Ctrl` + `V`                     | Adds the copied image, or image files       |
@@ -115,8 +117,11 @@ On a board:
 | `Ctrl` + `Shift` + `Z`, or `Y`   | Repeats what was undone                     |
 | Click a selected board's name    | Renames it and its folder                   |
 | Double click a note              | Edits its text                              |
+| Double click a swatch            | Changes its color                           |
 | Double click a board             | Opens it                                    |
 | Double click an image            | Shows it large                              |
+| Select cards, click **Color**    | Changes their color, or takes it off        |
+| Select notes, click the dots     | Turns them into headings, and back          |
 | Select an image, click **Edit**  | Opens it to crop, rotate or flip it         |
 | Click a name in the path         | Goes back to that board                     |
 | `Ctrl` + `O`, or the folder icon | Opens another project                       |
@@ -156,9 +161,8 @@ The trash, at the bottom left, lists what was deleted. **Restore** returns a car
 position, or to Home if that board no longer exists. **Delete forever** and **Empty trash** ask
 first. Deleted cards are kept in the `.trash` folder of the project.
 
-Undo and redo cover creating, deleting, moving, resizing, renaming and editing images, and change the
-files back too.
-They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
+Undo and redo cover creating, deleting, moving, resizing, renaming, changing colors or styles and
+editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
 program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
 the board is open. While you edit a note, the shortcuts act on its text.
 
@@ -166,6 +170,15 @@ Changes made by another program, such as an AI working in the same folder, show 
 Zoom, position and selection stay as they are, and a card that you are dragging, resizing or editing
 is left alone until you finish. If the folder of the open board is renamed or deleted, the app says so.
 While a project is open, Windows does not let you rename the folders above it.
+
+Notes, images and other files can have a color, from the palette or written as a hex code. It is saved
+as `color` in `board.json`, and the text on it changes to one that can be read. The color of an image
+shows through its transparent parts.
+
+A heading is a note with large text and no card behind it, to name an area of the board. Turning a note
+into a heading only adds `"style": "heading"` to `board.json`: its text, color and size are kept for when
+it comes back. A swatch shows a
+color and its hex code, which is the text of its `.md` file. A note with a style that this app does not know is shown as a normal note.
 
 A note is saved when you pause typing and when you stop editing. If another program changed
 its file in the meantime, the app asks which version to keep.

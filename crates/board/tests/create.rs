@@ -32,7 +32,7 @@ fn new_cards_never_take_a_name_in_use() {
     assert_eq!(layout(&dir), expected);
     assert_eq!(fs::read(dir.path().join("note.MD")).unwrap(), b"mine");
     let cards = read(dir.path()).unwrap();
-    assert!(matches!(&cards[2].content, Content::Board(board) if board.color.is_some()));
+    assert!(matches!(cards[2].content, Content::Board(_)) && cards[2].color.is_some());
     assert_eq!(cards[2], board);
 }
 

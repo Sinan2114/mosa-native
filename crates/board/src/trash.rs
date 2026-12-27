@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 
 use crate::create::free_name;
 use crate::{
-    Content, Error, Layout, end_name, entry_name, normalized, read_content, rename_ends, replace,
-    write_file,
+    Content, Error, Layout, Style, end_name, entry_name, normalized, read_color, read_content,
+    rename_ends, replace, write_file,
 };
 
 const TRASH: &str = ".trash";
@@ -23,6 +23,8 @@ pub struct Trashed {
     pub path: Vec<String>,
     pub deleted_at: Option<Timestamp>,
     pub content: Content,
+    pub color: Option<u32>,
+    pub style: Option<Style>,
 }
 
 impl Trashed {
@@ -193,9 +195,12 @@ pub fn read_trash(root: &Path) -> Result<Vec<Trashed>, Error> {
             continue;
         }
         let deleted_at = value.get("deletedAt").and_then(Value::as_str);
+        let layout = value.get("layout");
         found.push(Trashed {
             deleted_at: deleted_at.and_then(|time| time.parse().ok()),
-            content: read_content(&file, &entry.name, value.get("layout")),
+            content: read_content(&file, &entry.name, layout),
+            color: layout.and_then(read_color),
+            style: layout.and_then(Style::read),
             id: entry.id,
             name: entry.name,
             path: entry.path,
