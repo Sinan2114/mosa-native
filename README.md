@@ -8,7 +8,7 @@ account, no database, no cloud.
 
 ![The example board, with formatted notes](docs/board.png)
 
-> **Status:** early. You can open a board, move its cards and edit its notes.
+> **Status:** early. You can open a board and the boards inside it, move cards and edit notes.
 
 ## Download
 
@@ -32,12 +32,13 @@ Windows.
 - Move notes with the mouse and edit their text.
 - Keep everything in place after closing the app.
 
-Images, nested boards, lines and columns come later.
+Nested boards came right after. Images, lines and columns come later.
 
 ## How ideas are stored
 
 A board is a folder, and each Markdown file in it is a note. Positions are saved in a
-`board.json` file next to them.
+`board.json` file next to them. A folder inside a board is another board, with the name of the
+folder.
 
 ```text
 Ideas/
@@ -71,7 +72,12 @@ around.
 | `Ctrl` + wheel                   | Zooms at the cursor                         |
 | Drag a card                      | Moves it and saves it                       |
 | Double click a note              | Edits its text                              |
+| Double click a board             | Opens it                                    |
+| Click a name in the path         | Goes back to that board                     |
 | `Escape`, or a click outside it  | Stops editing                               |
+
+The path at the top, such as `Home / Menu`, starts at the folder that was opened. The app never
+goes above it. A board that was already visited keeps its position and zoom until the app closes.
 
 A note is saved when you pause typing and when you stop editing. If another program changed
 its file in the meantime, the app asks which version to keep.
