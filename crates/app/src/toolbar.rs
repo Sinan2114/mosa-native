@@ -6,6 +6,8 @@ use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use board::Weight;
+
 use crate::icons::Glyph;
 use crate::theme::{LOGO, Palette, palette};
 
@@ -39,6 +41,15 @@ const LETTER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
 const MORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16"><circle cx="9" cy="8" r="2"/><circle cx="16" cy="8" r="2"/><circle cx="23" cy="8" r="2"/></svg>"##;
 
 const EDIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.75 11.75v10.5h10.5M6.75 14.25h12v11"/><path d="M17 8.75h3.5a4 4 0 0 1 4 4v3M19.25 6 16.5 8.75l2.75 2.75"/></svg>"##;
+
+const START: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M8.5 16 15 12v3.1h8.2a.9.9 0 0 1 0 1.8H15V20z"/></svg>"##;
+const END: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M23.5 16 17 12v3.1H8.8a.9.9 0 0 0 0 1.8H17V20z"/></svg>"##;
+const LABEL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16h2.5M23.5 16H26"/><rect x="9.25" y="13.25" width="13.5" height="5.5" rx="1.5" stroke-width="2.5"/></svg>"##;
+const DASHED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="2.5 3"><path d="M7 25 25 7"/></svg>"##;
+const WEIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-linecap="round"><path d="M8 8.75h16" stroke-width="1"/><path d="M8 15h16" stroke-width="2"/><path d="M8 22.25h16" stroke-width="3.2"/></svg>"##;
+const THIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" stroke="#000"><path d="M2 10h16" stroke-width="1"/></svg>"##;
+const MEDIUM: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" stroke="#000"><path d="M2 10h16" stroke-width="2"/></svg>"##;
+const THICK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" stroke="#000"><path d="M2 10h16" stroke-width="4"/></svg>"##;
 
 const CAN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M3.5 4h25l-2.2 24.2a2 2 0 0 1-2 1.8H7.7a2 2 0 0 1-2-1.8z"/></svg>"##;
 const CAN_SHADE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M3.4 6h25.2l-.2 2L4 10.4z"/></svg>"##;
@@ -95,8 +106,29 @@ impl Convert {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineEdit {
+    Start,
+    End,
+    Label,
+    Dashed,
+    Weight(Weight),
+    Lock,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineTools {
+    pub has_start: bool,
+    pub has_end: bool,
+    pub shows_label: Option<bool>,
+    pub is_dashed: bool,
+    pub weight: Weight,
+    pub is_locked: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardTools {
+    pub line: Option<LineTools>,
     pub takes_color: bool,
     pub convert: Option<Convert>,
     pub color: Option<u32>,
@@ -111,6 +143,7 @@ pub enum Menu {
     Icon,
     CardMore,
     CreateMore,
+    Weight,
 }
 
 pub struct Bar {
@@ -137,6 +170,8 @@ pub enum ToolEvent {
     Icon,
     CardMore,
     Convert(Convert),
+    Line(LineEdit),
+    Weight,
     EditImage,
     Back,
     Trash,
@@ -225,13 +260,19 @@ fn tile_color(is_open: bool, colors: &Palette) -> Hsla {
     }
 }
 
-pub fn convert_menu(
-    convert: Convert,
+pub fn card_menu(
+    tools: &CardTools,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + 'static,
     cx: &App,
-) -> Stateful<Div> {
+) -> Option<Stateful<Div>> {
+    let convert = |convert: Convert| (convert.label(), convert.icon());
+    let (label, icon) = match tools.line {
+        Some(line) if line.is_locked => ("Unlock Position", "icons/lock-open.svg"),
+        Some(_) => ("Lock Position", "icons/lock.svg"),
+        None => convert(tools.convert?),
+    };
+    let convert = tools.convert;
     let (hover, focus) = (cx.theme().accent, palette(cx).focus);
-    let label = convert.label();
     let item = div()
         .id(label)
         .role(Role::MenuItem)
@@ -251,22 +292,79 @@ pub fn convert_menu(
         .cursor_pointer()
         .text_size(px(14.))
         .line_height(px(20.))
-        .on_click(move |_, window, cx| on_event(ToolEvent::Convert(convert), window, cx))
+        .on_click(move |_, window, cx| {
+            let event = convert.map_or(ToolEvent::Line(LineEdit::Lock), ToolEvent::Convert);
+            on_event(event, window, cx);
+        })
         .child(
             Icon::default()
-                .path(convert.icon())
+                .path(icon)
                 .size(px(16.))
                 .text_color(cx.theme().muted_foreground),
         )
         .child(label)
         .test_support();
-    div()
+    let menu = div()
         .id("card-menu")
         .role(Role::Menu)
         .aria_label("More options")
         .min_w(px(224.))
+        .p(px(8.));
+    Some(menu.child(item))
+}
+
+pub fn weight_menu(
+    current: Weight,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let (hover, colors) = (cx.theme().accent, palette(cx));
+    let weights = [
+        ("Thin", Weight::Thin, THIN),
+        ("Medium", Weight::Medium, MEDIUM),
+        ("Thick", Weight::Thick, THICK),
+    ];
+    let weights = weights.map(|(label, weight, icon)| {
+        let on_event = on_event.clone();
+        let edge = if weight == current {
+            colors.text
+        } else {
+            transparent_black()
+        };
+        div()
+            .id(label)
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_toggled(Toggled::from(weight == current))
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(36.))
+            .rounded(px(6.))
+            .border(px(1.5))
+            .border_color(edge)
+            .focus_visible({
+                let focus = colors.focus;
+                move |button| button.border_color(focus)
+            })
+            .hover(move |button| button.bg(hover))
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .on_click(move |_, window, cx| {
+                on_event(ToolEvent::Line(LineEdit::Weight(weight)), window, cx);
+            })
+            .child(svg().data(icon).size(px(20.)).text_color(colors.text))
+    });
+    div()
+        .id("weights")
+        .role(Role::Group)
+        .aria_label("Weight")
+        .flex()
+        .gap(px(4.))
         .p(px(8.))
-        .child(item)
+        .children(weights)
 }
 
 pub fn popover(has_arrow: bool, cx: &App) -> Div {
@@ -446,6 +544,10 @@ fn card_tools(
                 .child(tile(EDIT, colors))
                 .child(name("Edit", colors)),
         );
+    let line = tools
+        .line
+        .map(|line| line_tools(line, bar, colors, on_event.clone()));
+    let has_more = tools.convert.is_some() || tools.line.is_some();
     let (focus, text) = (colors.focus, colors.text);
     div()
         .absolute()
@@ -485,12 +587,85 @@ fn card_tools(
         )
         .children(icon)
         .children(tools.can_edit_image.then_some(edit))
-        .children(tools.convert.map(|_| {
+        .children(line.into_iter().flatten())
+        .children(has_more.then(|| {
             let popover = bar.popover(Menu::CardMore);
             more_button("More options", popover, colors, move |window, cx| {
                 more(ToolEvent::CardMore, window, cx);
             })
         }))
+}
+
+fn line_tools(
+    line: LineTools,
+    bar: &mut Bar,
+    colors: &Palette,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+) -> Vec<Div> {
+    let text = colors.text;
+    let toggle = |label: &'static str, icon, is_on: bool, edit| {
+        let on_event = on_event.clone();
+        let ring = div()
+            .absolute()
+            .inset_0()
+            .rounded(px(4.))
+            .border_2()
+            .border_color(text);
+        let tool = button(label, colors)
+            .test_support()
+            .aria_toggled(Toggled::from(is_on))
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .on_click(move |_, window, cx| on_event(ToolEvent::Line(edit), window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .relative()
+                            .child(tile(icon, colors))
+                            .children(is_on.then_some(ring)),
+                    )
+                    .child(name(label, colors)),
+            );
+        div().child(tool)
+    };
+    let popover = bar.popover(Menu::Weight);
+    let is_open = popover.is_some();
+    let open = on_event.clone();
+    let weight = button("Weight", colors)
+        .test_support()
+        .aria_expanded(is_open)
+        .when(!is_open, |weight| {
+            weight.tooltip(|window, cx| Tooltip::new("Weight").build(window, cx))
+        })
+        .on_click(move |_, window, cx| open(ToolEvent::Weight, window, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    div()
+                        .size(px(32.))
+                        .rounded(px(4.))
+                        .bg(tile_color(is_open, colors))
+                        .child(svg().data(WEIGHT).size_full().text_color(text)),
+                )
+                .child(name("Weight", colors)),
+        );
+    let label = line.shows_label;
+    [
+        Some(toggle("Start", START, line.has_start, LineEdit::Start)),
+        Some(toggle("End", END, line.has_end, LineEdit::End)),
+        label.map(|is_on| toggle("Label", LABEL, is_on, LineEdit::Label)),
+        Some(toggle("Dashed", DASHED, line.is_dashed, LineEdit::Dashed)),
+        Some(div().relative().child(weight).children(popover)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn draw_tool(
@@ -646,6 +821,11 @@ fn tile(icon: &'static [u8], colors: &Palette) -> impl IntoElement + use<> {
 fn color_icon(tools: &CardTools, is_open: bool, colors: &Palette) -> impl IntoElement + use<> {
     let has_none = tools.color.is_none() && tools.has_only_images;
     let color = tools.color.map(|color| rgb(color).into());
+    let plain = if tools.line.is_some() {
+        colors.line
+    } else {
+        colors.tool_paper
+    };
     div()
         .relative()
         .w(px(32.))
@@ -660,7 +840,7 @@ fn color_icon(tools: &CardTools, is_open: bool, colors: &Palette) -> impl IntoEl
                 .w(px(20.))
                 .h(px(16.))
                 .rounded(px(1.5))
-                .bg(color.unwrap_or(colors.tool_paper)),
+                .bg(color.unwrap_or(plain)),
         )
         .when(has_none, |icon| {
             let strike = svg().data(STRIKE).absolute().inset_0().size_full();

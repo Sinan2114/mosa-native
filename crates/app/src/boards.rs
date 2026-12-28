@@ -50,6 +50,7 @@ enum Open {
     Colors(Entity<ColorPanel>),
     Icons(Entity<IconPicker>),
     CardMore,
+    Weight,
     CreateMore,
     Swatch(String, Entity<ColorPanel>),
 }
@@ -359,6 +360,17 @@ impl Boards {
                 self.focus_page(window, cx);
                 self.open = (!was_open).then_some(Open::CardMore);
             }
+            ToolEvent::Weight => {
+                let was_open = matches!(was_open, Some(Open::Weight));
+                self.finish_editing(window, cx);
+                self.focus_page(window, cx);
+                self.open = (!was_open).then_some(Open::Weight);
+            }
+            ToolEvent::Line(edit) => {
+                if let Page::Board(canvas) = &self.page {
+                    canvas.update(cx, |canvas, cx| canvas.edit_line(edit, window, cx));
+                }
+            }
             ToolEvent::Convert(convert) => {
                 if let Page::Board(canvas) = &self.page {
                     canvas.update(cx, |canvas, cx| canvas.convert(convert, window, cx));
@@ -560,8 +572,13 @@ impl Boards {
             }
             Open::Colors(panel) => (Menu::Color, panel.clone().into_any_element()),
             Open::Icons(picker) => (Menu::Icon, picker.clone().into_any_element()),
+            Open::Weight => {
+                let weight = self.card_tools.line?.weight;
+                let menu = toolbar::weight_menu(weight, on_event, cx);
+                (Menu::Weight, menu.into_any_element())
+            }
             Open::CardMore => {
-                let menu = toolbar::convert_menu(self.card_tools.convert?, on_event, cx);
+                let menu = toolbar::card_menu(&self.card_tools, on_event, cx)?;
                 (Menu::CardMore, menu.into_any_element())
             }
         };
@@ -983,6 +1000,10 @@ impl Render for Boards {
                     Some(Open::Icons(_)) => {
                         let mut cards = cards.iter();
                         cards.any(|cards| cards.board_icon.is_some())
+                    }
+                    Some(Open::Weight) => {
+                        let mut cards = cards.iter();
+                        cards.any(|cards| cards.line.is_some())
                     }
                     Some(Open::CreateMore) => cards.is_none(),
                     Some(Open::Swatch(name, _)) => canvas.read(cx).swatch(name).is_some(),
@@ -2520,6 +2541,41 @@ mod tests {
         assert_eq!(crumbs(cx), [(0x62dbc8, false)]);
         enter(&boards, "Deep", cx);
         assert_eq!(crumbs(cx), [(0x62dbc8, false), (0xa6dba0, true)]);
+    }
+
+    #[gpui_kit::test]
+    fn the_look_of_a_line_changes_from_the_toolbar(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let at = boards.read_with(cx, |boards, cx| match &boards.page {
+            Page::Board(canvas) => canvas.read(cx).line_middle("line-1"),
+            Page::Problem(_) => panic!("the board is not open"),
+        });
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+        for tool in ["Start", "End", "Dashed", "Weight"] {
+            use_tool(tool, cx);
+        }
+        press("Thick", cx);
+        use_tool("Color", cx);
+        press("Red", cx);
+        use_tool("More options", cx);
+        press("Lock Position", cx);
+        let line = || board::open(dir.path()).unwrap().lines.remove(0);
+        let changed = line();
+        assert_eq!(changed.arrow, board::Arrow::Start);
+        assert_eq!(changed.weight, board::Weight::Thick);
+        assert_eq!(changed.color, Some(0xff5757));
+        assert!(changed.is_dashed && changed.is_locked);
+        use_tool("More options", cx);
+        press("Unlock Position", cx);
+        assert!(!line().is_locked);
+        for _ in 0..7 {
+            cx.simulate_keystrokes("secondary-z");
+            settle(cx);
+        }
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/Garden Party");
+        assert_eq!(line(), board::open(&example).unwrap().lines[0]);
     }
 
     #[gpui_kit::test]

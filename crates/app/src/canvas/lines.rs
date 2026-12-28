@@ -1,16 +1,19 @@
 use std::time::Duration;
 
-use board::{End, Line, LineChange, Weight};
-use gpui_kit::component::Icon;
+use board::{Arrow, End, Line, LineChange, Weight};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{
-    Action, BOARD_TILE, CLICK_DISTANCE, Canvas, Placed, Pressed, SELECTION_WIDTH, adds_to_selection,
+    Action, BOARD_TILE, CARET_WIDTH, CLICK_DISTANCE, Canvas, Placed, Pressed, SELECTION_WIDTH,
+    adds_to_selection,
 };
 use crate::geometry::{Area, Spot};
 use crate::lines::{Curve, Path, Shape, Stroke, bend_through};
 use crate::theme::{Paper, palette};
+use crate::toolbar::{CardTools, LineEdit, LineTools};
 
 const BOARD_PADDING: f64 = 4.0;
 const BOARD_GAP: f64 = 13.0;
@@ -30,6 +33,8 @@ const CORNER_DOT: Pixels = px(18.);
 const DOT_INK: u32 = 0x323b4a;
 const DOT_STEP: f64 = 6.0;
 const DOT: f64 = 2.0;
+const FIELD_SIZE: Size = Size::XSmall;
+const LONGEST_LABEL: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Grip {
@@ -48,12 +53,19 @@ pub(super) enum Target {
 
 #[derive(Clone)]
 pub(super) struct LineDrag {
-    line: Line,
+    pub(super) line: Line,
     is_new: bool,
     grip: Grip,
     grip_at: Spot,
     rested_at: Point<Pixels>,
     pins: bool,
+    pub(super) edits_label: bool,
+}
+
+pub(super) struct Labeling {
+    id: String,
+    field: Entity<TextareaState>,
+    _changes: Subscription,
 }
 
 impl LineDrag {
@@ -255,6 +267,7 @@ impl Canvas {
 
     pub(super) fn holds_lines(&self) -> bool {
         match self.drag.as_ref().map(|drag| &drag.action) {
+            _ if self.labeling.is_some() => true,
             Some(Action::Line(_)) => true,
             Some(Action::Move { lines, .. }) => !lines.is_empty(),
             _ => false,
@@ -320,20 +333,148 @@ impl Canvas {
     fn change_line(
         &mut self,
         id: &str,
-        change: impl FnOnce(&mut Line),
+        change: impl Fn(&mut Line),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(from) = self.line(id).cloned() else {
-            return;
+        self.change_lines(|line| line.id == id, change, window, cx);
+    }
+
+    pub(super) fn change_selected_lines(
+        &mut self,
+        change: impl Fn(&mut Line),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_drag(window, cx);
+        self.stop_editing(window, cx);
+        self.focus(window, cx);
+        let chosen = self.selected_lines.clone();
+        self.change_lines(|line| chosen.contains(&line.id), change, window, cx);
+    }
+
+    fn change_lines(
+        &mut self,
+        is_chosen: impl Fn(&Line) -> bool,
+        change: impl Fn(&mut Line),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = |from: &Line| {
+            let mut to = from.clone();
+            change(&mut to);
+            (*from != to).then(|| LineChange {
+                from: Some(from.clone()),
+                to: Some(to),
+            })
         };
-        let mut to = from.clone();
-        change(&mut to);
-        if from != to {
-            let (from, to) = (Some(from), Some(to));
-            self.put_back(Vec::new(), vec![LineChange { from, to }], None, window, cx);
+        let chosen = self.lines.iter().filter(|line| is_chosen(line));
+        let changes: Vec<_> = chosen.filter_map(changed).collect();
+        if !changes.is_empty() {
+            self.put_back(Vec::new(), changes, None, window, cx);
         }
         cx.notify();
+    }
+
+    fn chosen_lines(&self) -> impl Iterator<Item = &Line> {
+        let is_chosen = |line: &&Line| self.selected_lines.contains(&line.id);
+        self.lines.iter().filter(is_chosen)
+    }
+
+    pub(super) fn line_tools(&self) -> Option<CardTools> {
+        let first = self.chosen_lines().next()?;
+        let is_only = self.selected_lines.len() == 1;
+        let is_same = self.chosen_lines().all(|line| line.color == first.color);
+        Some(CardTools {
+            takes_color: true,
+            color: first.color.filter(|_| is_same),
+            line: Some(LineTools {
+                has_start: first.arrow.has_start(),
+                has_end: first.arrow.has_end(),
+                shows_label: is_only.then(|| shown_label(first).is_some()),
+                is_dashed: first.is_dashed,
+                weight: first.weight,
+                is_locked: self.chosen_lines().all(|line| line.is_locked),
+            }),
+            ..Default::default()
+        })
+    }
+
+    pub fn edit_line(&mut self, edit: LineEdit, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tools) = self.line_tools().and_then(|tools| tools.line) else {
+            return;
+        };
+        let has_label = self.chosen_lines().any(|line| line.label.is_some());
+        if edit == LineEdit::Label && !has_label {
+            let id = self.selected_lines.iter().next().cloned();
+            if self.labeling.is_none()
+                && let Some(id) = id
+            {
+                self.start_labeling(id, window, cx);
+            }
+            return;
+        }
+        let change = |line: &mut Line| match edit {
+            LineEdit::Start => line.arrow = Arrow::new(!tools.has_start, line.arrow.has_end()),
+            LineEdit::End => line.arrow = Arrow::new(line.arrow.has_start(), !tools.has_end),
+            LineEdit::Label => line.hides_label = !line.hides_label,
+            LineEdit::Dashed => line.is_dashed = !tools.is_dashed,
+            LineEdit::Weight(weight) => line.weight = weight,
+            LineEdit::Lock => line.is_locked = !tools.is_locked,
+        };
+        self.change_selected_lines(change, window, cx);
+    }
+
+    pub(super) fn start_labeling(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop_editing(window, cx);
+        let Some(line) = self.line(&id) else {
+            return;
+        };
+        let text = line.label.clone().unwrap_or_else(|| "Label".into());
+        let field = cx.new(|cx| {
+            let field = TextareaState::new(window, cx);
+            let mut field = field.auto_grow(1, LONGEST_LABEL).submit_on_enter(true);
+            field.set_value(text, window, cx);
+            field.focus(window, cx);
+            field.select_all(window, cx);
+            field
+        });
+        let changes = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { shift: false, .. } => this.stop_editing(window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        });
+        self.labeling = Some(Labeling {
+            id,
+            field,
+            _changes: changes,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn stop_labeling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Labeling { id, field, .. }) = self.labeling.take() else {
+            return;
+        };
+        let typed = field.read(cx).value().replace("\r\n", "\n");
+        let typed = Some(typed.trim().to_string()).filter(|typed| !typed.is_empty());
+        let change = |line: &mut Line| {
+            if line.label != typed {
+                line.label = typed.clone();
+                line.hides_label = false;
+            }
+        };
+        self.change_line(&id, change, window, cx);
+        self.focus.focus(window, cx);
+    }
+
+    fn is_labeling(&self, id: &str) -> bool {
+        self.labeling.as_ref().is_some_and(|it| it.id == id)
     }
 
     pub(super) fn delete_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -350,7 +491,8 @@ impl Canvas {
     }
 
     fn grips(&self, line: &Line, path: &Path) -> Vec<(Grip, Spot)> {
-        if line.is_locked || !self.selected_lines.contains(&line.id) {
+        let is_chosen = self.selected_lines.contains(&line.id);
+        if line.is_locked || !is_chosen || self.is_labeling(&line.id) {
             return Vec::new();
         }
         let middle = shown_label(line).is_none();
@@ -429,6 +571,9 @@ impl Canvas {
         let Some(target) = self.target_at(event.position) else {
             return;
         };
+        if matches!(&target, Target::Label(id) if self.is_labeling(id)) {
+            return;
+        }
         cx.stop_propagation();
         window.prevent_default();
         self.stop_editing(window, cx);
@@ -441,6 +586,17 @@ impl Canvas {
         let is_double = event.click_count == 2;
         let (id, grip, can_straighten) = match target {
             Target::Grip(id, grip) => (id, Some(grip), grip == Grip::Middle),
+            Target::Label(id) if !adds_to_selection(event) => {
+                let edits_label = self.selected_lines.contains(&id) && self.selected.is_empty();
+                self.select_only_line(id.clone());
+                if let Some(line) = self.line(&id).cloned() {
+                    self.grab_line(line, Grip::Middle, event);
+                }
+                if let Some(Action::Line(line)) = self.drag.as_mut().map(|drag| &mut drag.action) {
+                    line.edits_label = edits_label;
+                }
+                return;
+            }
             Target::Label(id) => (id, None, false),
             Target::Line(id) => (id, None, true),
             Target::Dot(_) => return,
@@ -493,6 +649,7 @@ impl Canvas {
             grip_at: at,
             rested_at: event.position,
             pins: false,
+            edits_label: false,
         };
         self.start_drag(event, Action::Line(drag));
     }
@@ -538,11 +695,15 @@ impl Canvas {
             grip_at,
             rested_at: event.position,
             pins: false,
+            edits_label: false,
         };
         self.start_drag(event, Action::Line(drag));
     }
 
     pub(super) fn pull_line(&mut self, drag: &LineDrag, tip: Spot) {
+        if drag.line.is_locked {
+            return;
+        }
         let mut line = drag.line.clone();
         let loose = End::Loose { x: tip.x, y: tip.y };
         match drag.grip {
@@ -659,8 +820,12 @@ impl Canvas {
                 let over_all = window.insert_hitbox(bounds, HitboxBehavior::Normal);
                 let (pen, over, drawn) = this.update(cx, |this, cx| {
                     let lines = &this.lines;
+                    let labeled = this.labeling.as_ref().map(|it| &it.id);
                     this.label_areas.retain(|id, _| {
                         let mut lines = lines.iter();
+                        if labeled == Some(id) {
+                            return true;
+                        }
                         lines.any(|line| line.id == *id && shown_label(line).is_some())
                     });
                     let drawn = this.drawn_lines();
@@ -789,6 +954,10 @@ impl Canvas {
 
     fn render_label(&self, drawn: &Drawn, cx: &Context<Self>) -> Option<Div> {
         let Drawn { line, path } = drawn;
+        if let Some(labeling) = self.labeling.as_ref().filter(|it| it.id == line.id) {
+            let field = self.render_field(line, &labeling.field, cx);
+            return Some(self.centered(path.middle, self.measured_label(line, field, cx)));
+        }
         let label = shown_label(line)?;
         let zoom = self.view.zoom;
         let scaled = |length: f64| px((length * zoom) as f32);
@@ -809,6 +978,52 @@ impl Canvas {
             .text_color(paper.map_or(colors.line_ink, |paper| paper.ink))
             .child(label.clone());
         Some(self.centered(path.middle, self.measured_label(line, shown, cx)))
+    }
+
+    fn render_field(&self, line: &Line, field: &Entity<TextareaState>, cx: &App) -> Div {
+        let scaled = |length: f64| px((length * self.view.zoom) as f32);
+        let (side, top) = LABEL_PADDING;
+        let edge = BoxShadow::new(px(0.), px(0.), color_of(line, cx)).spread_radius(GRIP_EDGE);
+        let text = field.read(cx).value();
+        let shown = if text.is_empty() || text.ends_with('\n') {
+            format!("{text}\u{200b}").into()
+        } else {
+            text
+        };
+        let space = scaled(side) - FIELD_SIZE.input_px();
+        let typed = Textarea::new(field)
+            .aria_label("Line label")
+            .appearance(false)
+            .with_size(FIELD_SIZE)
+            .p_0()
+            .text_center()
+            .text_size(scaled(LABEL_SIZE))
+            .line_height(scaled(LABEL_LINE_HEIGHT));
+        div()
+            .flex_none()
+            .min_w(scaled(LABEL_LINE_HEIGHT + 2.0 * side))
+            .max_w(scaled(LABEL_WIDTH))
+            .px(scaled(side) + CARET_WIDTH)
+            .py(scaled(top))
+            .rounded(scaled(LABEL_RADIUS))
+            .text_size(scaled(LABEL_SIZE))
+            .line_height(scaled(LABEL_LINE_HEIGHT))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_center()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .shadow(vec![edge])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().invisible().child(shown))
+            .child(
+                div()
+                    .absolute()
+                    .top(scaled(top))
+                    .bottom_0()
+                    .left(space)
+                    .right(space)
+                    .child(typed),
+            )
     }
 
     fn measured_label(&self, line: &Line, label: Div, cx: &Context<Self>) -> Div {
@@ -854,6 +1069,15 @@ impl PrepaintIn for AnyElement {
         self.layout_as_root(bounds.size.into(), window, cx);
         self.prepaint_at(bounds.origin, window, cx);
         self
+    }
+}
+
+#[cfg(test)]
+impl Canvas {
+    pub fn line_middle(&self, id: &str) -> Point<Pixels> {
+        let path = self.path_of(self.line(id).unwrap()).unwrap();
+        let at = self.view.to_screen(path.middle);
+        self.bounds.origin + point(px(at.x as f32), px(at.y as f32))
     }
 }
 
@@ -1107,6 +1331,73 @@ mod tests {
             assert_eq!(saved(&dir).lines.last().unwrap().to, to);
             check(&dir, &canvas, cx);
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_label_is_written_hidden_and_removed(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let label = |cx: &mut VisualTestContext| {
+            canvas.update_in(cx, |canvas, window, cx| {
+                canvas.edit_line(LineEdit::Label, window, cx)
+            });
+            settle(cx);
+        };
+        let read = || {
+            let line = saved(&dir).lines.remove(0);
+            (line.label, line.hides_label)
+        };
+        click(300., 50., Modifiers::default(), cx);
+        label(cx);
+        cx.simulate_input("one");
+        keys("shift-enter", cx);
+        cx.simulate_input("two");
+        assert_eq!(read(), (None, false));
+        keys("enter", cx);
+        assert_eq!(read(), (Some("one\ntwo".into()), false));
+        check(&dir, &canvas, cx);
+
+        label(cx);
+        assert_eq!(read(), (Some("one\ntwo".into()), true));
+        keys("secondary-z", cx);
+        click(700., 600., Modifiers::default(), cx);
+        click(300., 50., Modifiers::default(), cx);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.labeling.is_none()));
+        drag((300., 50.), (300., 90.), cx);
+        assert_eq!(saved(&dir).lines[0].bend.unwrap().off, 40.0);
+        click(300., 90., Modifiers::default(), cx);
+        cx.simulate_input("three");
+        settle(cx);
+        click(300., 90., Modifiers::default(), cx);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.labeling.is_some()));
+        keys("escape", cx);
+        assert_eq!(read(), (Some("three".into()), false));
+
+        click(300., 90., Modifiers::default(), cx);
+        keys("backspace", cx);
+        click(700., 600., Modifiers::default(), cx);
+        assert_eq!(read(), (None, false));
+        check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_line_being_labeled_is_not_replaced_by_the_file(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        click(300., 50., Modifiers::default(), cx);
+        canvas.update_in(cx, |canvas, window, cx| {
+            canvas.edit_line(LineEdit::Label, window, cx)
+        });
+        settle(cx);
+        cx.simulate_input("Hi");
+        let mut theirs = saved(&dir);
+        theirs.lines[0].is_dashed = true;
+        canvas.update_in(cx, |canvas, window, cx| canvas.refresh(theirs, window, cx));
+        let shown = canvas.read_with(cx, |canvas, _| {
+            (canvas.lines[0].is_dashed, canvas.is_behind)
+        });
+        assert_eq!(shown, (false, true));
+        keys("enter", cx);
+        assert_eq!(saved(&dir).lines[0].label.as_deref(), Some("Hi"));
+        assert!(canvas.read_with(cx, |canvas, _| !canvas.is_behind));
     }
 
     #[gpui_kit::test]

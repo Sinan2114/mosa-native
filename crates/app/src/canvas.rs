@@ -16,7 +16,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use self::lines::{LineDrag, Target};
+use self::lines::{Labeling, LineDrag, Target};
 use crate::boards::is_missing;
 use crate::editor::Editor;
 use crate::format::{Format, Line};
@@ -402,6 +402,7 @@ pub struct Canvas {
     selected_lines: HashSet<String>,
     pointed: Option<Target>,
     hold: Option<Task<()>>,
+    labeling: Option<Labeling>,
     view: View,
     bounds: Bounds<Pixels>,
     drag: Option<Drag>,
@@ -452,6 +453,7 @@ impl Canvas {
             selected_lines: HashSet::new(),
             pointed: None,
             hold: None,
+            labeling: None,
             view,
             bounds: Bounds::default(),
             drag: None,
@@ -570,6 +572,9 @@ impl Canvas {
     }
 
     pub fn card_tools(&self, cx: &App) -> Option<CardTools> {
+        if self.selected.is_empty() {
+            return self.line_tools();
+        }
         let mut colored = self.selected_cards().filter(|card| card.takes_color());
         let first = colored.next();
         let color = first.and_then(|card| card.place.color);
@@ -579,6 +584,7 @@ impl Canvas {
         let look = look.filter(|_| self.board_choice().is_some());
         let board_icon = look.map(|look| look.glyph.clone());
         (first.is_some() || convert.is_some()).then(|| CardTools {
+            line: None,
             takes_color: first.is_some(),
             convert,
             color: color.filter(|_| is_same),
@@ -705,6 +711,10 @@ impl Canvas {
     }
 
     pub fn recolor(&mut self, color: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.is_empty() {
+            self.change_selected_lines(|line| line.color = color, window, cx);
+            return;
+        }
         let takes_it = |card: &&Placed| card.takes_color();
         let names = self.selected_cards().filter(takes_it);
         let names = names.map(|card| card.name.clone()).collect();
@@ -1047,7 +1057,10 @@ impl Canvas {
     }
 
     fn is_occupied(&self) -> bool {
-        self.editing.is_some() || self.opening.is_some() || self.naming.is_some()
+        self.editing.is_some()
+            || self.opening.is_some()
+            || self.naming.is_some()
+            || self.labeling.is_some()
     }
 
     pub fn folder_moved(&mut self, folder: &Path) {
@@ -1836,6 +1849,7 @@ impl Canvas {
             self.rename(index, &typed, window, cx);
             self.focus.focus(window, cx);
         }
+        self.stop_labeling(window, cx);
         if let Some(Editing { index, editor, .. }) = self.editing.take() {
             editor.update(cx, |editor, cx| editor.save(window, cx));
             self.cards[index].set_text(editor.read(cx).text(cx));
@@ -2129,6 +2143,8 @@ impl Canvas {
                 self.hold = None;
                 if drag.is_moving {
                     self.drop_line(line, window, cx);
+                } else if line.edits_label {
+                    self.start_labeling(line.line.id, window, cx);
                 }
                 return;
             }
