@@ -9,8 +9,8 @@ account, no database, no cloud.
 ![The example board, with formatted notes and an image](docs/board.png)
 
 > **Status:** early. You can open a board and the boards inside it, move, resize, create
-> and delete cards, add images and GIFs, see them large, edit notes, and use colors
-> and headings.
+> and delete cards, add images and GIFs, see them large, edit notes, use colors
+> and headings, and give boards an icon or a cover.
 
 ## Download
 
