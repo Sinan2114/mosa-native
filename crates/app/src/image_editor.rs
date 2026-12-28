@@ -9,7 +9,7 @@ use gpui_kit::*;
 use crate::canvas::Canvas;
 use crate::geometry::{Area, Spot};
 use crate::images::{self, Images, Picture, Want};
-use crate::theme::palette;
+use crate::theme::{KNOB, SCRIM, palette};
 
 const SIDE: f64 = 60.0;
 const TOP: f64 = 48.0;
@@ -311,7 +311,7 @@ impl ImageEditor {
         let (right, bottom) = (left + w * area.w, top + h * area.h);
         let shade = |x: f64, y: f64, right: f64, bottom: f64| {
             let shade = place(x, y, right - x, bottom - y);
-            shade.bg(black().opacity(0.5)).into_any_element()
+            shade.bg(SCRIM.opacity(0.5)).into_any_element()
         };
         let selection = place(left, top, right - left, bottom - top);
         [
@@ -325,7 +325,7 @@ impl ImageEditor {
 
     fn render_selection(&self, selection: Div, cx: &Context<Self>) -> impl IntoElement + use<> {
         let focus = palette(cx).focus;
-        let line = || div().absolute().bg(white().opacity(0.4));
+        let line = || div().absolute().bg(KNOB.opacity(0.4));
         let thirds = [1.0, 2.0].into_iter().flat_map(|part| {
             let at = relative(part / 3.0);
             [
@@ -389,7 +389,7 @@ impl ImageEditor {
             .rounded_full()
             .bg(palette(cx).focus)
             .border_1()
-            .border_color(white().opacity(0.7));
+            .border_color(KNOB.opacity(0.7));
         div()
             .id(format!("crop-{}", grip_name(across, down)))
             .test_support()
@@ -586,7 +586,7 @@ impl Render for ImageEditor {
             .absolute()
             .inset_0()
             .overflow_hidden()
-            .bg(black().opacity(0.7))
+            .bg(SCRIM.opacity(0.7))
             .child(listener.absolute().size_full())
             .children(shown)
             .child(self.render_tools(cx))

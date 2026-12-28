@@ -13,6 +13,7 @@ pub struct Palette {
     pub button: Hsla,
     pub button_edge: Hsla,
     pub hover: Hsla,
+    pub accent: Hsla,
     pub error: Hsla,
     pub canvas: Hsla,
     pub focus: Hsla,
@@ -48,6 +49,14 @@ const DARK_TAG: f32 = 0.32;
 const SLATE: u32 = 0x323b4a;
 const READABLE: f32 = 4.5;
 pub const LOGO: u32 = 0x5882f8;
+pub const LOGO_MARK: Hsla = white();
+pub const KNOB: Hsla = white();
+pub const KNOB_INK: u32 = SLATE;
+pub const SCRIM: Hsla = black();
+pub const EMPTY_SWATCH: u32 = 0xd5d9de;
+pub const TOOL_TEAL: u32 = 0x318295;
+pub const TOOL_PINK: u32 = 0xe15678;
+pub const TOOL_NONE: u32 = 0xc8161d;
 pub const CLOSE: u32 = 0xc42b1c;
 const PRIMARY: u32 = 0x4169e1;
 const PRIMARY_HOVER: u32 = 0x3559c7;
@@ -67,6 +76,7 @@ pub fn palette(cx: &App) -> Palette {
             button: rgb(0x3d3d3d).into(),
             button_edge: rgb(0x4e4e4e).into(),
             hover: rgba(0xffffff14).into(),
+            accent: rgb(0x333333).into(),
             error: rgb(0xfb7051).into(),
             canvas: rgb(0x1d1d1d).into(),
             focus: rgb(FOCUS).into(),
@@ -103,6 +113,7 @@ pub fn palette(cx: &App) -> Palette {
             button: rgb(0xffffff).into(),
             button_edge: rgb(0xd5d9de).into(),
             hover: rgba(0x0000000f).into(),
+            accent: rgb(0xf1f2f4).into(),
             error: rgb(0xc2410c).into(),
             canvas: rgb(0xebedee).into(),
             focus: rgb(FOCUS).into(),
@@ -222,15 +233,10 @@ fn apply(window: &mut Window, cx: &mut App) {
         colors.secondary = if is_dark {
             palette.button
         } else {
-            rgb(0xf1f2f4).into()
+            palette.accent
         };
         colors.secondary_foreground = palette.text;
-        colors.accent = if is_dark {
-            rgb(0x333333)
-        } else {
-            rgb(0xf1f2f4)
-        }
-        .into();
+        colors.accent = palette.accent;
         colors.accent_foreground = palette.text;
         colors.ring = rgb(FOCUS).into();
         colors.danger = rgb(DANGER).into();

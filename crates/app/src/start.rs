@@ -509,7 +509,7 @@ fn logo() -> Div {
             .top(px(y))
             .size(px(20.))
             .rounded(px(radius))
-            .bg(white().opacity(opacity))
+            .bg(theme::LOGO_MARK.opacity(opacity))
     };
     div()
         .relative()
