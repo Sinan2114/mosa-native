@@ -7,7 +7,7 @@ use crate::{Error, write_file};
 
 pub(crate) const EXTENSION: &str = ".link";
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub struct Link {
     pub url: Option<String>,
     pub title: Option<String>,

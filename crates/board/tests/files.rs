@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::Path;
 
-use board::{Content, File, Link, Place, Shift, copy_file, fill_link, read, shift, web_address};
+use board::{
+    Content, File, Link, Place, Shift, copy_file, create_link, fill_link, read, shift, web_address,
+};
 
 fn content(dir: &Path, name: &str) -> Content {
     let cards = read(dir).unwrap();
@@ -116,6 +118,29 @@ fn any_other_file_has_its_size_and_only_audio_loops() {
     assert_eq!(content(dir.path(), "Song.MP3"), file(5, true));
     let written = fs::read_to_string(dir.path().join("board.json")).unwrap();
     assert_eq!(written.matches("\"loop\": true").count(), 2);
+}
+
+#[test]
+fn a_new_link_is_named_after_its_site() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut names = Vec::new();
+    for url in [
+        "https://www.example.com/a",
+        "https://example.com/b?c=1&d=%20",
+        "http://[::1]:80/",
+    ] {
+        let card = create_link(dir.path(), url, 3, 4).unwrap();
+        assert_eq!(content(dir.path(), &card.name), card.content);
+        let Content::Link(link) = card.content else {
+            panic!("not a link");
+        };
+        assert_eq!(link.url, web_address(url));
+        names.push(card.name);
+    }
+    assert_eq!(
+        names,
+        ["example.com.link", "example.com 2.link", "Link.link"]
+    );
 }
 
 #[test]

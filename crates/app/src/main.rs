@@ -16,7 +16,6 @@ mod instructions;
 mod lines;
 mod note;
 mod picture;
-#[allow(dead_code)]
 mod previews;
 mod recent;
 mod saver;

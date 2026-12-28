@@ -122,6 +122,13 @@ pub fn save_image(dir: &Path, name: &str, bytes: &[u8], x: i64, y: i64) -> Resul
     add_file(dir, name, x, y, |to| fs::write(to, bytes))
 }
 
+pub fn create_link(dir: &Path, url: &str, x: i64, y: i64) -> Result<Card, Error> {
+    let site = link::site(url).unwrap_or_default();
+    let name = clean_name(&site).unwrap_or_else(|| "Link".into()) + link::EXTENSION;
+    let text = format!("[InternetShortcut]\r\nURL={url}\r\n");
+    add_file(dir, &name, x, y, |to| fs::write(to, text))
+}
+
 fn add_file(
     dir: &Path,
     name: &str,

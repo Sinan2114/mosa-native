@@ -1,6 +1,7 @@
 mod columns;
 mod files;
 mod lines;
+mod previews;
 
 use std::collections::{HashMap, HashSet};
 use std::mem;
@@ -21,6 +22,7 @@ use gpui_kit::*;
 use self::columns::{Gap, Layer, Slot, Titling, area_of, stack};
 use self::files::{FILE_HEIGHT, draw_file, draw_link, guessed_link_height, paper_box};
 use self::lines::{Labeling, LineDrag, Target};
+use self::previews::Previews;
 use crate::boards::is_missing;
 use crate::editor::Editor;
 use crate::format::{Format, Line};
@@ -47,6 +49,7 @@ const SWATCH_DROP_OFFSET: (f64, f64) = (72.0, 70.0);
 const HEADING_DROP_OFFSET: (f64, f64) = (200.0, 20.0);
 const HEADING_WIDTH: f64 = 400.0;
 const FILE_DROP_OFFSET: (f64, f64) = (150.0, 40.0);
+const LINK_DROP_TOP: f64 = 24.0;
 const FILE_STEP: f64 = 320.0;
 const HEADING_PADDING: (f64, f64) = (2.0, 4.0);
 const SWATCH_WIDTH: f64 = 144.0;
@@ -379,6 +382,7 @@ struct Restoring {
 enum Source {
     File(PathBuf),
     Pasted(gpui_kit::Image),
+    Address(String),
 }
 
 impl Source {
@@ -390,6 +394,10 @@ impl Source {
                     images::pasted(image).ok_or("The image could not be pasted.")?;
                 let added = board::save_image(folder, &name, &bytes, x, y);
                 (name, added)
+            }
+            Source::Address(url) => {
+                let added = board::create_link(folder, &url, x, y);
+                (url, added)
             }
         };
         added.map_err(|error| format!("{name} could not be added: {error}"))
@@ -493,6 +501,7 @@ pub struct Canvas {
     naming_soon: Option<Task<()>>,
     saver: Entity<Saver>,
     images: Entity<Images>,
+    previews: Previews,
     history: History,
 }
 
@@ -553,6 +562,7 @@ impl Canvas {
             naming_soon: None,
             saver,
             images,
+            previews: Previews::default(),
             history: History::default(),
         }
     }
@@ -610,7 +620,7 @@ impl Canvas {
     }
 
     pub fn is_settled(&self) -> bool {
-        !self.is_unsettled
+        !self.is_unsettled && self.previews.is_settled()
     }
 
     pub fn look_from(&mut self, view: View, cx: &mut Context<Self>) {
@@ -970,18 +980,20 @@ impl Canvas {
         } else {
             self.center()
         };
-        let mut image = None;
+        let (mut image, mut address) = (None, None);
         for entry in item.into_entries() {
             match entry {
                 ClipboardEntry::ExternalPaths(files) => {
                     return self.add_files(files.paths().to_vec(), at, window, cx);
                 }
                 ClipboardEntry::Image(pasted) => image = Some(pasted),
-                ClipboardEntry::String(_) => {}
+                ClipboardEntry::String(text) => address = board::web_address(text.text()),
             }
         }
         if let Some(image) = image {
             self.add_sources(vec![Source::Pasted(image)], None, at, window, cx);
+        } else if let Some(url) = address {
+            self.add_sources(vec![Source::Address(url)], None, at, window, cx);
         }
     }
 
@@ -1008,6 +1020,10 @@ impl Canvas {
         let work = move || {
             let add = |(index, source): (usize, Source)| {
                 let x = spot.x - left + index as f64 * FILE_STEP;
+                let top = match source {
+                    Source::Address(_) => LINK_DROP_TOP,
+                    _ => top,
+                };
                 source.add(&folder, x.round() as i64, (spot.y - top).round() as i64)
             };
             sources.into_iter().enumerate().map(add).collect::<Vec<_>>()
@@ -2582,6 +2598,9 @@ impl Canvas {
             if card.is_hidden() || !self.is_near(&card.drawn_or_guessed_area()) {
                 return None;
             }
+            if card.link.is_some() {
+                return self.want_preview(card, self.view.zoom * scale);
+            }
             let file = self.folder.join(&card.name);
             card.want(file, BOARD_TILE, self.view.zoom * scale)
         };
@@ -2626,7 +2645,11 @@ impl Canvas {
                 let ring = is_selected.then(|| selection_ring(cx));
                 card_box(card, editor, zoom, cx).relative().children(ring)
             }
-            None => card_box(card, editor, zoom, cx).shadow(shadow),
+            None => match &card.link {
+                Some(link) => draw_link(card, link, self.preview_picture(card, cx), zoom, cx),
+                None => card_box(card, editor, zoom, cx),
+            }
+            .shadow(shadow),
         };
         let (this, name) = (cx.entity(), card.name.clone());
         let measure = canvas(
@@ -2916,7 +2939,7 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         _ => {}
     }
     if let Some(link) = &card.link {
-        return draw_link(card, link, zoom, cx);
+        return draw_link(card, link, None, zoom, cx);
     }
     if let Some(file) = &card.file {
         return draw_file(card, file, zoom, cx);
@@ -3269,6 +3292,7 @@ impl Canvas {
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.stack_cards();
+        self.check_links(cx);
         let plays = window.is_window_active();
         let wants = self.wanted_images(window.scale_factor().into());
         self.images
@@ -3537,6 +3561,15 @@ mod tests {
 
         cx.write_to_clipboard(ClipboardItem::new_string("text".into()));
         keys("secondary-v", cx);
+        assert_eq!(board::read(dir.path()).unwrap().len(), 4);
+
+        let address = "https://example.com/a\n";
+        cx.write_to_clipboard(ClipboardItem::new_string(address.into()));
+        keys("secondary-v", cx);
+        assert_eq!(selected(&canvas, cx), ["example.com.link"]);
+        let cards = board::read(dir.path()).unwrap();
+        assert_eq!(cards[3].position, Some((410.0, 336.0)));
+        keys("secondary-z", cx);
         assert_eq!(board::read(dir.path()).unwrap().len(), 4);
     }
 

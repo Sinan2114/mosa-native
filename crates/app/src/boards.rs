@@ -127,7 +127,13 @@ impl Boards {
         cx: &mut Context<Self>,
     ) -> Entity<Canvas> {
         let (saver, images) = (saver.clone(), images.clone());
-        let canvas = cx.new(|cx| Canvas::new(root, folder, contents, saver, images, window, cx));
+        let canvas = cx.new(|cx| {
+            let mut canvas = Canvas::new(root, folder, contents, saver, images, window, cx);
+            if !cfg!(test) {
+                canvas.look_up_links();
+            }
+            canvas
+        });
         cx.subscribe_in(&canvas, window, |this, _, OpenBoard(name), window, cx| {
             let mut path = this.path.clone();
             path.push(name.clone());

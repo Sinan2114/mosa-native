@@ -29,12 +29,12 @@ use column::Names;
 pub use column::{Column, ColumnChange};
 pub use cover::{Cover, CoverFile, change_cover, is_cover, load_cover, read_cover};
 pub use create::{
-    clean_name, copy_file, create_board, create_heading, create_note, create_swatch, rename_board,
-    save_image,
+    clean_name, copy_file, create_board, create_heading, create_link, create_note, create_swatch,
+    rename_board, save_image,
 };
 pub use edit::{Crop, Edit};
 pub use file::{File, is_audio};
-pub use image::{Image, Stamp, is_image};
+pub use image::{Image, Stamp, is_image, read as read_image};
 pub use line::{Arrow, Bend, End, Line, LineChange, Weight};
 pub use link::{Link, fill_link, is_link, web_address};
 use style::read_color;

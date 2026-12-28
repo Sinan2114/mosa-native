@@ -3,7 +3,9 @@ use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::previews::SHAPE;
 use super::{BORDER, Canvas, LINE_HEIGHT, PADDING, Placed, TEXT_SIZE};
+use crate::images::{self, Picture};
 use crate::theme::palette;
 
 const GAP: f64 = 12.0;
@@ -285,7 +287,13 @@ fn link_title(name: &str, link: &Link) -> String {
         .unwrap_or_else(file)
 }
 
-pub(super) fn draw_link(card: &Placed, link: &Link, zoom: f64, cx: &App) -> Div {
+pub(super) fn draw_link(
+    card: &Placed,
+    link: &Link,
+    picture: Option<Picture>,
+    zoom: f64,
+    cx: &App,
+) -> Div {
     let scaled = |length: f64| px((length * zoom) as f32);
     let (muted, subtle) = inks(card, cx);
     let small = || {
@@ -322,9 +330,24 @@ pub(super) fn draw_link(card: &Placed, link: &Link, zoom: f64, cx: &App) -> Div 
                 .truncate()
                 .child(link.site().unwrap_or_else(|| "Invalid link".into())),
         );
+    let picture = picture.map(|picture| {
+        let shown = div()
+            .w_full()
+            .h(scaled(card.width / SHAPE))
+            .rounded_t(scaled(4.0) - BORDER)
+            .bg(cx.theme().secondary);
+        match picture {
+            Picture::Ready(data) => {
+                let image = images::draw_cover(data, scaled(4.0) - BORDER);
+                shown.child(image.rounded_b(px(0.)))
+            }
+            _ => shown,
+        }
+    });
     paper_box(card, zoom, cx)
         .when_some(card.height, |link, height| link.min_h(scaled(height)))
         .overflow_hidden()
+        .children(picture)
         .child(
             div()
                 .flex()
