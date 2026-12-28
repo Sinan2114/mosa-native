@@ -303,6 +303,9 @@ pub fn shift(dir: &Path, shifts: &[Shift]) -> Result<(), Error> {
 }
 
 pub fn change(dir: &Path, shifts: &[Shift], lines: &[LineChange]) -> Result<(), Error> {
+    if shifts.is_empty() && lines.is_empty() {
+        return Ok(());
+    }
     let mut layout = Layout::read(dir)?;
     for shift in shifts {
         layout.shift(dir, shift)?;

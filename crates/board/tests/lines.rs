@@ -133,3 +133,10 @@ fn a_deleted_line_comes_back_with_what_the_app_does_not_know() {
     let lines = layout(&dir)["lines"].as_array().unwrap().clone();
     assert_eq!(lines.last().unwrap()["note"], "mine");
 }
+
+#[test]
+fn a_change_without_anything_to_do_does_not_touch_the_board() {
+    let dir = tempfile::tempdir().unwrap();
+    board::change(dir.path(), &[], &[]).unwrap();
+    assert!(!dir.path().join("board.json").exists());
+}
