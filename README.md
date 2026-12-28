@@ -10,7 +10,7 @@ account, no database, no cloud.
 
 > **Status:** early. You can open a board and the boards inside it, move, resize, create
 > and delete cards, add images, GIFs, links and any other file, play audio, see images large, edit notes, use colors
-> and headings, stack cards in columns, join them with lines, and give boards an icon or a cover.
+> and headings, stack cards in columns, join them with lines, tag them, and give boards an icon or a cover.
 
 ## Download
 
@@ -144,11 +144,14 @@ On a board:
 | Double click any other file      | Opens it in the program of the computer     |
 | Select an audio, click **Loop**  | Makes it start again at the end             |
 | Select cards, click **Color**    | Changes their color, or takes it off        |
+| Select cards, click **Tags**     | Adds, creates or takes off their tags       |
+| Point at the tags of a card      | Shows their names. A click changes them     |
 | Select a column, click the dots  | Locks its position, or unlocks it           |
 | Select boards, click **Icon**    | Changes their icon, or gives them a cover   |
 | Select notes, click the dots     | Turns them into headings, and back          |
 | Select an image, click **Edit**  | Opens it to crop, rotate or flip it         |
 | `Ctrl` + `K`, or the magnifier   | Searches all the boards                     |
+| Click the tag at the top         | Lists the tags and their cards              |
 | Click a name in the path         | Goes back to that board                     |
 | `Ctrl` + `O`, or the folder icon | Opens another project                       |
 | `Enter`, while naming a board    | Keeps the new name. `Escape` discards it    |
@@ -184,19 +187,27 @@ The path at the top, such as `Home / Menu`, starts at the folder that was opened
 goes above it. A board that was already visited keeps its position and zoom until the app closes.
 
 The search looks in every board of the project: the names of boards and files, the text of notes,
-captions, line labels, column titles, and the title, description and address of links. Accents and
+captions, line labels, column titles, tags, and the title, description and address of links. Accents and
 capital letters do not matter: `pinata` finds `Piñata`. The up and down arrows choose a result, and
 `Enter` opens its board with the card selected and in view. If the card is in a collapsed column, the
 column expands, and undo collapses it again. A result that is a board opens that board. Results can be
 sorted by last viewed, last modified or relevance. Before you type, the search lists the last boards
 you viewed. That list is kept with the data of the app, not in the project. The trash is not searched.
 
+Tags mark cards and columns that share a topic, wherever they are. A card only shows how many it has.
+The Tags panel, at the top, lists every tag of the project with its number of cards. Choosing one shows
+its cards in all the boards, and a click takes you to the card. The dots next to a tag, in the menu of the
+toolbar, rename it, change its color or delete it. That reaches every board and the trash, and undo
+brings it back. If the `board.json` of a board can't be read, nothing is changed and the app says which one.
+Accents and capital letters do not make two tags different. Names and colors are kept in `.tags.json`, in the
+folder of the project, and a tag that another program writes in a `board.json` joins the list by itself.
+
 The trash, at the bottom left, lists what was deleted. **Restore** returns a card to its board and
 position, or to Home if that board no longer exists. **Delete forever** and **Empty trash** ask
 first. Deleted cards are kept in the `.trash` folder of the project.
 
 Undo and redo cover creating, deleting, moving, resizing, renaming, changing colors, styles,
-icons, covers, lines or loop and editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
+icons, covers, tags, lines or loop and editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
 program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
 the board is open. While you edit a note, the shortcuts act on its text.
 
