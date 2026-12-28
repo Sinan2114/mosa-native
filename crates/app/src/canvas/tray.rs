@@ -14,6 +14,7 @@ use crate::theme::palette;
 const WIDTH: f64 = 279.0;
 const DROP_OFFSET: f64 = 20.0;
 const GAP: f64 = 20.0;
+const ROW_SPACE: f32 = 6.0;
 pub(super) const SLOT: Slot = Slot {
     width: WIDTH,
     is_hidden: true,
@@ -23,6 +24,7 @@ pub(super) const SLOT: Slot = Slot {
 #[derive(Default)]
 pub(super) struct Tray {
     pub(super) is_open: bool,
+    pub(super) is_aimed: bool,
     pub(super) area: Bounds<Pixels>,
     scroll: ScrollHandle,
 }
@@ -164,7 +166,7 @@ impl Canvas {
         }
         let (colors, theme) = (palette(cx), cx.theme());
         let (hover, focus) = (theme.muted, colors.focus);
-        let is_aimed = self.is_over_tray();
+        let is_aimed = self.tray.is_aimed;
         let number = div()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.foreground)
@@ -239,20 +241,26 @@ impl Canvas {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .p(px(20.))
+            .px(px(20.))
+            .py(px(20. - ROW_SPACE))
             .overflow_y_scroll()
             .track_scroll(&self.tray.scroll)
             .children(cards);
-        let ring = self.is_over_tray().then(|| {
+        let colors = palette(cx);
+        let paper = if cx.theme().is_dark() {
+            colors.canvas
+        } else {
+            colors.panel
+        };
+        let ring = self.tray.is_aimed.then(|| {
             let edge = div().absolute().inset_0().border(SELECTION_WIDTH);
-            edge.border_color(palette(cx).focus)
+            edge.border_color(colors.focus)
         });
         Some(
             draw_panel("unsorted-panel", "Unsorted", cx)
                 .test_support()
                 .relative()
-                .bg(cx.theme().muted)
+                .bg(paper)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
@@ -277,10 +285,9 @@ impl Canvas {
             }
         };
         let (name, is_selected) = (card.name.clone(), self.selected.contains(&card.name));
-        div()
+        let row = div()
             .id(format!("unsorted-{}", card.name))
             .test_support()
-            .flex_none()
             .relative()
             .cursor_grab()
             .child(drawn)
@@ -290,7 +297,8 @@ impl Canvas {
                 cx.listener(move |this, event, window, cx| {
                     this.press_unsorted(&name, event, window, cx);
                 }),
-            )
+            );
+        div().flex_none().py(px(ROW_SPACE)).child(row)
     }
 }
 
@@ -516,7 +524,9 @@ mod tests {
         follow(at + point(px(50.), px(50.)), cx);
         assert!(has("unsorted", cx));
         let button = place_of("unsorted", cx);
+        assert!(!canvas.read_with(cx, |canvas, _| canvas.tray.is_aimed));
         follow(button, cx);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.tray.is_aimed));
         cx.simulate_event(MouseUpEvent {
             position: button,
             button: MouseButton::Left,

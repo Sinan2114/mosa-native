@@ -3501,6 +3501,7 @@ impl Canvas {
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.stack_cards();
+        self.tray.is_aimed = self.is_over_tray();
         self.tray.area = Bounds::default();
         self.check_links(cx);
         self.read_tracks(cx);
