@@ -3323,6 +3323,7 @@ impl Preview {
             height: None,
             color: card.color,
             style: card.style,
+            tags: Vec::new(),
         }))
     }
 
@@ -3411,6 +3412,7 @@ fn draft(kind: Kind) -> Card {
         height: None,
         color: None,
         style,
+        tags: Vec::new(),
     }
 }
 
@@ -3580,6 +3582,7 @@ mod tests {
             height: None,
             color: None,
             style: None,
+            tags: Vec::new(),
         }
     }
 
