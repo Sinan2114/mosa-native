@@ -13,6 +13,7 @@ mod icons;
 mod image_editor;
 mod images;
 mod instructions;
+mod lines;
 mod note;
 mod picture;
 mod recent;

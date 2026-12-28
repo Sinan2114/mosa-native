@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf, absolute};
 use std::process;
 use std::time::Duration;
 
-use board::Card;
+use board::Contents;
 use gpui_kit::*;
 use image::{ImageFormat, RgbaImage, imageops};
 
@@ -240,7 +240,7 @@ async fn take(
 ) -> Result<String, String> {
     let shown = folder.display().to_string();
     let reading = cx.update(|cx| read_patiently(folder.clone(), cx));
-    let cards = reading.await.map_err(|error| {
+    let contents = reading.await.map_err(|error| {
         if is_missing(&error) {
             format!("Folder not found: {shown}")
         } else {
@@ -249,7 +249,7 @@ async fn take(
     })?;
     let images = cx.new(|_| Images::default());
     let (window, canvas) = cx
-        .update(|cx| open_hidden(folder, cards, images.clone(), cx))
+        .update(|cx| open_hidden(folder, contents, images.clone(), cx))
         .await
         .map_err(undrawn)?;
     let frame = window
@@ -271,7 +271,7 @@ async fn take(
 
 fn open_hidden(
     folder: PathBuf,
-    cards: Vec<Card>,
+    contents: Contents,
     images: Entity<Images>,
     cx: &mut App,
 ) -> Task<Result<(AnyWindowHandle, Entity<Canvas>)>> {
@@ -284,7 +284,7 @@ fn open_hidden(
     gpui_kit::open_window(options, cx, move |window, cx| {
         theme::follow_system(window, cx);
         let saver = cx.new(|_| Saver::default());
-        cx.new(|cx| Canvas::new(folder.clone(), folder, cards, saver, images, window, cx))
+        cx.new(|cx| Canvas::new(folder.clone(), folder, contents, saver, images, window, cx))
     })
 }
 

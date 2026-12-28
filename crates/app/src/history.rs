@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use board::{CoverFile, Place, Removed, Shift};
+use board::{CoverFile, LineChange, Place, Removed, Shift};
 
 use crate::geometry::Spot;
 
@@ -62,12 +62,12 @@ pub struct Covered {
 }
 
 pub enum Step {
-    Move(Vec<Moved>),
+    Move(Vec<Moved>, Vec<LineChange>),
     Rename { from: String, to: String },
     Swatch(Dyed),
     Cover(Vec<Covered>),
-    Trash(Vec<String>),
-    Restore(Vec<Gone>),
+    Trash(Vec<String>, Vec<String>),
+    Restore(Vec<Gone>, Vec<LineChange>),
 }
 
 #[derive(Default)]
@@ -128,11 +128,16 @@ impl History {
         };
         for step in self.steps(way).iter_mut().rev() {
             match step {
-                Step::Move(moved) => moved.iter_mut().for_each(|moved| follow(&mut moved.name)),
-                Step::Trash(names) => names.iter_mut().for_each(follow),
+                Step::Move(moved, lines) => {
+                    moved.iter_mut().for_each(|moved| follow(&mut moved.name));
+                    lines.iter_mut().for_each(|line| line.rename(from, to));
+                }
+                Step::Trash(names, _) => names.iter_mut().for_each(follow),
                 Step::Cover(covered) => covered.iter_mut().for_each(|it| follow(&mut it.name)),
                 Step::Swatch(dyed) => follow(&mut dyed.name),
-                Step::Restore(_) => {}
+                Step::Restore(_, lines) => {
+                    lines.iter_mut().for_each(|line| line.rename(from, to));
+                }
                 Step::Rename { from: name, .. } => {
                     if name == from {
                         *name = to.into();

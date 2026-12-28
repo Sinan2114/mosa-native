@@ -44,11 +44,14 @@ static DRAWINGS: LazyLock<Vec<Drawing>> = LazyLock::new(|| {
 gpui_kit::assets::icon_assets!(
     ImageIcons,
     [
+        ArrowUpRight,
         Ban,
         Crop,
         Heading,
         ImageOff,
         ImageUp,
+        Lock,
+        LockOpen,
         RotateCcwSquare,
         SquareCenterlineDashedHorizontal,
         SquareCenterlineDashedVertical,
@@ -212,6 +215,9 @@ impl Glyph {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
     use gpui_kit::AssetSource;
 
     use super::{Assets, DRAWINGS, Glyph, letters_of, search, typed_letters};
@@ -224,6 +230,28 @@ mod tests {
         assert!(load("phosphor/acorn").is_some() && load("phosphor/yin-yang").is_some());
         assert!(load("phosphor/nothing").is_none() && load("phosphor/").is_none());
         assert!(load("icons/folder-open.svg").is_some());
+    }
+
+    #[test]
+    fn every_icon_named_in_the_code_exists() {
+        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut found = 0;
+        while let Some(folder) = folders.pop() {
+            for path in fs::read_dir(folder).unwrap().map(|it| it.unwrap().path()) {
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|it| it == "rs") {
+                    let code = fs::read_to_string(path).unwrap();
+                    let texts = code.split('"');
+                    for icon in texts.filter(|it| it.starts_with("icons/") && it.ends_with(".svg"))
+                    {
+                        assert!(Assets.load(icon).ok().flatten().is_some(), "{icon}");
+                        found += 1;
+                    }
+                }
+            }
+        }
+        assert!(found > 10);
     }
 
     #[test]

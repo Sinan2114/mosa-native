@@ -2,10 +2,11 @@ mod cover;
 mod create;
 mod edit;
 mod image;
+mod line;
 mod style;
 mod trash;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -28,6 +29,7 @@ pub use create::{
 };
 pub use edit::{Crop, Edit};
 pub use image::{Image, Stamp, is_image};
+pub use line::{Arrow, Bend, End, Line, LineChange, Weight};
 use style::read_color;
 pub use style::{Style, parse_color, write_color};
 pub use trash::{
@@ -189,6 +191,7 @@ pub enum Error {
     DamagedTrash(String),
     Changed,
     Moved(String),
+    LineMoved,
     NotText,
     BadName,
     Taken,
@@ -204,6 +207,9 @@ impl fmt::Display for Error {
             Error::Changed => write!(f, "the file was changed by another program"),
             Error::Moved(name) => {
                 write!(f, "{name} was changed or deleted by another program")
+            }
+            Error::LineMoved => {
+                write!(f, "the line was changed or deleted by another program")
             }
             Error::NotText => write!(f, "the file is not UTF-8 text"),
             Error::BadName => write!(
@@ -227,7 +233,26 @@ impl From<io::Error> for Error {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Contents {
+    pub cards: Vec<Card>,
+    pub lines: Vec<Line>,
+}
+
+impl From<Vec<Card>> for Contents {
+    fn from(cards: Vec<Card>) -> Self {
+        Self {
+            cards,
+            lines: Vec::new(),
+        }
+    }
+}
+
 pub fn read(dir: &Path) -> Result<Vec<Card>, Error> {
+    open(dir).map(|contents| contents.cards)
+}
+
+pub fn open(dir: &Path) -> Result<Contents, Error> {
     let layout = Layout::read(dir)?;
     let mut order = HashMap::new();
     for (index, entry) in layout.cards().iter().enumerate() {
@@ -260,7 +285,9 @@ pub fn read(dir: &Path) -> Result<Vec<Card>, Error> {
         found.push((index, card));
     }
     found.sort_by(|(a, left), (b, right)| a.cmp(b).then_with(|| left.name.cmp(&right.name)));
-    Ok(found.into_iter().map(|(_, card)| card).collect())
+    let cards: Vec<_> = found.into_iter().map(|(_, card)| card).collect();
+    let lines = layout.lines(&cards);
+    Ok(Contents { cards, lines })
 }
 
 pub fn save_moves(dir: &Path, moves: &[Move]) -> Result<(), Error> {
@@ -272,9 +299,19 @@ pub fn save_moves(dir: &Path, moves: &[Move]) -> Result<(), Error> {
 }
 
 pub fn shift(dir: &Path, shifts: &[Shift]) -> Result<(), Error> {
+    change(dir, shifts, &[])
+}
+
+pub fn change(dir: &Path, shifts: &[Shift], lines: &[LineChange]) -> Result<(), Error> {
+    if shifts.is_empty() && lines.is_empty() {
+        return Ok(());
+    }
     let mut layout = Layout::read(dir)?;
     for shift in shifts {
         layout.shift(dir, shift)?;
+    }
+    for line in lines {
+        layout.change_line(dir, line)?;
     }
     layout.write(dir)
 }
@@ -436,6 +473,61 @@ impl Layout {
             .get("cards")
             .and_then(Value::as_array)
             .map_or(&[], Vec::as_slice)
+    }
+
+    fn lines(&self, cards: &[Card]) -> Vec<Line> {
+        let names: HashMap<_, _> = cards
+            .iter()
+            .map(|card| (normalized(&card.name), &card.name))
+            .collect();
+        let mut ids = HashSet::new();
+        let entries = self.root.get("lines").and_then(Value::as_array);
+        let lines = entries.into_iter().flatten().filter_map(Line::read);
+        lines
+            .filter_map(|mut line| {
+                for end in line.ends_mut() {
+                    if let End::Card(card) | End::Pin { card, .. } = end {
+                        *card = (*names.get(&normalized(card))?).clone();
+                    }
+                }
+                ids.insert(line.id.clone()).then_some(line)
+            })
+            .collect()
+    }
+
+    fn change_line(&mut self, dir: &Path, change: &LineChange) -> Result<(), Error> {
+        let mut ends = change.to.iter().flat_map(Line::ends);
+        let gone = ends.find_map(|end| end.card().filter(|card| !dir.join(card).exists()));
+        if let Some(card) = gone {
+            return Err(Error::Moved(card.into()));
+        }
+        let lines = self.root.entry("lines").or_insert_with(|| json!([]));
+        let lines = lines
+            .as_array_mut()
+            .ok_or_else(|| Error::Damaged("\"lines\" is not a list".into()))?;
+        let is_it = |line: &Value| line.get("id").and_then(Value::as_str) == Some(change.id());
+        let index = lines.iter().position(is_it);
+        match (&change.from, &change.to, index) {
+            (None, Some(to), None) => lines.push(to.entry().into()),
+            (Some(from), None, Some(index)) => {
+                let shown = Line::read(&lines[index]).ok_or(Error::LineMoved)?;
+                if shown.values() != from.values() {
+                    return Err(Error::LineMoved);
+                }
+                lines.remove(index);
+            }
+            (Some(from), Some(to), Some(index)) => {
+                let entry = lines[index].as_object_mut().ok_or(Error::LineMoved)?;
+                if !from.change(to, entry) {
+                    return Err(Error::LineMoved);
+                }
+            }
+            _ => return Err(Error::LineMoved),
+        }
+        if lines.is_empty() {
+            self.root.shift_remove("lines");
+        }
+        Ok(())
     }
 
     fn entry(&mut self, dir: &Path, name: &str) -> Option<&mut Map<String, Value>> {

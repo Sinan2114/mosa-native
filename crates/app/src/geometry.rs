@@ -10,6 +10,17 @@ pub struct Spot {
 }
 
 impl Spot {
+    pub fn distance(self, other: Spot) -> f64 {
+        (self.x - other.x).hypot(self.y - other.y)
+    }
+
+    pub fn toward(self, other: Spot, share: f64) -> Spot {
+        Spot {
+            x: self.x + (other.x - self.x) * share,
+            y: self.y + (other.y - self.y) * share,
+        }
+    }
+
     pub fn moved(self, dx: f64, dy: f64) -> Self {
         if (dx, dy) == (0.0, 0.0) {
             return self;

@@ -10,7 +10,7 @@ account, no database, no cloud.
 
 > **Status:** early. You can open a board and the boards inside it, move, resize, create
 > and delete cards, add images and GIFs, see them large, edit notes, use colors
-> and headings, and give boards an icon or a cover.
+> and headings, join cards with lines, and give boards an icon or a cover.
 
 ## Download
 
@@ -35,17 +35,17 @@ Windows.
 - Move notes with the mouse and edit their text.
 - Keep everything in place after closing the app.
 
-Nested boards and images came after. Lines and columns come later.
+Nested boards, images and lines came after. Columns come later.
 
 ## How ideas are stored
 
-A board is a folder. Each Markdown file in it is a note, and each image is a card. Positions are saved in a
-`board.json` file next to them. A folder inside a board is another board, with the name of the
+A board is a folder. Each Markdown file in it is a note, and each image is a card. Positions and lines are saved
+in a `board.json` file next to them. A folder inside a board is another board, with the name of the
 folder.
 
 ```text
 Ideas/
-├── board.json      where each card is
+├── board.json      where each card is, and the lines
 ├── Note.md         a note
 ├── photo.jpg       an image
 └── StoryBoard/     another board
@@ -99,16 +99,16 @@ On a board:
 | Wheel                            | Moves around the board                      |
 | `Ctrl` + wheel                   | Zooms at the cursor                         |
 | Drag a card                      | Moves it, or all the selected ones          |
-| Drag Note or Board from the left | Creates it where it is dropped              |
-| Click Note or Board              | Creates it in the middle of the view        |
+| Drag a tool from the left        | Creates a note, line or board there         |
+| Click a tool                     | Creates it in the middle of the view        |
 | Click the dots under Board       | Offers a color swatch and a heading         |
 | Click Add image                  | Chooses images from the computer            |
 | Drop image files on the board    | Adds them where they are dropped            |
 | `Ctrl` + `V`                     | Adds the copied image, or image files       |
 | Click a card                     | Selects it                                  |
 | `Shift` + click a card           | Adds it to the selection, or takes it off   |
-| Drag on an empty spot            | Selects the cards that the box touches      |
-| `Ctrl` + `A`                     | Selects every card                          |
+| Drag on an empty spot            | Selects what the box touches                |
+| `Ctrl` + `A`                     | Selects every card and line                 |
 | `Escape`, or click an empty spot | Clears the selection                        |
 | Arrow keys, `Shift` for more     | Move the selected cards                     |
 | Drag the edge of a card          | Changes its size and saves it               |
@@ -116,6 +116,12 @@ On a board:
 | `Ctrl` + `Z`                     | Undoes the last change                      |
 | `Ctrl` + `Shift` + `Z`, or `Y`   | Repeats what was undone                     |
 | Click a selected board's name    | Renames it and its folder                   |
+| Drag the dot of a selected card  | Draws a line to where it is dropped         |
+| Click a line                     | Selects it, with its tools at the left      |
+| Drag a line                      | Moves it with its cards                     |
+| Drag the middle dot of a line    | Curves it. A double click makes it straight |
+| Drag an end of a line            | Takes it to another card or empty spot      |
+| Click a selected line's label    | Edits it. `Shift` + `Enter` adds a line     |
 | Double click a note              | Edits its text                              |
 | Double click a swatch            | Changes its color                           |
 | Double click a board             | Opens it                                    |
@@ -163,7 +169,7 @@ position, or to Home if that board no longer exists. **Delete forever** and **Em
 first. Deleted cards are kept in the `.trash` folder of the project.
 
 Undo and redo cover creating, deleting, moving, resizing, renaming, changing colors, styles,
-icons or covers and editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
+icons, covers or lines and editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
 program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
 the board is open. While you edit a note, the shortcuts act on its text.
 
@@ -187,6 +193,12 @@ A heading is a note with large text and no card behind it, to name an area of th
 into a heading only adds `"style": "heading"` to `board.json`: its text, color and size are kept for when
 it comes back. A swatch shows a
 color and its hex code, which is the text of its `.md` file. A note with a style that this app does not know is shown as a normal note.
+
+A line follows its cards. Drop an end on a card to join it to the whole card, or hold it still for half a
+second first to pin it to that point. Dropped anywhere else, it stays loose on the board. A line can have a
+color, an arrow on either end, three widths, dashes and a label. **Lock Position**, behind the dots, keeps it
+from being moved or curved by mistake. When a card is deleted, its lines stay in the same place with a loose
+end, and undo joins them again. A line to a card that does not exist is not shown, but stays in `board.json`.
 
 A note is saved when you pause typing and when you stop editing. If another program changed
 its file in the meantime, the app asks which version to keep.

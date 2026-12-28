@@ -1,11 +1,13 @@
+mod lines;
+
 use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use board::{
-    Board, Card, Content, Cover, CoverFile, Edit, Error, Height, Image, Move, Place, Removed,
-    Style, Trashed,
+    Board, Card, Content, Contents, Cover, CoverFile, Edit, Error, Height, Image, LineChange, Move,
+    Place, Removed, Style, Trashed,
 };
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
@@ -14,6 +16,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use self::lines::{Labeling, LineDrag, Target};
 use crate::boards::is_missing;
 use crate::editor::Editor;
 use crate::format::{Format, Line};
@@ -65,6 +68,8 @@ const EDGE: Pixels = px(6.);
 const GRIP_SIZE: f64 = 14.0;
 const MIN_GRIP: Pixels = px(10.);
 const GRIP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round"><path d="M11 3 3 11M11 7 7 11"/></svg>"##;
+const LINE_HALF: f64 = 60.0;
+const LINE_DRAFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><path d="M0 120 114 6" stroke="#000" stroke-width="2"/><path d="M120 0 116 11 109 4z"/></svg>"##;
 const VIEW_MARGIN: f64 = 200.0;
 const NUDGE: f64 = 5.0;
 const BIG_NUDGE: f64 = 20.0;
@@ -312,7 +317,13 @@ pub struct Crumb {
 
 type Covering = Vec<(Covered, Result<Option<Cover>, Error>)>;
 
-type Restoring = (Vec<(Gone, Result<String, Error>)>, Result<Vec<Card>, Error>);
+type Trashing = (Vec<(String, Result<Removed, Error>)>, Result<(), Error>);
+
+type Restoring = (
+    Vec<(Gone, Result<String, Error>)>,
+    (Vec<LineChange>, Result<(), Error>),
+    Result<Vec<Card>, Error>,
+);
 
 enum Source {
     File(PathBuf),
@@ -336,16 +347,20 @@ impl Source {
 
 struct Drag {
     from: Spot,
+    pressed_at: Point<Pixels>,
     cursor: Point<Pixels>,
     adds: bool,
+    is_moving: bool,
     action: Action,
 }
 
 enum Action {
     Move {
-        pressed: usize,
+        pressed: Pressed,
         started_at: Vec<(usize, Spot)>,
+        lines: Vec<board::Line>,
     },
+    Line(LineDrag),
     Resize {
         index: usize,
         side: Side,
@@ -355,7 +370,13 @@ enum Action {
     },
     Select {
         before: HashSet<String>,
+        lines_before: HashSet<String>,
     },
+}
+
+enum Pressed {
+    Card(usize),
+    Line(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -384,6 +405,12 @@ pub struct Canvas {
     focus: FocusHandle,
     folder: PathBuf,
     cards: Vec<Placed>,
+    lines: Vec<board::Line>,
+    label_areas: HashMap<String, Area>,
+    selected_lines: HashSet<String>,
+    pointed: Option<Target>,
+    hold: Option<Task<()>>,
+    labeling: Option<Labeling>,
     view: View,
     bounds: Bounds<Pixels>,
     drag: Option<Drag>,
@@ -406,12 +433,13 @@ impl Canvas {
     pub fn new(
         root: PathBuf,
         folder: PathBuf,
-        cards: Vec<Card>,
+        contents: impl Into<Contents>,
         saver: Entity<Saver>,
         images: Entity<Images>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Contents { cards, lines } = contents.into();
         let view = View::around(
             cards
                 .iter()
@@ -428,6 +456,12 @@ impl Canvas {
             focus: cx.focus_handle(),
             folder,
             cards,
+            lines,
+            label_areas: HashMap::new(),
+            selected_lines: HashSet::new(),
+            pointed: None,
+            hold: None,
+            labeling: None,
             view,
             bounds: Bounds::default(),
             drag: None,
@@ -451,7 +485,12 @@ impl Canvas {
         self.waits_for_new = false;
         self.drop_drag(window, cx);
         self.stop_editing(window, cx);
+        self.clear_selection();
+    }
+
+    fn clear_selection(&mut self) {
         self.selected.clear();
+        self.selected_lines.clear();
     }
 
     pub fn finish_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -483,7 +522,8 @@ impl Canvas {
     }
 
     pub fn areas(&self) -> Vec<Area> {
-        self.cards.iter().map(Placed::drawn_area).collect()
+        let cards = self.cards.iter().map(Placed::drawn_area);
+        cards.chain(self.line_areas()).collect()
     }
 
     pub fn look_from(&mut self, view: View, cx: &mut Context<Self>) {
@@ -540,6 +580,9 @@ impl Canvas {
     }
 
     pub fn card_tools(&self, cx: &App) -> Option<CardTools> {
+        if self.selected.is_empty() {
+            return self.line_tools();
+        }
         let mut colored = self.selected_cards().filter(|card| card.takes_color());
         let first = colored.next();
         let color = first.and_then(|card| card.place.color);
@@ -549,6 +592,7 @@ impl Canvas {
         let look = look.filter(|_| self.board_choice().is_some());
         let board_icon = look.map(|look| look.glyph.clone());
         (first.is_some() || convert.is_some()).then(|| CardTools {
+            line: None,
             takes_color: first.is_some(),
             convert,
             color: color.filter(|_| is_same),
@@ -675,6 +719,10 @@ impl Canvas {
     }
 
     pub fn recolor(&mut self, color: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.is_empty() {
+            self.change_selected_lines(|line| line.color = color, window, cx);
+            return;
+        }
         let takes_it = |card: &&Placed| card.takes_color();
         let names = self.selected_cards().filter(takes_it);
         let names = names.map(|card| card.name.clone()).collect();
@@ -704,7 +752,7 @@ impl Canvas {
             }
         }
         if !moved.is_empty() {
-            self.put_back(moved, None, window, cx);
+            self.put_back(moved, Vec::new(), None, window, cx);
         }
         cx.notify();
     }
@@ -743,14 +791,18 @@ impl Canvas {
             return;
         }
         self.leave(window, cx);
-        self.waits_for_new = true;
         let spot = self.view.to_canvas(self.on_canvas(at));
+        if kind == Kind::Line {
+            self.add_line(spot, window, cx);
+            return;
+        }
+        self.waits_for_new = true;
         let (left, top) = drop_offset(kind);
         let x = (spot.x - left).round() as i64;
         let y = (spot.y - top).round() as i64;
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let work = move || match kind {
-            Kind::Note => board::create_note(&folder, x, y),
+            Kind::Note | Kind::Line => board::create_note(&folder, x, y),
             Kind::Board => board::create_board(&folder, x, y),
             Kind::Swatch => board::create_swatch(&folder, x, y),
             Kind::Heading => board::create_heading(&folder, x, y),
@@ -759,7 +811,7 @@ impl Canvas {
             let _ = this.update(cx, |this, cx| {
                 let step = match created {
                     Ok(card) => {
-                        let step = Step::Trash(vec![card.name.clone()]);
+                        let step = Step::Trash(vec![card.name.clone()], Vec::new());
                         this.created(card, window, cx);
                         Some(step)
                     }
@@ -863,7 +915,7 @@ impl Canvas {
                 if !problems.is_empty() {
                     this.warn(problems.join("\n"), cx);
                 }
-                let step = (!names.is_empty()).then_some(Step::Trash(names));
+                let step = (!names.is_empty()).then_some(Step::Trash(names, Vec::new()));
                 this.finish(None, step, window, cx);
             });
         };
@@ -891,6 +943,7 @@ impl Canvas {
 
     fn select_only(&mut self, index: usize) {
         self.selected = HashSet::from([self.cards[index].name.clone()]);
+        self.selected_lines.clear();
     }
 
     pub fn warn(&mut self, notice: String, cx: &mut Context<Self>) {
@@ -911,9 +964,20 @@ impl Canvas {
         }
     }
 
-    pub fn refresh(&mut self, mut cards: Vec<Card>, window: &Window, cx: &mut Context<Self>) {
+    pub fn refresh(
+        &mut self,
+        contents: impl Into<Contents>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Contents { mut cards, lines } = contents.into();
         let held = self.held(cx);
-        self.is_behind = !held.is_empty();
+        let lines = if self.holds_lines() {
+            self.lines.clone()
+        } else {
+            lines
+        };
+        self.is_behind = !held.is_empty() || self.holds_lines();
         let places: Vec<_> = cards.iter().map(Place::of).collect();
         let spots: HashMap<_, _> = self.cards.iter().map(|c| (&c.name, c.spot)).collect();
         for card in &mut cards {
@@ -924,7 +988,7 @@ impl Canvas {
         for (card, place) in cards.iter_mut().zip(places) {
             card.place = place;
         }
-        if held.is_empty() && self.shows(&mut cards) {
+        if held.is_empty() && self.shows(&mut cards) && self.lines == lines {
             return;
         }
         let names: Vec<_> = self.cards.iter().map(|card| card.name.clone()).collect();
@@ -938,9 +1002,12 @@ impl Canvas {
             }
         }
         self.cards = cards;
+        self.lines = lines;
         self.follow_cards(&names);
         self.selected
             .retain(|name| self.cards.iter().any(|card| card.name == *name));
+        self.selected_lines
+            .retain(|id| self.lines.iter().any(|line| line.id == *id));
         self.follow_cursor();
         cx.notify();
     }
@@ -957,7 +1024,7 @@ impl Canvas {
         let mut held: Vec<_> = match self.drag.as_ref().map(|drag| &drag.action) {
             Some(Action::Move { started_at, .. }) => started_at.iter().map(|(i, _)| *i).collect(),
             Some(Action::Resize { index, .. }) => vec![*index],
-            Some(Action::Select { .. }) | None => Vec::new(),
+            Some(Action::Line(_) | Action::Select { .. }) | None => Vec::new(),
         };
         held.extend(self.editing.as_ref().map(|editing| editing.index));
         held.extend(self.naming.as_ref().map(|naming| naming.index));
@@ -979,12 +1046,15 @@ impl Canvas {
             Some(Action::Move {
                 pressed,
                 started_at,
+                ..
             }) => {
-                follow(pressed);
+                if let Pressed::Card(index) = pressed {
+                    follow(index);
+                }
                 started_at.iter_mut().for_each(|(index, _)| follow(index));
             }
             Some(Action::Resize { index, .. }) => follow(index),
-            Some(Action::Select { .. }) | None => {}
+            Some(Action::Line(_) | Action::Select { .. }) | None => {}
         }
         if let Some(editing) = &mut self.editing {
             follow(&mut editing.index);
@@ -999,7 +1069,10 @@ impl Canvas {
     }
 
     fn is_occupied(&self) -> bool {
-        self.editing.is_some() || self.opening.is_some() || self.naming.is_some()
+        self.editing.is_some()
+            || self.opening.is_some()
+            || self.naming.is_some()
+            || self.labeling.is_some()
     }
 
     pub fn folder_moved(&mut self, folder: &Path) {
@@ -1150,6 +1223,7 @@ impl Canvas {
         match key.as_str() {
             "a" if *modifiers == secondary => {
                 self.selected = self.cards.iter().map(|card| card.name.clone()).collect();
+                self.selected_lines = self.shown_lines().map(|line| line.id.clone()).collect();
                 cx.notify();
             }
             "v" if *modifiers == secondary => self.paste(window, cx),
@@ -1172,7 +1246,7 @@ impl Canvas {
             "delete" | "backspace" => self.trash_selected(window, cx),
             "escape" => {
                 self.drop_drag(window, cx);
-                self.selected.clear();
+                self.clear_selection();
                 cx.notify();
             }
             _ => {}
@@ -1183,14 +1257,9 @@ impl Canvas {
         if self.drag.is_some() {
             return;
         }
-        let mut moved = Vec::new();
-        for (index, spot) in self.selected_spots() {
-            self.cards[index].spot = spot.moved(dx, dy);
-            moved.push(self.save_card(index, spot, None, None, window, cx));
-        }
-        if !moved.is_empty() {
-            self.history.record(Step::Move(moved));
-        }
+        let (spots, lines) = (self.selected_spots(), self.loose_lines());
+        self.move_all(&spots, &lines, dx, dy);
+        self.save_all(spots, lines, window, cx);
         cx.notify();
     }
 
@@ -1204,17 +1273,17 @@ impl Canvas {
         };
         self.notice = None;
         match step {
-            Step::Move(moved) => self.put_back(moved, Some(way), window, cx),
+            Step::Move(moved, lines) => self.put_back(moved, lines, Some(way), window, cx),
             Step::Rename { from, to } => self.send_name(from, to, Some(way), window, cx),
             Step::Swatch(dyed) => self.dye(dyed, Some(way), window, cx),
             Step::Cover(covered) => {
                 self.cover(|it| Ok(cover_back(it, covered)), Some(way), window, cx)
             }
-            Step::Trash(names) if self.has_conflict(&names, cx) => {
-                self.history.keep(way, Step::Trash(names));
+            Step::Trash(names, lines) if self.has_conflict(&names, cx) => {
+                self.history.keep(way, Step::Trash(names, lines));
             }
-            Step::Trash(names) => self.trash(names, Some(way), window, cx),
-            Step::Restore(gone) => self.bring_back(gone, way, window, cx),
+            Step::Trash(names, lines) => self.trash(names, lines, Some(way), window, cx),
+            Step::Restore(gone, lines) => self.bring_back(gone, lines, way, window, cx),
         }
         cx.notify();
     }
@@ -1236,6 +1305,7 @@ impl Canvas {
     fn put_back(
         &mut self,
         moved: Vec<Moved>,
+        lines: Vec<LineChange>,
         way: Option<Way>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1245,18 +1315,27 @@ impl Canvas {
                 card.sit(to);
             }
         }
+        for LineChange { from, to } in &lines {
+            self.show_line(from.as_ref(), to.as_ref());
+        }
         let shifts: Vec<_> = moved.iter().map(Moved::shift).collect();
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
-        let work = move || board::shift(&folder, &shifts);
+        let changes = lines.clone();
+        let work = move || board::change(&folder, &shifts, &changes);
         let done = move |result: Result<(), Error>, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
                 let step = match result {
-                    Ok(()) => Some(Step::Move(moved.into_iter().map(Moved::back).collect())),
+                    Ok(()) => Some(Step::Move(
+                        moved.into_iter().map(Moved::back).collect(),
+                        lines.into_iter().map(LineChange::back).collect(),
+                    )),
                     Err(error) => {
                         this.refuse(&moved);
+                        this.refuse_lines(&lines);
                         let verb = match way {
                             Some(Way::Undo) => "undo",
                             Some(Way::Redo) => "redo",
+                            None if moved.is_empty() => "change the line",
                             None => "change the card",
                         };
                         this.warn(format!("Couldn't {verb}: {error}"), cx);
@@ -1410,8 +1489,11 @@ impl Canvas {
         };
         let chosen = self.cards.iter().filter(is_chosen);
         let names: Vec<_> = chosen.map(|card| card.name.clone()).collect();
-        if !names.is_empty() && !self.has_conflict(&names, cx) {
-            self.trash(names, None, window, cx);
+        if names.is_empty() {
+            self.delete_lines(window, cx);
+        } else if !self.has_conflict(&names, cx) {
+            let lines = self.selected_lines.iter().cloned().collect();
+            self.trash(names, lines, None, window, cx);
         }
         cx.notify();
     }
@@ -1429,10 +1511,15 @@ impl Canvas {
     fn trash(
         &mut self,
         names: Vec<String>,
+        lines: Vec<String>,
         way: Option<Way>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let lines = self.let_go(&names, &lines);
+        for LineChange { from, to } in &lines {
+            self.show_line(from.as_ref(), to.as_ref());
+        }
         let mut cards = Vec::new();
         for name in &names {
             self.selected.remove(name);
@@ -1445,17 +1532,27 @@ impl Canvas {
             .iter()
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
+        let changes = lines.clone();
+        let mut board = root.clone();
+        board.extend(&path);
         let work = move || {
+            let loosened = board::change(&board, &[], &changes);
             let trash = |name: String| {
                 let removed = board::trash(&root, &path, &name);
                 (name, removed)
             };
-            names.into_iter().map(trash).collect::<Vec<_>>()
+            let trashed = names.into_iter().map(trash).collect::<Vec<_>>();
+            (trashed, loosened)
         };
-        let done = move |trashed: Vec<(String, Result<Removed, Error>)>,
-                         window: &mut Window,
-                         cx: &mut App| {
+        let done = move |(trashed, loosened): Trashing, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
+                let mut back = lines;
+                if let Err(error) = loosened {
+                    this.refuse_lines(&back);
+                    back.clear();
+                    this.warn(format!("Couldn't change the lines: {error}"), cx);
+                }
+                let back = back.into_iter().map(LineChange::back).collect::<Vec<_>>();
                 let mut gone = Vec::new();
                 for ((name, removed), card) in trashed.into_iter().zip(cards) {
                     match removed {
@@ -1474,7 +1571,8 @@ impl Canvas {
                         }
                     }
                 }
-                let step = (!gone.is_empty()).then_some(Step::Restore(gone));
+                let has_step = !gone.is_empty() || !back.is_empty();
+                let step = has_step.then_some(Step::Restore(gone, back));
                 this.finish(way, step, window, cx);
             });
         };
@@ -1486,6 +1584,7 @@ impl Canvas {
     fn bring_back(
         &mut self,
         gone: Vec<Gone>,
+        mut lines: Vec<LineChange>,
         way: Way,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1497,9 +1596,30 @@ impl Canvas {
                 (gone, restored.map(|restored| restored.name))
             };
             let restored: Vec<_> = gone.into_iter().rev().map(restore).collect();
-            (restored, board::read(&folder))
+            for (Gone { name, .. }, restored) in &restored {
+                if let Ok(new_name) = restored {
+                    lines
+                        .iter_mut()
+                        .for_each(|line| line.rename(name, new_name));
+                }
+            }
+            let joined = if board::change(&folder, &[], &lines).is_ok() {
+                (lines, Ok(()))
+            } else {
+                let mut result = Ok(());
+                lines.retain(|line| {
+                    let one = board::change(&folder, &[], std::slice::from_ref(line));
+                    let is_done = one.is_ok();
+                    result = mem::replace(&mut result, Ok(())).and(one);
+                    is_done
+                });
+                (lines, result)
+            };
+            (restored, joined, board::read(&folder))
         };
-        let done = move |(restored, cards): Restoring, window: &mut Window, cx: &mut App| {
+        let done = move |(restored, (lines, joined), cards): Restoring,
+                         window: &mut Window,
+                         cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
                 if this.drag.is_some() || this.is_occupied() {
                     this.drop_drag(window, cx);
@@ -1530,7 +1650,16 @@ impl Canvas {
                     Ok(cards) => this.show_again(cards, &spots),
                     Err(error) => this.warn(format!("Couldn't read the board: {error}"), cx),
                 }
-                let step = (!names.is_empty()).then_some(Step::Trash(names));
+                for LineChange { from, to } in &lines {
+                    this.show_line(from.as_ref(), to.as_ref());
+                }
+                if let Err(error) = joined {
+                    this.warn(format!("Couldn't restore a line: {error}"), cx);
+                }
+                let deleted = lines.iter().filter(|line| line.from.is_none());
+                let deleted: Vec<_> = deleted.map(|line| line.id().to_string()).collect();
+                let has_step = !names.is_empty() || !deleted.is_empty();
+                let step = has_step.then_some(Step::Trash(names, deleted));
                 this.finish(Some(way), step, window, cx);
             });
         };
@@ -1621,6 +1750,8 @@ impl Canvas {
             card.text = name.clone();
         }
         if name != from {
+            let ends = self.lines.iter_mut().flat_map(board::Line::ends_mut);
+            ends.for_each(|end| end.rename(from, &name));
             self.saver
                 .update(cx, |saver, _| saver.renamed(&self.folder, from, &name));
             if self.selected.remove(from) {
@@ -1765,7 +1896,7 @@ impl Canvas {
         editor.update(cx, |editor, cx| editor.grow(cx));
         let spot = self.cards[index].spot;
         let moved = self.save_card(index, spot, None, Some(Height::Auto), window, cx);
-        self.history.record(Step::Move(vec![moved]));
+        self.history.record(Step::Move(vec![moved], Vec::new()));
         cx.notify();
         true
     }
@@ -1780,6 +1911,7 @@ impl Canvas {
             self.rename(index, &typed, window, cx);
             self.focus.focus(window, cx);
         }
+        self.stop_labeling(window, cx);
         if let Some(Editing { index, editor, .. }) = self.editing.take() {
             editor.update(cx, |editor, cx| editor.save(window, cx));
             self.cards[index].set_text(editor.read(cx).text(cx));
@@ -1862,6 +1994,10 @@ impl Canvas {
             .absolute()
             .bottom_0()
             .w_full()
+            .map(|mut messages| {
+                messages.interactivity().block_mouse_except_scroll();
+                messages
+            })
             .children(conflict)
             .children(
                 [problem, self.trouble.clone(), self.notice.clone()]
@@ -1908,8 +2044,9 @@ impl Canvas {
 
     fn grab(&mut self, index: usize, event: &MouseDownEvent) {
         let action = Action::Move {
-            pressed: index,
+            pressed: Pressed::Card(index),
             started_at: self.selected_spots(),
+            lines: self.loose_lines(),
         };
         self.start_drag(event, action);
     }
@@ -1942,6 +2079,8 @@ impl Canvas {
     fn start_drag(&mut self, event: &MouseDownEvent, action: Action) {
         self.drag = Some(Drag {
             from: self.view.to_canvas(self.on_canvas(event.position)),
+            pressed_at: event.position,
+            is_moving: false,
             cursor: event.position,
             adds: adds_to_selection(event),
             action,
@@ -1951,10 +2090,13 @@ impl Canvas {
     fn press_empty(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_editing(window, cx);
         if !adds_to_selection(event) {
-            self.selected.clear();
+            self.clear_selection();
         }
-        let before = self.selected.clone();
-        self.start_drag(event, Action::Select { before });
+        let action = Action::Select {
+            before: self.selected.clone(),
+            lines_before: self.selected_lines.clone(),
+        };
+        self.start_drag(event, action);
     }
 
     fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1963,22 +2105,36 @@ impl Canvas {
         {
             drag.cursor = position;
             self.follow_cursor();
+            self.wait_to_pin(cx);
             cx.notify();
         }
     }
 
     fn follow_cursor(&mut self) {
+        let Some(drag) = &mut self.drag else {
+            return;
+        };
+        let distance = (drag.cursor - drag.pressed_at).magnitude();
+        drag.is_moving |= distance > CLICK_DISTANCE || !drag.action.waits();
+        if !drag.is_moving {
+            return;
+        }
         let Some(drag) = &self.drag else {
             return;
         };
         let cursor = self.view.to_canvas(self.on_canvas(drag.cursor));
         match &drag.action {
-            Action::Move { started_at, .. } => {
+            Action::Move {
+                started_at, lines, ..
+            } => {
                 let dx = (cursor.x - drag.from.x).round();
                 let dy = (cursor.y - drag.from.y).round();
-                for (index, spot) in started_at {
-                    self.cards[*index].spot = spot.moved(dx, dy);
-                }
+                let (spots, lines) = (started_at.clone(), lines.clone());
+                self.move_all(&spots, &lines, dx, dy);
+            }
+            Action::Line(line) => {
+                let (line, tip) = (line.clone(), line.tip(cursor, drag.from));
+                self.pull_line(&line, tip);
             }
             Action::Resize {
                 index,
@@ -2013,8 +2169,16 @@ impl Canvas {
                     card.height = resized(*drawn_height, by, MIN_HEIGHT).or(*height);
                 }
             }
-            Action::Select { before } => {
+            Action::Select {
+                before,
+                lines_before,
+            } => {
                 let area = Area::between(drag.from, cursor);
+                self.selected_lines = self
+                    .shown_lines()
+                    .filter(|line| lines_before.contains(&line.id) || self.is_touched(line, &area))
+                    .map(|line| line.id.clone())
+                    .collect();
                 self.selected = self
                     .cards
                     .iter()
@@ -2031,11 +2195,21 @@ impl Canvas {
         };
         self.release(cx);
         cx.notify();
-        let (pressed, started_at) = match drag.action {
+        let (pressed, started_at, lines) = match drag.action {
             Action::Move {
                 pressed,
                 started_at,
-            } => (pressed, started_at),
+                lines,
+            } => (pressed, started_at, lines),
+            Action::Line(line) => {
+                self.hold = None;
+                if drag.is_moving {
+                    self.drop_line(line, window, cx);
+                } else if line.edits_label {
+                    self.start_labeling(line.line.id, window, cx);
+                }
+                return;
+            }
             Action::Resize {
                 index,
                 width,
@@ -2048,7 +2222,7 @@ impl Canvas {
                 if new_width.is_some() || new_height.is_some() {
                     let fixed = new_height.map(|height| Height::Fixed(height as i64));
                     let moved = self.save_card(index, card.spot, new_width, fixed, window, cx);
-                    self.history.record(Step::Move(vec![moved]));
+                    self.history.record(Step::Move(vec![moved], Vec::new()));
                 }
                 return;
             }
@@ -2057,21 +2231,63 @@ impl Canvas {
         let is_still = started_at
             .iter()
             .all(|(index, spot)| self.cards[*index].spot == *spot);
-        if is_still {
-            if !drag.adds {
-                self.select_only(pressed);
+        if is_still && lines.iter().all(|line| self.lines.contains(line)) {
+            match pressed {
+                _ if drag.adds => {}
+                Pressed::Card(index) => self.select_only(index),
+                Pressed::Line(id) => self.select_only_line(id),
             }
             return;
         }
-        let mut moved = Vec::new();
-        for (index, spot) in started_at {
-            moved.push(self.save_card(index, spot, None, None, window, cx));
+        self.save_all(started_at, lines, window, cx);
+    }
+
+    fn move_all(&mut self, spots: &[(usize, Spot)], lines: &[board::Line], dx: f64, dy: f64) {
+        for (index, spot) in spots {
+            self.cards[*index].spot = spot.moved(dx, dy);
         }
-        self.history.record(Step::Move(moved));
+        self.move_lines(lines, dx, dy);
+    }
+
+    fn save_all(
+        &mut self,
+        spots: Vec<(usize, Spot)>,
+        lines: Vec<board::Line>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lines = self.changes_since(lines);
+        if lines.is_empty() {
+            let save = |(index, spot)| self.save_card(index, spot, None, None, window, cx);
+            let moved: Vec<_> = spots.into_iter().map(save).collect();
+            if !moved.is_empty() {
+                self.history.record(Step::Move(moved, Vec::new()));
+            }
+            return;
+        }
+        let moved = spots.into_iter().map(|(index, spot)| {
+            let card = &self.cards[index];
+            let (from, mut to) = (card.seat(), card.seat());
+            to.place.position = Some((to.spot.x, to.spot.y));
+            Moved {
+                name: card.name.clone(),
+                from: Seat { spot, ..from },
+                to,
+            }
+        });
+        let moved = moved.collect();
+        self.put_back(moved, lines, None, window, cx);
     }
 
     fn listen_to_mouse(this: &Entity<Self>, over: Hitbox, window: &mut Window) {
-        let entity = this.clone();
+        let (entity, over_lines) = (this.clone(), over.clone());
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            let is_press = phase == DispatchPhase::Capture && event.button == MouseButton::Left;
+            if is_press && over_lines.is_hovered(window) {
+                entity.update(cx, |this, cx| this.press_line(event, window, cx));
+            }
+        });
+        let (entity, over_lines) = (this.clone(), over.clone());
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
                 entity.update(cx, |this, cx| {
@@ -2079,6 +2295,7 @@ impl Canvas {
                         this.drag_to(event.position, cx);
                     } else {
                         this.drop_drag(window, cx);
+                        this.point_at(over_lines.is_hovered(window), event.position, cx);
                     }
                 });
             }
@@ -2648,6 +2865,7 @@ impl Preview {
 fn drop_offset(kind: Kind) -> (f64, f64) {
     match kind {
         Kind::Note => NOTE_DROP_OFFSET,
+        Kind::Line => (LINE_HALF, LINE_HALF),
         Kind::Board => BOARD_DROP_OFFSET,
         Kind::Swatch => SWATCH_DROP_OFFSET,
         Kind::Heading => HEADING_DROP_OFFSET,
@@ -2655,8 +2873,17 @@ fn drop_offset(kind: Kind) -> (f64, f64) {
 }
 
 pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
-    let card = Placed::new(draft(kind));
     let scaled = |length: f64| px((length * zoom) as f32);
+    if kind == Kind::Line {
+        let line = svg().data(LINE_DRAFT).size_full();
+        return div()
+            .absolute()
+            .left(scaled(-LINE_HALF))
+            .top(scaled(-LINE_HALF))
+            .size(scaled(2.0 * LINE_HALF))
+            .child(line.text_color(palette(cx).line));
+    }
+    let card = Placed::new(draft(kind));
     let shade = palette(cx).shade.opacity(0.22);
     let shadow = vec![BoxShadow::new(px(0.), scaled(12.), shade).blur_radius(scaled(28.))];
     let (left, top) = drop_offset(kind);
@@ -2674,7 +2901,7 @@ pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
 fn draft(kind: Kind) -> Card {
     let note = |text: &str| Content::Note(text.into());
     let (content, name, style) = match kind {
-        Kind::Note => (note(""), "Note.md", None),
+        Kind::Note | Kind::Line => (note(""), "Note.md", None),
         Kind::Board => (Content::Board(Board::default()), "Untitled", None),
         Kind::Swatch => (note("#A9CDF0"), "Color.md", Some(Style::Swatch)),
         Kind::Heading => (note("Heading"), "Heading.md", Some(Style::Heading)),
@@ -2740,7 +2967,12 @@ impl Canvas {
     pub fn grip(&self, name: &str) -> Point<Pixels> {
         let card = self.cards.iter().find(|card| card.name == name).unwrap();
         let at = self.view.to_screen(card.spot);
-        self.bounds.origin + point(px(at.x as f32 + 10.), px(at.y as f32 + 10.))
+        let (x, y) = if card.look.is_some() {
+            (72., 40.)
+        } else {
+            (10., 10.)
+        };
+        self.bounds.origin + point(px(at.x as f32 + x), px(at.y as f32 + y))
     }
 }
 
@@ -2782,6 +3014,7 @@ impl Render for Canvas {
                 .size_full(),
             )
             .children(order.map(|index| self.render_card(index, cx)))
+            .child(self.render_lines(cx))
             .children(self.render_box(cx))
             .child(self.render_messages(cx))
     }
