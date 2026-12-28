@@ -60,6 +60,7 @@ pub struct Hit {
     pub kind: Kind,
     pub label: Marked,
     pub around: Option<Marked>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -263,6 +264,16 @@ impl Texts {
 }
 
 impl Entry {
+    fn label(&self, wanted: &str) -> Marked {
+        if self.label.shown.is_empty() {
+            return Marked {
+                text: "Untitled".into(),
+                marks: Vec::new(),
+            };
+        }
+        self.label.mark(wanted)
+    }
+
     fn with_start(&self) -> Hit {
         let start = |text: &Text| {
             let end = text.shown.char_indices().nth(AFTER);
@@ -275,16 +286,12 @@ impl Entry {
             text,
             marks: Vec::new(),
         };
-        let label = if self.label.shown.is_empty() {
-            "Untitled".into()
-        } else {
-            self.label.shown.clone()
-        };
         Hit {
             place: self.place.clone(),
             kind: self.kind,
-            label: plain(label),
+            label: self.label(""),
             around: self.body.as_ref().map(start).map(plain),
+            tags: Vec::new(),
         }
     }
 
@@ -301,11 +308,15 @@ impl Entry {
 
     fn find(&self, wanted: &str, in_body: &str) -> Option<Hit> {
         let around = self.body.as_ref().and_then(|body| body.around(in_body));
-        (around.is_some() || self.label.folded.contains(wanted)).then(|| Hit {
+        let tags = self.tags.iter().filter(|tag| fold(tag).0.contains(wanted));
+        let tags: Vec<_> = tags.cloned().collect();
+        let is_found = around.is_some() || !tags.is_empty() || self.label.folded.contains(wanted);
+        is_found.then(|| Hit {
             place: self.place.clone(),
             kind: self.kind,
-            label: self.label.mark(wanted),
+            label: self.label(wanted),
             around,
+            tags,
         })
     }
 }

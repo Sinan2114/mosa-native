@@ -15,6 +15,7 @@ use gpui_kit::*;
 use crate::boards::{CRUMB, HOME};
 use crate::canvas::{Crumb, count_label};
 use crate::images::{Images, Want};
+use crate::tags::{TagList, chip};
 use crate::theme::{self, palette};
 use crate::toolbar;
 use crate::viewed::Viewed;
@@ -85,13 +86,20 @@ pub struct SearchPanel {
     moved: Rc<Cell<bool>>,
     list: ScrollHandle,
     images: Entity<Images>,
+    tags: Entity<TagList>,
     _typing: Subscription,
 }
 
 impl EventEmitter<SearchEvent> for SearchPanel {}
 
 impl SearchPanel {
-    pub fn new(root: PathBuf, viewed: Viewed, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        root: PathBuf,
+        viewed: Viewed,
+        tags: Entity<TagList>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let field = cx.new(|cx| {
             let field = InputState::new(window, cx).placeholder("Search");
             field.focus(window, cx);
@@ -133,6 +141,7 @@ impl SearchPanel {
             moved: Rc::default(),
             list: ScrollHandle::new(),
             images,
+            tags,
             _typing: typing,
         };
         this.read(cx);
@@ -344,7 +353,7 @@ impl SearchPanel {
         is_chosen: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        draw_hit(row_id(&row), hit, is_chosen, cx)
+        draw_hit(row_id(&row), hit, is_chosen, self.tags.read(cx), cx)
             .test_support()
             .on_click(cx.listener(move |this, _, _, cx| this.pick(row.clone(), cx)))
             .children(self.follow(is_chosen))
@@ -605,7 +614,13 @@ pub fn draw_board(root: &Path, about: &About, images: &Images, cx: &App) -> Stat
         )
 }
 
-pub fn draw_hit(id: SharedString, hit: &Hit, is_chosen: bool, cx: &App) -> Stateful<Div> {
+pub fn draw_hit(
+    id: SharedString,
+    hit: &Hit,
+    is_chosen: bool,
+    tags: &TagList,
+    cx: &App,
+) -> Stateful<Div> {
     let colors = palette(cx);
     let hover = cx.theme().accent;
     let icon = match hit.kind {
@@ -617,6 +632,18 @@ pub fn draw_hit(id: SharedString, hit: &Hit, is_chosen: bool, cx: &App) -> State
         Kind::Column => "icons/panel-top.svg",
         Kind::Line => "icons/spline.svg",
     };
+    let chips = (!hit.tags.is_empty()).then(|| {
+        let chips = hit.tags.iter().map(|name| {
+            let (name, color) = tags.look(name);
+            chip(&name, color, false)
+        });
+        div()
+            .my(px(2.))
+            .flex()
+            .flex_wrap()
+            .gap(px(4.))
+            .children(chips)
+    });
     let around = hit.around.as_ref().map(|around| {
         div()
             .mt(px(2.))
@@ -665,6 +692,7 @@ pub fn draw_hit(id: SharedString, hit: &Hit, is_chosen: bool, cx: &App) -> State
                         .line_height(px(20.))
                         .child(draw_marked(&hit.label, colors.found)),
                 )
+                .children(chips)
                 .children(around),
         )
 }

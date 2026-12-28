@@ -198,18 +198,24 @@ impl TagPanel {
         let picked = (path.to_vec(), hit.place.clone());
         let is_chosen = self.chosen.as_ref() == Some(&picked);
         let focus = palette(cx).focus;
-        draw_hit(hit_id(path, &hit.place), hit, is_chosen, cx)
-            .test_support()
-            .tab_index(0)
-            .border_1()
-            .border_color(transparent_black())
-            .focus_visible(move |row| row.border_color(focus))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.chosen = Some(picked.clone());
-                let (path, place) = picked.clone();
-                cx.emit(PanelEvent::Pick(path, Some(place)));
-                cx.notify();
-            }))
+        draw_hit(
+            hit_id(path, &hit.place),
+            hit,
+            is_chosen,
+            self.tags.read(cx),
+            cx,
+        )
+        .test_support()
+        .tab_index(0)
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(move |row| row.border_color(focus))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.chosen = Some(picked.clone());
+            let (path, place) = picked.clone();
+            cx.emit(PanelEvent::Pick(path, Some(place)));
+            cx.notify();
+        }))
     }
 
     fn render_group(&self, group: &Group, cx: &Context<Self>) -> Div {

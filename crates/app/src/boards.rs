@@ -919,7 +919,8 @@ impl Boards {
         self.trash = None;
         self.viewer = None;
         let (root, viewed) = (self.root.clone(), self.viewed.clone());
-        let search = cx.new(|cx| SearchPanel::new(root, viewed, window, cx));
+        let tags = self.tags.clone();
+        let search = cx.new(|cx| SearchPanel::new(root, viewed, tags, window, cx));
         cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
             SearchEvent::Pick(path, place) => {
                 this.visit_place(path.clone(), place.clone(), window, cx);
