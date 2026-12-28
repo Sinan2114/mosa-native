@@ -2,15 +2,19 @@ use std::path::{Path, PathBuf};
 
 use board::Contents;
 use gpui_kit::base::input::Redo;
+use gpui_kit::component::TitleBar;
+use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::boards::{Boards, is_missing, read_patiently};
+use crate::icons::logo;
 use crate::saver::board_name;
 use crate::start::Start;
 use crate::{instructions, recent, theme, viewed};
 
 const START_SIZE: Size<Pixels> = size(px(800.), px(650.));
 const BOARD_SIZE: Size<Pixels> = size(px(1440.), px(900.));
+pub const TITLE_BAR: Pixels = px(36.);
 
 pub const OPEN_ANOTHER_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-o"
@@ -45,6 +49,42 @@ pub fn init(recent_file: Option<PathBuf>, cx: &mut App) {
         KeyBinding::new("ctrl-shift-z", Redo, Some("Input")),
     ]);
     cx.on_action(|_: &OpenAnother, cx| open_start(None, cx));
+}
+
+pub fn title_bar(
+    project: &Path,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let colors = theme::palette(cx);
+    let name = div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .gap_2()
+        .text_size(px(12.))
+        .child(logo(16.))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(board_name(project).into_owned()),
+        );
+    let bar = TitleBar::new()
+        .h(TITLE_BAR)
+        .when(!cfg!(target_os = "macos"), |bar| bar.pl_4())
+        .border_b_0()
+        .bg(colors.canvas)
+        .text_color(colors.text)
+        .on_close_window(on_close)
+        .child(name);
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .occlude()
+        .child(bar)
 }
 
 fn window_of(folder: &Path, cx: &App) -> Option<AnyWindowHandle> {
@@ -169,8 +209,9 @@ fn open_board(
         window_bounds: Some(bounds),
         titlebar: Some(TitlebarOptions {
             title: Some(board_name(&folder).into_owned().into()),
-            ..Default::default()
+            ..TitleBar::title_bar_options()
         }),
+        app_owns_titlebar_drag: true,
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {

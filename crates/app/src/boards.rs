@@ -1412,6 +1412,7 @@ impl Render for Boards {
             .flex_col()
             .capture_key_down(cx.listener(Self::close_menu))
             .child(listener.absolute().size_full())
+            .child(div().flex_none().h(windows::TITLE_BAR))
             .child(self.render_path(window, cx))
             .child(
                 div()
@@ -1435,6 +1436,15 @@ impl Render for Boards {
             .children(self.render_badge_menu(cx))
             .children(self.viewer.clone().filter(|_| self.image_editor.is_none()))
             .children(self.image_editor.clone())
+            .child(windows::title_bar(
+                &self.root,
+                cx.listener(|this, _, window, cx| {
+                    if this.close(window, cx) {
+                        window.remove_window();
+                    }
+                }),
+                cx,
+            ))
     }
 }
 
@@ -1515,7 +1525,10 @@ mod tests {
 
     fn click_path(x: f32, cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.render_frame(cx));
-        cx.simulate_click(point(px(x), px(22.)), Modifiers::default());
+        cx.simulate_click(
+            point(px(x), windows::TITLE_BAR + px(22.)),
+            Modifiers::default(),
+        );
     }
 
     fn go_home(cx: &mut VisualTestContext) {
@@ -2557,7 +2570,7 @@ mod tests {
             "Buy ñ"
         );
         let corner = before.0.corner;
-        let expected = (corner.x + 700. - 73. - 150., corner.y + 620. - 44. - 30.);
+        let expected = (corner.x + 700. - 73. - 150., corner.y + 620. - 80. - 30.);
         assert_eq!(spot(&boards, "Note.md", cx), expected);
         let cards = board::read(dir.path()).unwrap();
         let note = cards.iter().find(|card| card.name == "Note.md").unwrap();
@@ -3044,7 +3057,7 @@ mod tests {
         drag_tool("Board", point(px(700.), px(620.)), cx);
         let expected = view.to_canvas(Spot {
             x: 700. - 73.,
-            y: 620. - 44.,
+            y: 620. - 80.,
         });
         let expected = ((expected.x - 72.).round(), (expected.y - 40.).round());
         assert_eq!(spot(&boards, "Untitled", cx), expected);

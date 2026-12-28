@@ -9,6 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::create::create_folder;
+use crate::icons::logo;
 use crate::saver::board_name;
 use crate::theme::{self, Palette, palette};
 use crate::{recent, windows};
@@ -501,28 +502,6 @@ fn about(title: &'static str, detail: impl Into<SharedString>, colors: &Palette)
     )
 }
 
-fn logo() -> Div {
-    let tile = |x: f32, y: f32, radius: f32, opacity: f32| {
-        div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .size(px(20.))
-            .rounded(px(radius))
-            .bg(theme::LOGO_MARK.opacity(opacity))
-    };
-    div()
-        .relative()
-        .flex_none()
-        .size(px(92.))
-        .rounded(px(23.))
-        .bg(rgb(theme::LOGO))
-        .child(tile(23., 23., 5.75, 1.))
-        .child(tile(49., 23., 10., 0.25))
-        .child(tile(23., 49., 5.75, 0.75))
-        .child(tile(49., 49., 5.75, 0.5))
-}
-
 fn window_buttons(colors: &Palette) -> Div {
     let button = |id, label: &'static str, icon, hover: Hsla| {
         div()
@@ -587,7 +566,7 @@ impl Render for Start {
             .items_center()
             .pt(px(54.))
             .px(px(36.))
-            .child(logo())
+            .child(logo(92.))
             .child(
                 div()
                     .mt(px(16.))

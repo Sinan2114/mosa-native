@@ -8,8 +8,8 @@ use gpui_kit::*;
 
 use board::Weight;
 
-use crate::icons::Glyph;
-use crate::theme::{LOGO, LOGO_MARK, Palette, TOOL_NONE, TOOL_PINK, TOOL_TEAL, palette};
+use crate::icons::{Glyph, logo};
+use crate::theme::{Palette, TOOL_NONE, TOOL_PINK, TOOL_TEAL, palette};
 
 pub const WIDTH: Pixels = px(73.);
 const LIFT: f32 = 5.0;
@@ -775,7 +775,7 @@ fn draw_tool(
         Kind::Note => paper_icon(NOTE_LINES, lift, colors).into_any_element(),
         Kind::Link => paper_icon(CHAIN, lift, colors).into_any_element(),
         Kind::Line => line_icon(colors).into_any_element(),
-        Kind::Board => board_icon(lift, colors).into_any_element(),
+        Kind::Board => logo(32.).shadow(shadows(lift, colors)).into_any_element(),
         Kind::Column => column_icon(lift, colors).into_any_element(),
         Kind::Swatch => swatch_icon(lift, colors).into_any_element(),
         Kind::Heading => heading_icon(colors).into_any_element(),
@@ -857,28 +857,6 @@ fn line_icon(colors: &Palette) -> impl IntoElement + use<> {
         .w(px(32.))
         .h(px(28.))
         .child(svg().data(LINE).size_full().text_color(colors.line))
-}
-
-fn board_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
-    let square = |x: f32, y: f32, radius: f32, opacity: f32| {
-        div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .size(px(7.))
-            .rounded(px(radius))
-            .bg(LOGO_MARK.opacity(opacity))
-    };
-    div()
-        .relative()
-        .size(px(32.))
-        .rounded(px(8.))
-        .bg(rgb(LOGO))
-        .shadow(shadows(lift, colors))
-        .child(square(8., 8., 2., 1.))
-        .child(square(17., 8., 3.5, 0.25))
-        .child(square(8., 17., 2., 0.75))
-        .child(square(17., 17., 2., 0.5))
 }
 
 fn column_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
