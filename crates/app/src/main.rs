@@ -13,6 +13,8 @@ mod icons;
 mod image_editor;
 mod images;
 mod instructions;
+#[cfg_attr(not(test), expect(dead_code))]
+mod lines;
 mod note;
 mod picture;
 mod recent;
