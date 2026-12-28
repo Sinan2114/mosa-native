@@ -317,7 +317,13 @@ pub struct Crumb {
 
 type Covering = Vec<(Covered, Result<Option<Cover>, Error>)>;
 
-type Restoring = (Vec<(Gone, Result<String, Error>)>, Result<Vec<Card>, Error>);
+type Trashing = (Vec<(String, Result<Removed, Error>)>, Result<(), Error>);
+
+type Restoring = (
+    Vec<(Gone, Result<String, Error>)>,
+    (Vec<LineChange>, Result<(), Error>),
+    Result<Vec<Card>, Error>,
+);
 
 enum Source {
     File(PathBuf),
@@ -805,7 +811,7 @@ impl Canvas {
             let _ = this.update(cx, |this, cx| {
                 let step = match created {
                     Ok(card) => {
-                        let step = Step::Trash(vec![card.name.clone()]);
+                        let step = Step::Trash(vec![card.name.clone()], Vec::new());
                         this.created(card, window, cx);
                         Some(step)
                     }
@@ -909,7 +915,7 @@ impl Canvas {
                 if !problems.is_empty() {
                     this.warn(problems.join("\n"), cx);
                 }
-                let step = (!names.is_empty()).then_some(Step::Trash(names));
+                let step = (!names.is_empty()).then_some(Step::Trash(names, Vec::new()));
                 this.finish(None, step, window, cx);
             });
         };
@@ -1217,6 +1223,7 @@ impl Canvas {
         match key.as_str() {
             "a" if *modifiers == secondary => {
                 self.selected = self.cards.iter().map(|card| card.name.clone()).collect();
+                self.selected_lines = self.shown_lines().map(|line| line.id.clone()).collect();
                 cx.notify();
             }
             "v" if *modifiers == secondary => self.paste(window, cx),
@@ -1272,11 +1279,11 @@ impl Canvas {
             Step::Cover(covered) => {
                 self.cover(|it| Ok(cover_back(it, covered)), Some(way), window, cx)
             }
-            Step::Trash(names) if self.has_conflict(&names, cx) => {
-                self.history.keep(way, Step::Trash(names));
+            Step::Trash(names, lines) if self.has_conflict(&names, cx) => {
+                self.history.keep(way, Step::Trash(names, lines));
             }
-            Step::Trash(names) => self.trash(names, Some(way), window, cx),
-            Step::Restore(gone) => self.bring_back(gone, way, window, cx),
+            Step::Trash(names, lines) => self.trash(names, lines, Some(way), window, cx),
+            Step::Restore(gone, lines) => self.bring_back(gone, lines, way, window, cx),
         }
         cx.notify();
     }
@@ -1476,15 +1483,17 @@ impl Canvas {
 
     fn trash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_drag(window, cx);
-        self.delete_lines(window, cx);
         let is_chosen = |card: &&Placed| {
             let is_renaming = card.look.is_some() && card.text != card.name;
             self.selected.contains(&card.name) && !is_renaming
         };
         let chosen = self.cards.iter().filter(is_chosen);
         let names: Vec<_> = chosen.map(|card| card.name.clone()).collect();
-        if !names.is_empty() && !self.has_conflict(&names, cx) {
-            self.trash(names, None, window, cx);
+        if names.is_empty() {
+            self.delete_lines(window, cx);
+        } else if !self.has_conflict(&names, cx) {
+            let lines = self.selected_lines.iter().cloned().collect();
+            self.trash(names, lines, None, window, cx);
         }
         cx.notify();
     }
@@ -1502,10 +1511,15 @@ impl Canvas {
     fn trash(
         &mut self,
         names: Vec<String>,
+        lines: Vec<String>,
         way: Option<Way>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let lines = self.let_go(&names, &lines);
+        for LineChange { from, to } in &lines {
+            self.show_line(from.as_ref(), to.as_ref());
+        }
         let mut cards = Vec::new();
         for name in &names {
             self.selected.remove(name);
@@ -1518,17 +1532,27 @@ impl Canvas {
             .iter()
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
+        let changes = lines.clone();
+        let mut board = root.clone();
+        board.extend(&path);
         let work = move || {
+            let loosened = board::change(&board, &[], &changes);
             let trash = |name: String| {
                 let removed = board::trash(&root, &path, &name);
                 (name, removed)
             };
-            names.into_iter().map(trash).collect::<Vec<_>>()
+            let trashed = names.into_iter().map(trash).collect::<Vec<_>>();
+            (trashed, loosened)
         };
-        let done = move |trashed: Vec<(String, Result<Removed, Error>)>,
-                         window: &mut Window,
-                         cx: &mut App| {
+        let done = move |(trashed, loosened): Trashing, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
+                let mut back = lines;
+                if let Err(error) = loosened {
+                    this.refuse_lines(&back);
+                    back.clear();
+                    this.warn(format!("Couldn't change the lines: {error}"), cx);
+                }
+                let back = back.into_iter().map(LineChange::back).collect::<Vec<_>>();
                 let mut gone = Vec::new();
                 for ((name, removed), card) in trashed.into_iter().zip(cards) {
                     match removed {
@@ -1547,7 +1571,8 @@ impl Canvas {
                         }
                     }
                 }
-                let step = (!gone.is_empty()).then_some(Step::Restore(gone));
+                let has_step = !gone.is_empty() || !back.is_empty();
+                let step = has_step.then_some(Step::Restore(gone, back));
                 this.finish(way, step, window, cx);
             });
         };
@@ -1559,6 +1584,7 @@ impl Canvas {
     fn bring_back(
         &mut self,
         gone: Vec<Gone>,
+        mut lines: Vec<LineChange>,
         way: Way,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1570,9 +1596,30 @@ impl Canvas {
                 (gone, restored.map(|restored| restored.name))
             };
             let restored: Vec<_> = gone.into_iter().rev().map(restore).collect();
-            (restored, board::read(&folder))
+            for (Gone { name, .. }, restored) in &restored {
+                if let Ok(new_name) = restored {
+                    lines
+                        .iter_mut()
+                        .for_each(|line| line.rename(name, new_name));
+                }
+            }
+            let joined = if board::change(&folder, &[], &lines).is_ok() {
+                (lines, Ok(()))
+            } else {
+                let mut result = Ok(());
+                lines.retain(|line| {
+                    let one = board::change(&folder, &[], std::slice::from_ref(line));
+                    let is_done = one.is_ok();
+                    result = mem::replace(&mut result, Ok(())).and(one);
+                    is_done
+                });
+                (lines, result)
+            };
+            (restored, joined, board::read(&folder))
         };
-        let done = move |(restored, cards): Restoring, window: &mut Window, cx: &mut App| {
+        let done = move |(restored, (lines, joined), cards): Restoring,
+                         window: &mut Window,
+                         cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
                 if this.drag.is_some() || this.is_occupied() {
                     this.drop_drag(window, cx);
@@ -1603,7 +1650,16 @@ impl Canvas {
                     Ok(cards) => this.show_again(cards, &spots),
                     Err(error) => this.warn(format!("Couldn't read the board: {error}"), cx),
                 }
-                let step = (!names.is_empty()).then_some(Step::Trash(names));
+                for LineChange { from, to } in &lines {
+                    this.show_line(from.as_ref(), to.as_ref());
+                }
+                if let Err(error) = joined {
+                    this.warn(format!("Couldn't restore a line: {error}"), cx);
+                }
+                let deleted = lines.iter().filter(|line| line.from.is_none());
+                let deleted: Vec<_> = deleted.map(|line| line.id().to_string()).collect();
+                let has_step = !names.is_empty() || !deleted.is_empty();
+                let step = has_step.then_some(Step::Trash(names, deleted));
                 this.finish(Some(way), step, window, cx);
             });
         };

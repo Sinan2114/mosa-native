@@ -2868,7 +2868,8 @@ mod tests {
         delete(&boards, "Menu", cx);
         click("Trash", cx);
         click(("restore", 0usize), cx);
-        let restored = layout(&dir);
+        let restored = board::open(dir.path()).unwrap();
+        assert!(!restored.lines.iter().any(|line| line.touches("Menu")));
         cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
         keys("secondary-z", cx);
         assert!(
@@ -2876,7 +2877,9 @@ mod tests {
                 .unwrap()
                 .contains("no longer in the trash")
         );
-        assert_eq!(layout(&dir), restored);
+        let undone = board::open(dir.path()).unwrap();
+        assert_eq!(undone.cards, restored.cards);
+        assert!(undone.lines.iter().any(|line| line.touches("Menu")));
         let menus = names(&boards, cx);
         assert_eq!(menus.iter().filter(|name| *name == "Menu").count(), 1);
     }

@@ -75,10 +75,10 @@ impl End {
         match self {
             End::Card(card) => normalized(card).into(),
             End::Pin { card, x, y } => {
-                let (x, y) = (rounded(*x, 4), rounded(*y, 4));
+                let (x, y) = (number(share(*x)), number(share(*y)));
                 json!({ "card": normalized(card), "x": x, "y": y })
             }
-            End::Loose { x, y } => json!({ "x": rounded(*x, 0), "y": rounded(*y, 0) }),
+            End::Loose { x, y } => json!({ "x": number(x.round()), "y": number(y.round()) }),
         }
     }
 }
@@ -169,6 +169,20 @@ impl Line {
         }
     }
 
+    pub fn rounded(mut self) -> Self {
+        for end in self.ends_mut() {
+            match end {
+                End::Card(_) => {}
+                End::Pin { x, y, .. } => (*x, *y) = (share(*x), share(*y)),
+                End::Loose { x, y } => (*x, *y) = (x.round(), y.round()),
+            }
+        }
+        if let Some(Bend { along, off }) = &mut self.bend {
+            (*along, *off) = (rounded(*along, 4), rounded(*off, 1));
+        }
+        self
+    }
+
     pub fn ends(&self) -> [&End; 2] {
         [&self.from, &self.to]
     }
@@ -221,7 +235,7 @@ impl Line {
 
     pub(crate) fn values(&self) -> [Option<Value>; KEYS.len()] {
         let bend = self.bend.map(
-            |Bend { along, off }| json!({ "along": rounded(along, 4), "off": rounded(off, 1) }),
+            |Bend { along, off }| json!({ "along": number(rounded(along, 4)), "off": number(rounded(off, 1)) }),
         );
         let weight = match self.weight {
             Weight::Thin => Some("thin"),
@@ -272,9 +286,13 @@ impl Line {
     }
 }
 
-fn rounded(value: f64, digits: i32) -> Value {
+fn rounded(value: f64, digits: i32) -> f64 {
     let scale = 10_f64.powi(digits);
-    number((value * scale).round() / scale)
+    (value * scale).round() / scale
+}
+
+fn share(value: f64) -> f64 {
+    rounded(value.clamp(0.0, 1.0), 4)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -289,6 +307,12 @@ impl LineChange {
             from: self.to,
             to: self.from,
         }
+    }
+
+    pub fn rename(&mut self, from: &str, to: &str) {
+        let lines = [&mut self.from, &mut self.to].into_iter().flatten();
+        let ends = lines.flat_map(Line::ends_mut);
+        ends.for_each(|end| end.rename(from, to));
     }
 
     pub fn id(&self) -> &str {

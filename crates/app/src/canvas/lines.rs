@@ -490,6 +490,43 @@ impl Canvas {
         }
     }
 
+    pub(super) fn let_go(&self, names: &[String], deleted: &[String]) -> Vec<LineChange> {
+        let is_gone = |end: &End| {
+            end.card()
+                .is_some_and(|card| names.iter().any(|it| it == card))
+        };
+        let change = |line: &Line| {
+            let from = Some(line.clone());
+            if deleted.contains(&line.id) {
+                return Some(LineChange { from, to: None });
+            }
+            let hits = line.ends().map(is_gone);
+            if hits == [false, false] {
+                return None;
+            }
+            let Path { full, range, .. } = self.path_of(line)?;
+            let start = if hits[0] { range.0 } else { 0.0 };
+            let end = if hits[1] { range.1 } else { 1.0 };
+            let (a, b) = (full.at(start), full.at(end));
+            let loose = |spot: Spot| End::Loose {
+                x: spot.x.round(),
+                y: spot.y.round(),
+            };
+            let mut to = line.clone();
+            if hits[0] {
+                to.from = loose(a);
+            }
+            if hits[1] {
+                to.to = loose(b);
+            }
+            let middle = full.at((start + end) / 2.0);
+            to.bend = line.bend.map(|_| bend_through(a, b, middle));
+            let to = Some(to.rounded());
+            Some(LineChange { from, to })
+        };
+        self.shown_lines().filter_map(change).collect()
+    }
+
     fn grips(&self, line: &Line, path: &Path) -> Vec<(Grip, Spot)> {
         let is_chosen = self.selected_lines.contains(&line.id);
         if line.is_locked || !is_chosen || self.is_labeling(&line.id) {
@@ -791,14 +828,13 @@ impl Canvas {
             return;
         };
         let landing = self.landing(&drag).map(|(_, end)| end);
-        let mut end = match drag.grip {
+        let end = match drag.grip {
             Grip::From => Some(&mut line.from),
             Grip::To => Some(&mut line.to),
             Grip::Middle => None,
         };
-        if let Some(End::Loose { x, y }) = &mut end {
+        if let Some(End::Loose { x, y }) = &end {
             let spot = Spot { x: *x, y: *y };
-            (*x, *y) = (x.round(), y.round());
             if self.card_at(spot).is_some() && landing.is_none() {
                 self.show_line(Some(&line), drag.before());
                 cx.notify();
@@ -810,7 +846,7 @@ impl Canvas {
         }
         let change = LineChange {
             from: drag.before().cloned(),
-            to: Some(line),
+            to: Some(line.rounded()),
         };
         if drag.is_new {
             self.select_only_line(drag.line.id);
@@ -1432,6 +1468,47 @@ mod tests {
         keys("secondary-z", cx);
         assert_eq!(saved(&dir).lines.len(), 2);
         check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn the_line_of_a_deleted_card_stays_in_place_and_undo_joins_it(cx: &mut TestAppContext) {
+        let bent = BOARD.replace(
+            r#""extra": 1"#,
+            r#""bend": { "along": 0.5, "off": 80 }, "extra": 1"#,
+        );
+        let (dir, canvas, cx) = open(&bent, cx);
+        let before = layout(&dir);
+        let path = |cx: &mut VisualTestContext| {
+            canvas.read_with(cx, |canvas, _| {
+                canvas.path_of(&canvas.lines[0]).unwrap().shown
+            })
+        };
+        let shown = path(cx);
+        click(20., 80., Modifiers::default(), cx);
+        keys("delete", cx);
+        check(&dir, &canvas, cx);
+        let line = saved(&dir).lines.remove(0);
+        assert!(line.from.is_loose());
+        assert_eq!(line.to, card("B.md"));
+        let after = path(cx);
+        for share in [0.0, 0.3, 0.7, 1.0] {
+            let distance = shown.at(share).distance(after.at(share));
+            assert!(distance < 1.5, "{share} {distance}");
+        }
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir)["lines"], before["lines"]);
+        check(&dir, &canvas, cx);
+
+        keys("secondary-a delete", cx);
+        assert!(saved(&dir).lines.is_empty() && saved(&dir).cards.is_empty());
+        keys("secondary-z", cx);
+        assert_eq!(saved(&dir).cards.len(), 3);
+        assert_eq!(saved(&dir).lines.len(), 2);
+        check(&dir, &canvas, cx);
+        keys("secondary-y", cx);
+        assert!(saved(&dir).lines.is_empty() && saved(&dir).cards.is_empty());
+        keys("secondary-z", cx);
+        assert_eq!(saved(&dir).lines.len(), 2);
     }
 
     #[gpui_kit::test]
