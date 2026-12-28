@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use board::{Content, File, Link, Place, Shift, read, shift, web_address};
+use board::{Content, File, Link, Place, Shift, copy_file, read, shift, web_address};
 
 fn content(dir: &Path, name: &str) -> Content {
     let cards = read(dir).unwrap();
@@ -88,4 +88,27 @@ fn any_other_file_has_its_size_and_only_audio_loops() {
     assert_eq!(content(dir.path(), "Song.MP3"), file(5, true));
     let written = fs::read_to_string(dir.path().join("board.json")).unwrap();
     assert_eq!(written.matches("\"loop\": true").count(), 2);
+}
+
+#[test]
+fn any_file_is_copied_with_a_name_that_makes_a_card() {
+    let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let copy = |name: &str, text: &str| {
+        let from = outside.path().join(name);
+        fs::write(&from, text).unwrap();
+        let card = copy_file(dir.path(), &from, 1, 2).unwrap();
+        assert!(from.exists());
+        assert_eq!(content(dir.path(), &card.name), card.content);
+        (card.name, card.content)
+    };
+    assert_eq!(copy("LICENSE", "a").0, "LICENSE");
+    assert_eq!(copy("LICENSE", "a").0, "LICENSE 2");
+    assert_eq!(copy("Trip v1.tar.gz", "a").0, "Trip v1.tar.gz");
+    assert_eq!(copy(".env", "a").0, "env");
+    assert_eq!(copy("board.json", "mine").0, "board 2.json");
+    assert_eq!(copy("claude.md", "mine").0, "claude 2.md");
+    let (name, link) = copy("Site.URL", "[InternetShortcut]\r\nURL=https://a.com/\r\n");
+    assert_eq!(name, "Site.link");
+    assert!(matches!(link, Content::Link(link) if link.url.is_some()));
+    assert_eq!(read(dir.path()).unwrap().len(), 7);
 }

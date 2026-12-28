@@ -29,7 +29,7 @@ use column::Names;
 pub use column::{Column, ColumnChange};
 pub use cover::{Cover, CoverFile, change_cover, is_cover, load_cover, read_cover};
 pub use create::{
-    clean_name, copy_image, create_board, create_heading, create_note, create_swatch, rename_board,
+    clean_name, copy_file, create_board, create_heading, create_note, create_swatch, rename_board,
     save_image,
 };
 pub use edit::{Crop, Edit};

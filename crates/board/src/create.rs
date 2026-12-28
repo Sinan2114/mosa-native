@@ -7,7 +7,7 @@ use std::path::Path;
 use serde_json::json;
 
 use crate::{
-    Board, Card, Content, Error, IGNORED, Layout, Style, normalized, read_content, replace,
+    Board, Card, Content, Error, IGNORED, Layout, Style, link, normalized, read_content, replace,
     temporary_beside, write_color,
 };
 
@@ -113,16 +113,16 @@ pub fn create_board(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
     })
 }
 
-pub fn copy_image(dir: &Path, from: &Path, x: i64, y: i64) -> Result<Card, Error> {
+pub fn copy_file(dir: &Path, from: &Path, x: i64, y: i64) -> Result<Card, Error> {
     let name = from.file_name().unwrap_or_default().to_string_lossy();
-    add_image(dir, &name, x, y, |to| fs::copy(from, to).map(|_| ()))
+    add_file(dir, &name, x, y, |to| fs::copy(from, to).map(|_| ()))
 }
 
 pub fn save_image(dir: &Path, name: &str, bytes: &[u8], x: i64, y: i64) -> Result<Card, Error> {
-    add_image(dir, name, x, y, |to| fs::write(to, bytes))
+    add_file(dir, name, x, y, |to| fs::write(to, bytes))
 }
 
-fn add_image(
+fn add_file(
     dir: &Path,
     name: &str,
     x: i64,
@@ -131,10 +131,17 @@ fn add_image(
 ) -> Result<Card, Error> {
     let mut layout = Layout::read(dir)?;
     let name = normalized(name.trim_start_matches('.'));
-    let (base, extension) = name.rsplit_once('.').unwrap_or((&name, ""));
+    let (base, extension) = name.split_at(name.rfind('.').unwrap_or(name.len()));
+    let extension = match extension {
+        _ if extension.eq_ignore_ascii_case(".url") => link::EXTENSION,
+        _ => extension,
+    };
+    let is_ignored = IGNORED.iter().any(|it| it.eq_ignore_ascii_case(&name));
+    let numbered = format!("{base} 2");
+    let base = if is_ignored { &numbered } else { base };
     let temporary = temporary_beside(&dir.join(&name));
     let claimed = fill(&temporary).and_then(|()| {
-        claim(dir, base, &format!(".{extension}"), |path| {
+        claim(dir, base, extension, |path| {
             fs::File::create_new(path).map(|_| ())
         })
     });

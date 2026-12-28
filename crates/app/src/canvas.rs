@@ -46,8 +46,8 @@ const BOARD_DROP_OFFSET: (f64, f64) = (72.0, 40.0);
 const SWATCH_DROP_OFFSET: (f64, f64) = (72.0, 70.0);
 const HEADING_DROP_OFFSET: (f64, f64) = (200.0, 20.0);
 const HEADING_WIDTH: f64 = 400.0;
-const IMAGE_DROP_OFFSET: (f64, f64) = (150.0, 40.0);
-const IMAGE_STEP: f64 = 320.0;
+const FILE_DROP_OFFSET: (f64, f64) = (150.0, 40.0);
+const FILE_STEP: f64 = 320.0;
 const HEADING_PADDING: (f64, f64) = (2.0, 4.0);
 const SWATCH_WIDTH: f64 = 144.0;
 const SWATCH_COLOR: f64 = 112.0;
@@ -384,7 +384,7 @@ enum Source {
 impl Source {
     fn add(self, folder: &Path, x: i64, y: i64) -> Result<Card, String> {
         let (name, added) = match self {
-            Source::File(file) => (file_name(&file), board::copy_image(folder, &file, x, y)),
+            Source::File(file) => (file_name(&file), board::copy_file(folder, &file, x, y)),
             Source::Pasted(image) => {
                 let (name, bytes) =
                     images::pasted(image).ok_or("The image could not be pasted.")?;
@@ -951,13 +951,13 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_image = |file: &PathBuf| board::is_image(&file_name(file));
-        let (images, others): (Vec<_>, Vec<_>) = files.into_iter().partition(is_image);
-        let others: Vec<_> = others.iter().map(|file| file_name(file)).collect();
-        let refused = (!others.is_empty())
-            .then(|| format!("Only images can be added. Left out: {}", others.join(", ")));
-        let images = images.into_iter().map(Source::File).collect();
-        self.add_images(images, refused, at, window, cx);
+        let is_folder = |file: &PathBuf| file.is_dir();
+        let (folders, files): (Vec<_>, Vec<_>) = files.into_iter().partition(is_folder);
+        let folders: Vec<_> = folders.iter().map(|folder| file_name(folder)).collect();
+        let refused = (!folders.is_empty())
+            .then(|| format!("Folders can't be added. Left out: {}", folders.join(", ")));
+        let files = files.into_iter().map(Source::File).collect();
+        self.add_sources(files, refused, at, window, cx);
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -981,11 +981,11 @@ impl Canvas {
             }
         }
         if let Some(image) = image {
-            self.add_images(vec![Source::Pasted(image)], None, at, window, cx);
+            self.add_sources(vec![Source::Pasted(image)], None, at, window, cx);
         }
     }
 
-    fn add_images(
+    fn add_sources(
         &mut self,
         sources: Vec<Source>,
         refused: Option<String>,
@@ -1003,11 +1003,11 @@ impl Canvas {
         }
         self.waits_for_new = true;
         let spot = self.view.to_canvas(self.on_canvas(at));
-        let (left, top) = IMAGE_DROP_OFFSET;
+        let (left, top) = FILE_DROP_OFFSET;
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let work = move || {
             let add = |(index, source): (usize, Source)| {
-                let x = spot.x - left + index as f64 * IMAGE_STEP;
+                let x = spot.x - left + index as f64 * FILE_STEP;
                 source.add(&folder, x.round() as i64, (spot.y - top).round() as i64)
             };
             sources.into_iter().enumerate().map(add).collect::<Vec<_>>()
@@ -3418,8 +3418,9 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let (dir, canvas, cx) = open_file("one", None, cx);
         std::fs::write(outside.path().join("Plan.pdf"), "text").unwrap();
-        let files = [photo(&outside, "a.png"), outside.path().join("Plan.pdf")];
-        let files = files.into_iter().chain([photo(&outside, "b.jpg")]);
+        std::fs::create_dir(outside.path().join("Trip")).unwrap();
+        let files = [photo(&outside, "a.png"), outside.path().join("Trip")];
+        let files = files.into_iter().chain([outside.path().join("Plan.pdf")]);
         let at = point(px(390.), px(280.));
         cx.simulate_event(FileDropEvent::Entered {
             position: at,
@@ -3429,15 +3430,15 @@ mod tests {
         cx.simulate_event(FileDropEvent::Submit { position: at });
         cx.run_until_parked();
 
-        assert_eq!(selected(&canvas, cx), ["a.png", "b.jpg"]);
+        assert_eq!(selected(&canvas, cx), ["Plan.pdf", "a.png"]);
         let spots = |canvas: &Canvas| {
             let spot = |name| canvas.cards[canvas.index_of(name).unwrap()].spot;
-            (spot("a.png"), spot("b.jpg"))
+            (spot("a.png"), spot("Plan.pdf"))
         };
         let (a, b) = (Spot { x: 200.0, y: 200.0 }, Spot { x: 520.0, y: 200.0 });
         assert_eq!(canvas.read_with(cx, |canvas, _| spots(canvas)), (a, b));
         let notice = canvas.read_with(cx, |canvas, _| canvas.notice()).unwrap();
-        assert!(notice.ends_with("Left out: Plan.pdf"), "{notice}");
+        assert!(notice.ends_with("Left out: Trip"), "{notice}");
         assert_eq!(board::read(dir.path()).unwrap().len(), 3);
         assert!(outside.path().join("a.png").exists());
 
