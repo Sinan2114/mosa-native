@@ -127,7 +127,13 @@ impl Boards {
         cx: &mut Context<Self>,
     ) -> Entity<Canvas> {
         let (saver, images) = (saver.clone(), images.clone());
-        let canvas = cx.new(|cx| Canvas::new(root, folder, contents, saver, images, window, cx));
+        let canvas = cx.new(|cx| {
+            let mut canvas = Canvas::new(root, folder, contents, saver, images, window, cx);
+            if !cfg!(test) {
+                canvas.look_up_links();
+            }
+            canvas
+        });
         cx.subscribe_in(&canvas, window, |this, _, OpenBoard(name), window, cx| {
             let mut path = this.path.clone();
             path.push(name.clone());
@@ -189,6 +195,11 @@ impl Boards {
 
     fn show(&mut self, path: Vec<String>, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
+        if let Page::Board(old) = &self.page
+            && !matches!(&page, Page::Board(new) if new == old)
+        {
+            old.update(cx, |canvas, _| canvas.silence());
+        }
         if self.path != path {
             self.trash = None;
             if let Page::Board(canvas) = &page {
@@ -376,6 +387,11 @@ impl Boards {
                     canvas.update(cx, |canvas, cx| canvas.lock_columns(window, cx));
                 }
             }
+            ToolEvent::Loop => {
+                if let Page::Board(canvas) = &self.page {
+                    canvas.update(cx, |canvas, cx| canvas.toggle_loop(window, cx));
+                }
+            }
             ToolEvent::Convert(convert) => {
                 if let Page::Board(canvas) = &self.page {
                     canvas.update(cx, |canvas, cx| canvas.convert(convert, window, cx));
@@ -398,7 +414,7 @@ impl Boards {
                 self.trash = None;
                 self.create(kind, None, window, cx);
             }
-            ToolEvent::AddImages => self.choose_images(window, cx),
+            ToolEvent::Upload => self.choose_files(window, cx),
             ToolEvent::EditImage => {
                 if let Page::Board(canvas) = &self.page
                     && let Some(name) = canvas.read(cx).selected_image(cx)
@@ -629,7 +645,7 @@ impl Boards {
         cx.notify();
     }
 
-    fn choose_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
         self.trash = None;
         let Page::Board(canvas) = &self.page else {
@@ -640,13 +656,13 @@ impl Boards {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Add".into()),
+            prompt: Some("Upload".into()),
         });
         cx.spawn_in(window, async move |_, cx| {
             let answer = answer.await;
             let _ = canvas.update_in(cx, |canvas, window, cx| match answer {
                 Ok(Ok(Some(files))) => canvas.add_files(files, canvas.center(), window, cx),
-                Ok(Err(error)) => canvas.warn(format!("Could not choose an image: {error}"), cx),
+                Ok(Err(error)) => canvas.warn(format!("Could not choose a file: {error}"), cx),
                 _ => {}
             });
         })
@@ -1812,7 +1828,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let photo = outside.path().join("photo.png");
         image::RgbImage::new(60, 40).save(&photo).unwrap();
-        let at = tool("Add image", cx);
+        let at = tool("Upload", cx);
         cx.simulate_click(at, Modifiers::default());
         cx.simulate_path_prompt_response(|options| {
             assert!(options.multiple && options.files && !options.directories);

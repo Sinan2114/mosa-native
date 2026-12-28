@@ -2,8 +2,10 @@ mod column;
 mod cover;
 mod create;
 mod edit;
+mod file;
 mod image;
 mod line;
+mod link;
 mod style;
 mod trash;
 
@@ -27,12 +29,14 @@ use column::Names;
 pub use column::{Column, ColumnChange};
 pub use cover::{Cover, CoverFile, change_cover, is_cover, load_cover, read_cover};
 pub use create::{
-    clean_name, copy_image, create_board, create_heading, create_note, create_swatch, rename_board,
-    save_image,
+    clean_name, copy_file, create_board, create_heading, create_link, create_note, create_swatch,
+    rename_board, save_image,
 };
 pub use edit::{Crop, Edit};
-pub use image::{Image, Stamp, is_image};
+pub use file::{File, is_audio};
+pub use image::{Image, Stamp, is_image, read as read_image};
 pub use line::{Arrow, Bend, End, Line, LineChange, Weight};
+pub use link::{Link, fill_link, is_link, web_address};
 use style::read_color;
 pub use style::{Style, parse_color, write_color};
 pub use trash::{
@@ -59,7 +63,8 @@ pub enum Content {
     Note(String),
     Board(Board),
     Image(Image),
-    Other,
+    Link(Link),
+    File(File),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -104,6 +109,7 @@ pub struct Place {
     pub color: Option<u32>,
     pub style: Option<Style>,
     pub icon: Option<String>,
+    pub loops: bool,
 }
 
 impl Place {
@@ -122,6 +128,7 @@ impl Place {
                 Content::Board(board) => board.icon.clone(),
                 _ => None,
             },
+            loops: matches!(&card.content, Content::File(file) if file.loops),
         }
     }
 
@@ -130,7 +137,7 @@ impl Place {
         [("x", x), ("y", y), ("w", self.width), ("h", self.height)]
     }
 
-    fn looks(&self) -> [(&'static str, Option<Value>); 6] {
+    fn looks(&self) -> [(&'static str, Option<Value>); 7] {
         let [crop, rotate, flip] = self.edit.values();
         let color = self.color.map(|color| write_color(color).into());
         let style = self.style.map(|style| style.name().into());
@@ -142,6 +149,7 @@ impl Place {
             ("color", color),
             ("style", style),
             ("icon", icon),
+            ("loop", self.loops.then(|| true.into())),
         ]
     }
 }
@@ -420,21 +428,30 @@ fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
             cover: read_cover(path),
         });
     }
+    let file = || Content::File(File::read(path, name, entry.is_some_and(loops)));
     if !path.is_file() {
-        return Content::Other;
+        return file();
     }
     if image::is_image(name) {
         let edit = entry.and_then(Value::as_object).map(Edit::read);
         return image::read(path, text("title"), edit.unwrap_or_default())
-            .map_or(Content::Other, Content::Image);
+            .map_or_else(file, Content::Image);
+    }
+    if is_link(name) {
+        let text = fs::read(path).unwrap_or_default();
+        return Content::Link(Link::read(&String::from_utf8_lossy(&text)));
     }
     if !name.to_lowercase().ends_with(".md") {
-        return Content::Other;
+        return file();
     }
     match fs::read(path) {
         Ok(bytes) => Content::Note(String::from_utf8_lossy(&bytes).into_owned()),
-        Err(_) => Content::Other,
+        Err(_) => file(),
     }
+}
+
+fn loops(entry: &Value) -> bool {
+    entry.get("loop") == Some(&Value::Bool(true))
 }
 
 fn normalized(name: &str) -> String {
@@ -664,6 +681,7 @@ impl Layout {
             color: read_color(&value),
             style: Style::read(&value),
             icon: value.get("icon").and_then(Value::as_str).map(String::from),
+            loops: loops(&value),
             ..Place::default()
         };
         let looks = from.looks().into_iter().zip(to.looks());

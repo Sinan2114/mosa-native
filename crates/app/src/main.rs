@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod boards;
 mod canvas;
 mod colors;
@@ -16,6 +17,7 @@ mod instructions;
 mod lines;
 mod note;
 mod picture;
+mod previews;
 mod recent;
 mod saver;
 mod single;

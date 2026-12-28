@@ -9,7 +9,7 @@ account, no database, no cloud.
 ![The example board, with formatted notes and an image](docs/board.png)
 
 > **Status:** early. You can open a board and the boards inside it, move, resize, create
-> and delete cards, add images and GIFs, see them large, edit notes, use colors
+> and delete cards, add images, GIFs, links and any other file, play audio, see images large, edit notes, use colors
 > and headings, stack cards in columns, join them with lines, and give boards an icon or a cover.
 
 ## Download
@@ -39,7 +39,7 @@ Nested boards, images, lines and columns came after.
 
 ## How ideas are stored
 
-A board is a folder. Each Markdown file in it is a note, and each image is a card. Positions, columns and
+A board is a folder. Each Markdown file in it is a note, and any other file is a card. Positions, columns and
 lines are saved in a `board.json` file next to them. A folder inside a board is another board, with the name of the
 folder.
 
@@ -48,6 +48,7 @@ Ideas/
 ├── board.json      where each card is, the columns and the lines
 ├── Note.md         a note
 ├── photo.jpg       an image
+├── example.link    a web page
 └── StoryBoard/     another board
 ```
 
@@ -99,12 +100,12 @@ On a board:
 | Wheel                            | Moves around the board                      |
 | `Ctrl` + wheel                   | Zooms at the cursor                         |
 | Drag a card                      | Moves it, or all the selected ones          |
-| Drag a tool from the left        | Creates a note, line, board or column there |
+| Drag a tool from the left        | Creates a note, link, line, board or column |
 | Click a tool                     | Creates it in the middle of the view        |
 | Click the dots under Board       | Offers a color swatch and a heading         |
-| Click Add image                  | Chooses images from the computer            |
-| Drop image files on the board    | Adds them where they are dropped            |
-| `Ctrl` + `V`                     | Adds the copied image, or image files       |
+| Click Upload                     | Chooses files from the computer             |
+| Drop files on the board          | Adds them where they are dropped            |
+| `Ctrl` + `V`                     | Adds the copied image, files or web address |
 | Click a card                     | Selects it                                  |
 | `Shift` + click a card           | Adds it to the selection, or takes it off   |
 | Drag on an empty spot            | Selects what the box touches                |
@@ -133,6 +134,9 @@ On a board:
 | Double click a swatch            | Changes its color                           |
 | Double click a board             | Opens it                                    |
 | Double click an image            | Shows it large                              |
+| Double click a link              | Opens it in the browser                     |
+| Double click any other file      | Opens it in the program of the computer     |
+| Select an audio, click **Loop**  | Makes it start again at the end             |
 | Select cards, click **Color**    | Changes their color, or takes it off        |
 | Select a column, click the dots  | Locks its position, or unlocks it           |
 | Select boards, click **Icon**    | Changes their icon, or gives them a cover   |
@@ -177,7 +181,7 @@ position, or to Home if that board no longer exists. **Delete forever** and **Em
 first. Deleted cards are kept in the `.trash` folder of the project.
 
 Undo and redo cover creating, deleting, moving, resizing, renaming, changing colors, styles,
-icons, covers or lines and editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
+icons, covers, lines or loop and editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
 program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
 the board is open. While you edit a note, the shortcuts act on its text.
 
@@ -193,7 +197,7 @@ color: a PNG, JPG, GIF or WebP file, copied into the folder of the board as `.po
 own extension. Removing it shows the icon again. A cover that was replaced or removed can come back
 with undo only while the board that shows it is open.
 
-Notes, images and other files can have a color, from the palette or written as a hex code. It is saved
+Notes, images, links and other files can have a color, from the palette or written as a hex code. It is saved
 as `color` in `board.json`, and the text on it changes to one that can be read. The color of an image
 shows through its transparent parts.
 
@@ -215,11 +219,24 @@ To resize a card, drag its right edge, its bottom edge or the corner between the
 its text until you change its height. From then on that height stays, and the note grows again only
 when what you type no longer fits. Boards inside a board always have the same size.
 
-PNG, JPG, WebP, SVG and GIF files show as images, and GIFs play while they are in view. Adding an
-image copies it into the folder of the board, with its own name or `photo 2.png` if that name is
+PNG, JPG, WebP, SVG and GIF files show as images, and GIFs play while they are in view. Adding a
+file copies it into the folder of the board, with its own name or `photo 2.png` if that name is
 taken. The original stays where it was. An image keeps its proportions when you resize it. Its caption
-is the `title` of the card in `board.json`: for now, the app shows it but does not edit it. Any other
-file, and an image that can't be read, shows as a box with its name.
+is the `title` of the card in `board.json`: for now, the app shows it but does not edit it.
+
+Any other file, and an image that can't be read, shows its icon, name and size. A file that could run a
+program, such as `.exe`, `.bat` or `.lnk`, asks before it opens.
+
+A link is a `.link` file with the format of a Windows shortcut: `URL=`, and optionally `Title=`, `Image=`
+and `Description=`. Only `http` and `https` addresses open. The app looks up the title, image and
+description of a page once, when its card is first seen, and writes them in the file. It keeps a small copy
+of the image in the `.previews` folder of the project, so the card looks the same offline. This is the only
+time the app uses the network. With no internet, the link shows its address, and the app tries again the
+next time the project is opened. For YouTube and Vimeo, it asks the site for the title and image of the video.
+
+MP3, WAV, OGG, M4A and FLAC files play in their card, with a bar to jump to any part. An audio goes on
+when its card leaves the view, and stops when you go to another board. One that can't be read, such as an
+OGG with Opus, shows as any other file.
 
 Notes show headings, bold, italic, strikethrough, links, lists and tasks. Any other Markdown
 stays as plain text.

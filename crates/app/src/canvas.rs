@@ -1,5 +1,9 @@
 mod columns;
+mod files;
 mod lines;
+mod link_form;
+mod player;
+mod previews;
 
 use std::collections::{HashMap, HashSet};
 use std::mem;
@@ -8,7 +12,7 @@ use std::time::Duration;
 
 use board::{
     Board, Card, Column, ColumnChange, Content, Contents, Cover, CoverFile, Edit, Error, Height,
-    Image, LineChange, Move, Place, Removed, Style, Trashed,
+    Image, LineChange, Link, Move, Place, Removed, Style, Trashed,
 };
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
@@ -18,7 +22,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use self::columns::{Gap, Layer, Slot, Titling, area_of, stack};
+use self::files::{FILE_HEIGHT, draw_file, draw_link, guessed_link_height, paper_box};
 use self::lines::{Labeling, LineDrag, Target};
+use self::link_form::LinkForm;
+use self::player::{Players, Slider};
+use self::previews::Previews;
 use crate::boards::is_missing;
 use crate::editor::Editor;
 use crate::format::{Format, Line};
@@ -44,8 +52,9 @@ const BOARD_DROP_OFFSET: (f64, f64) = (72.0, 40.0);
 const SWATCH_DROP_OFFSET: (f64, f64) = (72.0, 70.0);
 const HEADING_DROP_OFFSET: (f64, f64) = (200.0, 20.0);
 const HEADING_WIDTH: f64 = 400.0;
-const IMAGE_DROP_OFFSET: (f64, f64) = (150.0, 40.0);
-const IMAGE_STEP: f64 = 320.0;
+const FILE_DROP_OFFSET: (f64, f64) = (150.0, 40.0);
+const LINK_DROP_TOP: f64 = 24.0;
+const FILE_STEP: f64 = 320.0;
 const HEADING_PADDING: (f64, f64) = (2.0, 4.0);
 const SWATCH_WIDTH: f64 = 144.0;
 const SWATCH_COLOR: f64 = 112.0;
@@ -87,6 +96,8 @@ struct Placed {
     is_note: bool,
     look: Option<BoardLook>,
     image: Option<Image>,
+    link: Option<Link>,
+    file: Option<board::File>,
     spot: Spot,
     width: f64,
     height: Option<f64>,
@@ -106,7 +117,7 @@ struct BoardLook {
 impl Placed {
     fn new(card: Card) -> Self {
         let place = Place::of(&card);
-        let (mut look, mut image) = (None, None);
+        let (mut look, mut image, mut link, mut file) = (None, None, None, None);
         let (text, is_note) = match card.content {
             Content::Note(text) => {
                 let text = text.trim_start_matches('\u{feff}');
@@ -125,7 +136,14 @@ impl Placed {
                 image = Some(read);
                 (card.name.clone(), false)
             }
-            Content::Other => (card.name.clone(), false),
+            Content::Link(read) => {
+                link = Some(read);
+                (card.name.clone(), false)
+            }
+            Content::File(read) => {
+                file = Some(read);
+                (card.name.clone(), false)
+            }
         };
         let (x, y) = card.position.unwrap_or_default();
         let mut placed = Self {
@@ -135,6 +153,8 @@ impl Placed {
             is_note,
             look,
             image,
+            link,
+            file,
             spot: Spot { x, y },
             width: 0.0,
             height: None,
@@ -192,14 +212,21 @@ impl Placed {
             (self.width, self.height) = (slot.width, height);
             return;
         }
-        let own_width = self.place.width.unwrap_or(CARD_WIDTH);
+        let usual_width = if self.is_audio() {
+            player::WIDTH
+        } else {
+            CARD_WIDTH
+        };
+        let own_width = self.place.width.unwrap_or(usual_width);
         (self.width, self.height) = match self.style() {
             _ if self.look.is_some() => (BOARD_WIDTH, Some(BOARD_HEIGHT)),
             Some(Style::Swatch) => (SWATCH_WIDTH, None),
             Some(Style::Heading) => (own_width, None),
             _ => (
                 own_width,
-                self.place.height.filter(|_| self.image.is_none()),
+                self.place
+                    .height
+                    .filter(|_| self.is_note || self.link.is_some()),
             ),
         };
     }
@@ -233,6 +260,10 @@ impl Placed {
 
     fn takes_color(&self) -> bool {
         !self.is_heading() && !self.is_swatch()
+    }
+
+    fn is_audio(&self) -> bool {
+        self.file.is_some() && board::is_audio(&self.name)
     }
 
     fn paper(&self) -> Option<Paper> {
@@ -273,14 +304,25 @@ impl Placed {
         if self.is_swatch() {
             return SWATCH_COLOR + SWATCH_NAME;
         }
+        if self.is_audio() {
+            return player::HEIGHT;
+        }
+        if self.file.is_some() {
+            return FILE_HEIGHT;
+        }
         let (text_size, line_height) = self.print().size();
-        let lines = |text: &str, side: f64| {
+        let rows = |text: &str, side: f64, text_size: f64| {
             let letter = LETTER_WIDTH * text_size / TEXT_SIZE;
             let letters = ((self.width - 2.0 * side) / letter).max(1.0);
             let lines = text.trim_end().lines();
             let rows = lines.map(|line| (line.chars().count() as f64 / letters).ceil().max(1.0));
-            rows.sum::<f64>().max(1.0) * line_height
+            rows.sum::<f64>().max(1.0)
         };
+        if let Some(link) = &self.link {
+            let rows = |text: &str, size| rows(text, PADDING, size) as usize;
+            return guessed_link_height(&self.name, link, rows);
+        }
+        let lines = |text: &str, side| rows(text, side, text_size) * line_height;
         if self.is_heading() {
             let (side, top) = HEADING_PADDING;
             return lines(&self.text, side) + 2.0 * top;
@@ -356,17 +398,22 @@ struct Restoring {
 enum Source {
     File(PathBuf),
     Pasted(gpui_kit::Image),
+    Address(String),
 }
 
 impl Source {
     fn add(self, folder: &Path, x: i64, y: i64) -> Result<Card, String> {
         let (name, added) = match self {
-            Source::File(file) => (file_name(&file), board::copy_image(folder, &file, x, y)),
+            Source::File(file) => (file_name(&file), board::copy_file(folder, &file, x, y)),
             Source::Pasted(image) => {
                 let (name, bytes) =
                     images::pasted(image).ok_or("The image could not be pasted.")?;
                 let added = board::save_image(folder, &name, &bytes, x, y);
                 (name, added)
+            }
+            Source::Address(url) => {
+                let added = board::create_link(folder, &url, x, y);
+                (url, added)
             }
         };
         added.map_err(|error| format!("{name} could not be added: {error}"))
@@ -389,6 +436,7 @@ enum Action {
     },
     Line(LineDrag),
     ResizeColumn(Column),
+    Slide(String, Slider),
     Resize {
         index: usize,
         side: Side,
@@ -466,10 +514,13 @@ pub struct Canvas {
     waits_for_new: bool,
     selected: HashSet<String>,
     naming: Option<Naming>,
+    link_form: Option<LinkForm>,
     may_name: bool,
     naming_soon: Option<Task<()>>,
     saver: Entity<Saver>,
     images: Entity<Images>,
+    previews: Previews,
+    players: Players,
     history: History,
 }
 
@@ -526,10 +577,13 @@ impl Canvas {
             waits_for_new: false,
             selected: HashSet::new(),
             naming: None,
+            link_form: None,
             may_name: false,
             naming_soon: None,
             saver,
             images,
+            previews: Previews::default(),
+            players: Players::default(),
             history: History::default(),
         }
     }
@@ -587,7 +641,7 @@ impl Canvas {
     }
 
     pub fn is_settled(&self) -> bool {
-        !self.is_unsettled
+        !self.is_unsettled && self.previews.is_settled() && self.players.is_settled()
     }
 
     pub fn look_from(&mut self, view: View, cx: &mut Context<Self>) {
@@ -671,6 +725,7 @@ impl Canvas {
             has_only_images: self.selected_columns.is_empty()
                 && self.selected_cards().all(|card| card.image.is_some()),
             can_edit_image: self.selected_image(cx).is_some(),
+            loops: self.selected_loop(),
         })
     }
 
@@ -812,6 +867,21 @@ impl Canvas {
         self.put_back(changes, None, window, cx);
     }
 
+    fn selected_loop(&self) -> Option<bool> {
+        let has_only_audio =
+            self.selected_columns.is_empty() && self.selected_cards().all(Placed::is_audio);
+        has_only_audio.then(|| self.selected_cards().all(|card| card.place.loops))
+    }
+
+    pub fn toggle_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(loops) = self.selected_loop() else {
+            return;
+        };
+        let names = self.selected_cards().map(|card| card.name.clone());
+        let names = names.collect();
+        self.change(names, |place| place.loops = !loops, window, cx);
+    }
+
     fn change(
         &mut self,
         names: Vec<String>,
@@ -887,6 +957,7 @@ impl Canvas {
         match kind {
             Kind::Line => return self.add_line(spot, window, cx),
             Kind::Column => return self.add_column(spot, window, cx),
+            Kind::Link => return self.ask_link(at, window, cx),
             _ => {}
         }
         self.waits_for_new = true;
@@ -895,7 +966,9 @@ impl Canvas {
         let y = (spot.y - top).round() as i64;
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let work = move || match kind {
-            Kind::Note | Kind::Line | Kind::Column => board::create_note(&folder, x, y),
+            Kind::Note | Kind::Link | Kind::Line | Kind::Column => {
+                board::create_note(&folder, x, y)
+            }
             Kind::Board => board::create_board(&folder, x, y),
             Kind::Swatch => board::create_swatch(&folder, x, y),
             Kind::Heading => board::create_heading(&folder, x, y),
@@ -928,13 +1001,13 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_image = |file: &PathBuf| board::is_image(&file_name(file));
-        let (images, others): (Vec<_>, Vec<_>) = files.into_iter().partition(is_image);
-        let others: Vec<_> = others.iter().map(|file| file_name(file)).collect();
-        let refused = (!others.is_empty())
-            .then(|| format!("Only images can be added. Left out: {}", others.join(", ")));
-        let images = images.into_iter().map(Source::File).collect();
-        self.add_images(images, refused, at, window, cx);
+        let is_folder = |file: &PathBuf| file.is_dir();
+        let (folders, files): (Vec<_>, Vec<_>) = files.into_iter().partition(is_folder);
+        let folders: Vec<_> = folders.iter().map(|folder| file_name(folder)).collect();
+        let refused = (!folders.is_empty())
+            .then(|| format!("Folders can't be added. Left out: {}", folders.join(", ")));
+        let files = files.into_iter().map(Source::File).collect();
+        self.add_sources(files, refused, at, window, cx);
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -947,22 +1020,24 @@ impl Canvas {
         } else {
             self.center()
         };
-        let mut image = None;
+        let (mut image, mut address) = (None, None);
         for entry in item.into_entries() {
             match entry {
                 ClipboardEntry::ExternalPaths(files) => {
                     return self.add_files(files.paths().to_vec(), at, window, cx);
                 }
                 ClipboardEntry::Image(pasted) => image = Some(pasted),
-                ClipboardEntry::String(_) => {}
+                ClipboardEntry::String(text) => address = board::web_address(text.text()),
             }
         }
         if let Some(image) = image {
-            self.add_images(vec![Source::Pasted(image)], None, at, window, cx);
+            self.add_sources(vec![Source::Pasted(image)], None, at, window, cx);
+        } else if let Some(url) = address {
+            self.add_sources(vec![Source::Address(url)], None, at, window, cx);
         }
     }
 
-    fn add_images(
+    fn add_sources(
         &mut self,
         sources: Vec<Source>,
         refused: Option<String>,
@@ -980,11 +1055,15 @@ impl Canvas {
         }
         self.waits_for_new = true;
         let spot = self.view.to_canvas(self.on_canvas(at));
-        let (left, top) = IMAGE_DROP_OFFSET;
+        let (left, top) = FILE_DROP_OFFSET;
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let work = move || {
             let add = |(index, source): (usize, Source)| {
-                let x = spot.x - left + index as f64 * IMAGE_STEP;
+                let x = spot.x - left + index as f64 * FILE_STEP;
+                let top = match source {
+                    Source::Address(_) => LINK_DROP_TOP,
+                    _ => top,
+                };
                 source.add(&folder, x.round() as i64, (spot.y - top).round() as i64)
             };
             sources.into_iter().enumerate().map(add).collect::<Vec<_>>()
@@ -1132,9 +1211,13 @@ impl Canvas {
         let mut held: Vec<_> = match self.drag.as_ref().map(|drag| &drag.action) {
             Some(Action::Move { grabbed, .. }) => grabbed.spots.iter().map(|(i, _)| *i).collect(),
             Some(Action::Resize { index, .. }) => vec![*index],
-            Some(Action::Line(_) | Action::ResizeColumn(_) | Action::Select { .. }) | None => {
-                Vec::new()
-            }
+            Some(
+                Action::Line(_)
+                | Action::ResizeColumn(_)
+                | Action::Select { .. }
+                | Action::Slide(..),
+            )
+            | None => Vec::new(),
         };
         held.extend(self.editing.as_ref().map(|editing| editing.index));
         held.extend(self.naming.as_ref().map(|naming| naming.index));
@@ -1161,7 +1244,13 @@ impl Canvas {
                 spots.for_each(|(index, _)| follow(index));
             }
             Some(Action::Resize { index, .. }) => follow(index),
-            Some(Action::Line(_) | Action::ResizeColumn(_) | Action::Select { .. }) | None => {}
+            Some(
+                Action::Line(_)
+                | Action::ResizeColumn(_)
+                | Action::Select { .. }
+                | Action::Slide(..),
+            )
+            | None => {}
         }
         if let Some(editing) = &mut self.editing {
             follow(&mut editing.index);
@@ -1181,6 +1270,7 @@ impl Canvas {
             || self.naming.is_some()
             || self.labeling.is_some()
             || self.titling.is_some()
+            || self.link_form.is_some()
     }
 
     pub fn folder_moved(&mut self, folder: &Path) {
@@ -1259,6 +1349,9 @@ impl Canvas {
                 return;
             }
             cx.emit(OpenBoard(self.cards[index].name.clone()));
+        } else if event.click_count == 2 && self.opens_outside(index) {
+            window.prevent_default();
+            self.open_outside(index, window, cx);
         } else if event.click_count == 2 && self.is_shown(index, cx) {
             window.prevent_default();
             cx.emit(OpenImage(self.cards[index].name.clone()));
@@ -1660,6 +1753,7 @@ impl Canvas {
         let mut cards = Vec::new();
         for name in &names {
             self.selected.remove(name);
+            self.players.forget(name);
             let index = self.index_of(name);
             self.forget_card(name);
             cards.push(index.map(|index| self.cards.remove(index)));
@@ -2087,6 +2181,7 @@ impl Canvas {
         self.notice = None;
         self.waits_for_new = false;
         self.naming_soon = None;
+        self.link_form = None;
         if let Some(Naming { index, field, .. }) = self.naming.take() {
             let typed = field.read(cx).value();
             self.rename(index, &typed, window, cx);
@@ -2323,6 +2418,10 @@ impl Canvas {
                 let before = before.clone();
                 self.widen_column(&before, cursor.x - drag.from.x);
             }
+            Action::Slide(name, slider) => {
+                let (name, slider, at) = (name.clone(), *slider, drag.cursor);
+                self.follow_slider(&name, slider, at);
+            }
             Action::Line(line) => {
                 let (line, tip) = (line.clone(), line.tip(cursor, drag.from));
                 self.pull_line(&line, tip);
@@ -2353,7 +2452,12 @@ impl Canvas {
                 }
                 if *side != Side::Bottom {
                     let by = cursor.x - drag.from.x;
-                    card.width = resized(*width, by, MIN_WIDTH).unwrap_or(*width);
+                    let min = if card.is_audio() {
+                        player::MIN_WIDTH
+                    } else {
+                        MIN_WIDTH
+                    };
+                    card.width = resized(*width, by, min).unwrap_or(*width);
                 }
                 if *side != Side::Right {
                     let by = cursor.y - drag.from.y;
@@ -2402,6 +2506,7 @@ impl Canvas {
                 self.put_back(columns.into(), None, window, cx);
                 return;
             }
+            Action::Slide(name, _) => return self.drop_slider(&name, cx),
             Action::Line(line) => {
                 self.hold = None;
                 if drag.is_moving {
@@ -2556,6 +2661,9 @@ impl Canvas {
             if card.is_hidden() || !self.is_near(&card.drawn_or_guessed_area()) {
                 return None;
             }
+            if card.link.is_some() {
+                return self.want_preview(card, self.view.zoom * scale);
+            }
             let file = self.folder.join(&card.name);
             card.want(file, BOARD_TILE, self.view.zoom * scale)
         };
@@ -2600,7 +2708,16 @@ impl Canvas {
                 let ring = is_selected.then(|| selection_ring(cx));
                 card_box(card, editor, zoom, cx).relative().children(ring)
             }
-            None => card_box(card, editor, zoom, cx).shadow(shadow),
+            None => match &card.link {
+                _ if let Some(file) = &card.file
+                    && self.is_player(card) =>
+                {
+                    self.render_player(card, file, cx)
+                }
+                Some(link) => draw_link(card, link, self.preview_picture(card, cx), zoom, cx),
+                None => card_box(card, editor, zoom, cx),
+            }
+            .shadow(shadow),
         };
         let (this, name) = (cx.entity(), card.name.clone());
         let measure = canvas(
@@ -2650,8 +2767,8 @@ impl Canvas {
         };
         let size = px((GRIP_SIZE * self.view.zoom) as f32);
         let hit = size.max(MIN_GRIP);
-        let is_heading = self.cards[index].is_heading();
-        let corner = if is_heading {
+        let is_flat = self.cards[index].is_heading() || self.cards[index].file.is_some();
+        let corner = if is_flat {
             side("corner", Side::Right).cursor_ew_resize()
         } else {
             side("corner", Side::Corner).cursor_nwse_resize()
@@ -2681,7 +2798,7 @@ impl Canvas {
                         }),
                 ),
         ];
-        if !is_heading {
+        if !is_flat {
             let bottom = side("bottom", Side::Bottom)
                 .left_0()
                 .right_0()
@@ -2889,16 +3006,20 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         Some(Style::Swatch) => return draw_swatch(card, zoom, cx),
         _ => {}
     }
+    if let Some(link) = &card.link {
+        return draw_link(card, link, None, zoom, cx);
+    }
+    if let Some(file) = &card.file {
+        return draw_file(card, file, zoom, cx);
+    }
     let scaled = |length: f64| px((length * zoom) as f32);
     let padding = scaled(PADDING) - BORDER;
-    let paper = card.paper();
     let side_padding = if editor.is_some() {
         (padding - Editor::side_padding()).max(px(0.))
     } else {
         padding
     };
-    div()
-        .w(scaled(card.width))
+    paper_box(card, zoom, cx)
         .map(|card_box| match card.height {
             Some(height) if card.is_note => card_box.h(scaled(height)).overflow_hidden(),
             Some(height) => card_box.min_h(scaled(height)),
@@ -2906,21 +3027,12 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         })
         .py(padding)
         .px(side_padding)
-        .text_size(scaled(TEXT_SIZE))
-        .line_height(scaled(LINE_HEIGHT))
-        .rounded(scaled(4.0))
-        .border(BORDER)
-        .border_color(match paper {
-            _ if editor.is_some() => cx.theme().ring,
-            Some(paper) => paper.color,
-            None => cx.theme().border,
+        .when(editor.is_some(), |card_box| {
+            card_box.border_color(cx.theme().ring)
         })
-        .bg(match paper {
-            Some(paper) => paper.color,
-            None if card.is_note => cx.theme().background,
-            None => cx.theme().secondary,
+        .when(!card.is_note && card.paper().is_none(), |card_box| {
+            card_box.bg(cx.theme().secondary)
         })
-        .when_some(paper, |card_box, paper| card_box.text_color(paper.ink))
         .map(|card_box| {
             if let Some(editor) = editor {
                 card_box.child(editor.draw(card.text_height(), zoom))
@@ -3119,6 +3231,7 @@ impl Preview {
 fn drop_offset(kind: Kind) -> (f64, f64) {
     match kind {
         Kind::Note => NOTE_DROP_OFFSET,
+        Kind::Link => (FILE_DROP_OFFSET.0, LINK_DROP_TOP),
         Kind::Line => (LINE_HALF, LINE_HALF),
         Kind::Column => columns::DROP_OFFSET,
         Kind::Board => BOARD_DROP_OFFSET,
@@ -3160,7 +3273,7 @@ pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
 fn draft(kind: Kind) -> Card {
     let note = |text: &str| Content::Note(text.into());
     let (content, name, style) = match kind {
-        Kind::Note | Kind::Line | Kind::Column => (note(""), "Note.md", None),
+        Kind::Note | Kind::Link | Kind::Line | Kind::Column => (note(""), "Note.md", None),
         Kind::Board => (Content::Board(Board::default()), "Untitled", None),
         Kind::Swatch => (note("#A9CDF0"), "Color.md", Some(Style::Swatch)),
         Kind::Heading => (note("Heading"), "Heading.md", Some(Style::Heading)),
@@ -3248,6 +3361,8 @@ impl Canvas {
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.stack_cards();
+        self.check_links(cx);
+        self.read_tracks(cx);
         let plays = window.is_window_active();
         let wants = self.wanted_images(window.scale_factor().into());
         self.images
@@ -3293,6 +3408,7 @@ impl Render for Canvas {
             }))
             .child(self.render_lines(cx))
             .children(self.render_box(cx))
+            .children(self.render_link_form(cx))
             .child(self.render_messages(cx))
     }
 }
@@ -3397,8 +3513,9 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let (dir, canvas, cx) = open_file("one", None, cx);
         std::fs::write(outside.path().join("Plan.pdf"), "text").unwrap();
-        let files = [photo(&outside, "a.png"), outside.path().join("Plan.pdf")];
-        let files = files.into_iter().chain([photo(&outside, "b.jpg")]);
+        std::fs::create_dir(outside.path().join("Trip")).unwrap();
+        let files = [photo(&outside, "a.png"), outside.path().join("Trip")];
+        let files = files.into_iter().chain([outside.path().join("Plan.pdf")]);
         let at = point(px(390.), px(280.));
         cx.simulate_event(FileDropEvent::Entered {
             position: at,
@@ -3408,15 +3525,15 @@ mod tests {
         cx.simulate_event(FileDropEvent::Submit { position: at });
         cx.run_until_parked();
 
-        assert_eq!(selected(&canvas, cx), ["a.png", "b.jpg"]);
+        assert_eq!(selected(&canvas, cx), ["Plan.pdf", "a.png"]);
         let spots = |canvas: &Canvas| {
             let spot = |name| canvas.cards[canvas.index_of(name).unwrap()].spot;
-            (spot("a.png"), spot("b.jpg"))
+            (spot("a.png"), spot("Plan.pdf"))
         };
         let (a, b) = (Spot { x: 200.0, y: 200.0 }, Spot { x: 520.0, y: 200.0 });
         assert_eq!(canvas.read_with(cx, |canvas, _| spots(canvas)), (a, b));
         let notice = canvas.read_with(cx, |canvas, _| canvas.notice()).unwrap();
-        assert!(notice.ends_with("Left out: Plan.pdf"), "{notice}");
+        assert!(notice.ends_with("Left out: Trip"), "{notice}");
         assert_eq!(board::read(dir.path()).unwrap().len(), 3);
         assert!(outside.path().join("a.png").exists());
 
@@ -3425,6 +3542,58 @@ mod tests {
         keys("secondary-y", cx);
         assert_eq!(board::read(dir.path()).unwrap().len(), 3);
         assert_eq!(canvas.read_with(cx, |canvas, _| spots(canvas)), (a, b));
+    }
+
+    #[gpui_kit::test]
+    fn a_double_click_opens_files_and_links_outside(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let files = [
+            ("Plan.pdf", "text"),
+            ("Setup.exe", "text"),
+            ("Site.link", "URL=https://example.com/a"),
+            ("Trap.link", "URL=file:///C:/Windows/calc.exe"),
+        ];
+        let mut moves = Vec::new();
+        for (index, (name, text)) in files.into_iter().enumerate() {
+            std::fs::write(dir.path().join(name), text).unwrap();
+            moves.push(Move {
+                name: name.into(),
+                y: 100 * index as i64,
+                ..Default::default()
+            });
+        }
+        board::save_moves(dir.path(), &moves).unwrap();
+        let folder = dir.path().to_path_buf();
+        let cards = board::read(&folder).unwrap();
+        let (canvas, cx) = cx.add_window_view(|window, cx| {
+            let saver = cx.new(|_| Saver::default());
+            let images = cx.new(|_| Images::default());
+            Canvas::new(folder.clone(), folder, cards, saver, images, window, cx)
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        let open = |name: &str, cx: &mut VisualTestContext| {
+            let at = canvas.read_with(cx, |canvas, _| canvas.grip(name));
+            double_click(at, cx);
+            cx.run_until_parked();
+        };
+        open("Trap.link", cx);
+        assert_eq!(cx.opened_url(), None);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.notice()).is_some());
+        open("Site.link", cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
+
+        open("Setup.exe", cx);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_path(), None);
+        open("Plan.pdf", cx);
+        assert_eq!(cx.opened_path(), Some(dir.path().join("Plan.pdf")));
+        open("Setup.exe", cx);
+        assert_eq!(cx.opened_path(), Some(dir.path().join("Plan.pdf")));
+        cx.simulate_prompt_answer("Open");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_path(), Some(dir.path().join("Setup.exe")));
     }
 
     #[gpui_kit::test]
@@ -3463,6 +3632,15 @@ mod tests {
 
         cx.write_to_clipboard(ClipboardItem::new_string("text".into()));
         keys("secondary-v", cx);
+        assert_eq!(board::read(dir.path()).unwrap().len(), 4);
+
+        let address = "https://example.com/a\n";
+        cx.write_to_clipboard(ClipboardItem::new_string(address.into()));
+        keys("secondary-v", cx);
+        assert_eq!(selected(&canvas, cx), ["example.com.link"]);
+        let cards = board::read(dir.path()).unwrap();
+        assert_eq!(cards[3].position, Some((410.0, 336.0)));
+        keys("secondary-z", cx);
         assert_eq!(board::read(dir.path()).unwrap().len(), 4);
     }
 

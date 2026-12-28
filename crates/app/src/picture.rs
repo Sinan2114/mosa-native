@@ -45,7 +45,7 @@ pub fn run() {
         check_image(&request)?;
         Ok((folder, request))
     });
-    let (folder, Request { image, area, .. }) = match request {
+    let (folder, request) = match request {
         Ok(request) => request,
         Err(problem) => finish(Err(problem)),
     };
@@ -54,8 +54,10 @@ pub fn run() {
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::add_fonts(cx);
-            cx.spawn(async move |cx| finish(take(folder, &image, area, cx).await))
-                .detach();
+            cx.spawn(async move |cx| {
+                finish(take(request.project, folder, &request.image, request.area, cx).await)
+            })
+            .detach();
         });
 }
 
@@ -233,6 +235,7 @@ fn undrawn(error: impl Display) -> String {
 }
 
 async fn take(
+    root: PathBuf,
     folder: PathBuf,
     image: &Path,
     area: Option<Area>,
@@ -249,7 +252,7 @@ async fn take(
     })?;
     let images = cx.new(|_| Images::default());
     let (window, canvas) = cx
-        .update(|cx| open_hidden(folder, contents, images.clone(), cx))
+        .update(|cx| open_hidden(root, folder, contents, images.clone(), cx))
         .await
         .map_err(undrawn)?;
     let frame = window
@@ -271,6 +274,7 @@ async fn take(
 }
 
 fn open_hidden(
+    root: PathBuf,
     folder: PathBuf,
     contents: Contents,
     images: Entity<Images>,
@@ -285,7 +289,7 @@ fn open_hidden(
     gpui_kit::open_window(options, cx, move |window, cx| {
         theme::follow_system(window, cx);
         let saver = cx.new(|_| Saver::default());
-        cx.new(|cx| Canvas::new(folder.clone(), folder, contents, saver, images, window, cx))
+        cx.new(|cx| Canvas::new(root, folder, contents, saver, images, window, cx))
     })
 }
 
