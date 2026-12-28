@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use board::search::Place;
 use board::{Column, ColumnChange};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -699,7 +700,12 @@ impl Canvas {
             .children(hint)
             .child(self.render_toggle(column, faint(colors.subtle), cx))
             .children((!column.is_locked).then(|| self.render_column_sides(column, cx)))
-            .children(self.render_badge(column_badge(area.h, &column.tags), &column.tags, cx))
+            .children(self.render_badge(
+                Place::Column(column.id.clone()),
+                column_badge(area.h, &column.tags),
+                &column.tags,
+                cx,
+            ))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event, window, cx| {

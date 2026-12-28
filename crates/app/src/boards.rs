@@ -14,7 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::canvas::{
-    Canvas, Crumb, OpenBoard, OpenImage, OpenSwatch, Released, RenamedBoard, TrashedCard,
+    Canvas, Crumb, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released, RenamedBoard, TrashedCard,
     draw_draft,
 };
 use crate::colors::{ColorEvent, ColorPanel};
@@ -24,6 +24,7 @@ use crate::image_editor::{CloseImageEditor, ImageEditor};
 use crate::images::Images;
 use crate::saver::{Saver, moved_path};
 use crate::search::{SearchEvent, SearchPanel};
+use crate::tag_menu::{TagEvent, TagMenu};
 use crate::tags::TagList;
 use crate::theme::palette;
 use crate::toolbar::{self, Bar, CardTools, Kind, Menu, Tool, ToolEvent};
@@ -55,6 +56,10 @@ struct Visit {
 enum Open {
     Colors(Entity<ColorPanel>),
     Icons(Entity<IconPicker>),
+    Tags {
+        menu: Entity<TagMenu>,
+        at_badge: bool,
+    },
     CardMore,
     Weight,
     CreateMore,
@@ -189,6 +194,16 @@ impl Boards {
         cx.subscribe_in(&canvas, window, |this, canvas, event, window, cx| {
             let OpenSwatch(name) = event;
             this.open_swatch(canvas, name.clone(), window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&canvas, window, |this, canvas, _: &OpenTags, window, cx| {
+            let is_shown = matches!(&this.page, Page::Board(page) if page == canvas);
+            let is_open = matches!(this.open, Some(Open::Tags { at_badge: true, .. }));
+            this.open = None;
+            if is_shown && !is_open {
+                this.open_tags(true, window, cx);
+            }
+            cx.notify();
         })
         .detach();
         cx.subscribe(&canvas, |this, _, event, cx| this.follow(event, cx))
@@ -456,6 +471,10 @@ impl Boards {
                 Some(Open::Icons(_)) => self.focus_page(window, cx),
                 _ => self.open_icons(window, cx),
             },
+            ToolEvent::Tags => match was_open {
+                Some(Open::Tags { .. }) => self.focus_page(window, cx),
+                _ => self.open_tags(false, window, cx),
+            },
             ToolEvent::CreateMore => {
                 let was_open = matches!(was_open, Some(Open::CreateMore));
                 self.finish_editing(window, cx);
@@ -595,12 +614,66 @@ impl Boards {
         self.open = Some(Open::Icons(picker));
     }
 
+    fn open_tags(&mut self, at_badge: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_editing(window, cx);
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let (canvas, tags) = (canvas.clone(), self.tags.clone());
+        let chosen = canvas.read(cx).chosen_tags();
+        let menu = cx.new(|cx| TagMenu::new(chosen, tags, window, cx));
+        cx.subscribe_in(&menu, window, move |this, _, event, window, cx| {
+            match event {
+                TagEvent::Add(name) => {
+                    canvas.update(cx, |canvas, cx| canvas.add_tag(name, window, cx));
+                }
+                TagEvent::Remove(name) => {
+                    canvas.update(cx, |canvas, cx| canvas.take_tag_off(name, window, cx));
+                }
+                TagEvent::Close => {
+                    this.open = None;
+                    this.focus_page(window, cx);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.open = Some(Open::Tags { menu, at_badge });
+    }
+
+    fn render_badge_menu(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (Some(Open::Tags { menu, at_badge }), Page::Board(canvas)) = (&self.open, &self.page)
+        else {
+            return None;
+        };
+        let badge = canvas.read(cx).chosen_badge();
+        let badge = badge.filter(|_| *at_badge)?;
+        let popover = toolbar::popover(false, cx)
+            .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                if !badge.contains(&event.position) {
+                    this.open = None;
+                    cx.notify();
+                }
+            }))
+            .child(menu.clone());
+        let popover = anchored()
+            .position(badge.bottom_left() + point(px(0.), px(8.)))
+            .snap_to_window_with_margin(px(8.))
+            .child(popover);
+        Some(deferred(popover))
+    }
+
     fn sync_panel(&mut self, canvas: Entity<Canvas>, window: &mut Window, cx: &mut Context<Self>) {
         let (panel, color) = match &self.open {
             Some(Open::Icons(picker)) => {
                 if let Some(choice) = canvas.read(cx).board_choice() {
                     picker.update(cx, |picker, cx| picker.show(choice, cx));
                 }
+                return;
+            }
+            Some(Open::Tags { menu, .. }) => {
+                let chosen = canvas.read(cx).chosen_tags();
+                menu.update(cx, |menu, cx| menu.show(chosen, cx));
                 return;
             }
             Some(Open::Colors(panel)) => {
@@ -688,7 +761,8 @@ impl Boards {
             let _ = this.update(cx, |this, cx| this.on_tool(event, window, cx));
         };
         let (menu, content) = match self.open.as_ref()? {
-            Open::Swatch(..) => return None,
+            Open::Swatch(..) | Open::Tags { at_badge: true, .. } => return None,
+            Open::Tags { menu, .. } => (Menu::Tags, menu.clone().into_any_element()),
             Open::CreateMore => {
                 let menu = toolbar::create_menu(self.hovered, on_event, window, cx);
                 (Menu::CreateMore, menu)
@@ -1223,6 +1297,10 @@ impl Render for Boards {
                         let mut cards = cards.iter();
                         cards.any(|cards| cards.board_icon.is_some())
                     }
+                    Some(Open::Tags { .. }) => {
+                        let mut cards = cards.iter();
+                        cards.any(|cards| cards.takes_tags)
+                    }
                     Some(Open::Weight) => {
                         let mut cards = cards.iter();
                         cards.any(|cards| cards.line.is_some())
@@ -1282,6 +1360,7 @@ impl Render for Boards {
             )
             .children(draft)
             .children(self.render_swatch_panel(cx))
+            .children(self.render_badge_menu(cx))
             .children(self.viewer.clone().filter(|_| self.image_editor.is_none()))
             .children(self.image_editor.clone())
     }
@@ -1292,6 +1371,7 @@ mod tests {
     use std::fs;
     use std::prelude::v1::test;
 
+    use gpui_kit::accesskit::Toggled;
     use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt;
     use tempfile::TempDir;
@@ -3551,5 +3631,82 @@ mod tests {
         boards.update(cx, |boards, cx| boards.follow(&renamed, cx));
         keys("secondary-k", cx);
         assert_eq!(places(&boards, cx), ["Food/Wine", "Food"]);
+    }
+
+    fn saved_tags(folder: &Path, name: &str) -> Vec<String> {
+        let mut cards = board::read(folder).unwrap().into_iter();
+        cards.find(|card| card.name == name).unwrap().tags
+    }
+
+    fn tag_states(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> Vec<(String, Toggled)> {
+        boards.read_with(cx, |boards, cx| match &boards.open {
+            Some(Open::Tags { menu, .. }) => menu.read(cx).states(cx),
+            _ => Vec::new(),
+        })
+    }
+
+    fn read_tags(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.executor().advance_clock(PAUSE);
+            settle(cx);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn cards_are_tagged_from_the_toolbar_and_undone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        select(&boards, &["Guest list.md", "Menu"], cx);
+        click("Tags", cx);
+        let state = |name: &str, state| (name.to_string(), state);
+        assert_eq!(tag_states(&boards, cx), [state("People", Toggled::Mixed)]);
+        click("tag People", cx);
+        assert_eq!(tag_states(&boards, cx), [state("People", Toggled::True)]);
+        cx.simulate_input("  por  aprobar");
+        keys("enter", cx);
+        cx.simulate_input("PÉOPLE");
+        keys("enter", cx);
+        for name in ["Guest list.md", "Menu"] {
+            assert_eq!(saved_tags(dir.path(), name), ["People", "por aprobar"]);
+        }
+        read_tags(cx);
+        let list = board::list_tags(dir.path()).list;
+        assert_eq!(list.len(), 2);
+        let shown = boards.read_with(cx, |boards, cx| boards.tags.read(cx).all().to_vec());
+        assert_eq!(shown, list);
+
+        click("tag People", cx);
+        assert_eq!(saved_tags(dir.path(), "Menu"), ["por aprobar"]);
+        keys("escape", cx);
+        assert!(tag_states(&boards, cx).is_empty());
+        keys("secondary-z secondary-z secondary-z", cx);
+        assert_eq!(saved_tags(dir.path(), "Guest list.md"), ["People"]);
+        assert!(saved_tags(dir.path(), "Menu").is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_the_badge_opens_the_tags_of_its_card(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let badge = |cx: &mut VisualTestContext| {
+            boards.read_with(cx, |boards, cx| match &boards.page {
+                Page::Board(canvas) => canvas.read(cx).chosen_badge().unwrap().center(),
+                Page::Problem(problem) => panic!("{problem}"),
+            })
+        };
+        select(&boards, &["Guest list.md"], cx);
+        let at = badge(cx);
+        select(&boards, &["Menu"], cx);
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+        assert_eq!(selected(&boards, cx)[0], ["Guest list.md"]);
+        assert_eq!(tag_states(&boards, cx).len(), 1);
+        click("tag People", cx);
+        assert!(saved_tags(dir.path(), "Guest list.md").is_empty());
+        assert_eq!(tag_states(&boards, cx).len(), 0);
+        cx.simulate_input("Late");
+        keys("enter", cx);
+        assert_eq!(saved_tags(dir.path(), "Guest list.md"), ["Late"]);
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+        assert!(boards.read_with(cx, |boards, _| boards.open.is_none()));
     }
 }

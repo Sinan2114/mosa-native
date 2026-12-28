@@ -2,7 +2,7 @@ use std::mem;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use board::{Tag, Tags, find_tag, next_tag_color};
+use board::{Tag, Tags, find_tag, next_tag_color, tag_key};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -42,6 +42,19 @@ impl TagList {
             Some(tag) => (tag.name.clone(), tag.color),
             None => (name.into(), next_tag_color(self.all())),
         }
+    }
+
+    pub fn with<'a>(&self, names: impl Iterator<Item = &'a String>) -> Vec<Tag> {
+        let mut tags = self.all().to_vec();
+        for name in names {
+            if find_tag(&tags, name).is_none() {
+                let (color, count) = (next_tag_color(&tags), 0);
+                let name = name.clone();
+                tags.push(Tag { name, color, count });
+            }
+        }
+        tags.sort_by_cached_key(|tag| tag_key(&tag.name));
+        tags
     }
 
     pub fn read(&mut self, cx: &mut Context<Self>) {

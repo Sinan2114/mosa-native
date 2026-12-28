@@ -1,11 +1,14 @@
 use std::time::Duration;
 
+use board::search::Place;
+use board::{tag_key, takes_tags};
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{BOARD_WIDTH, Canvas, Placed};
-use crate::geometry::Area;
+use super::{BOARD_WIDTH, Canvas, OpenTags, Placed};
+use crate::geometry::{Area, Spot};
+use crate::history::Changes;
 use crate::tags::{TagList, TagNames};
 use crate::theme::palette;
 
@@ -15,18 +18,18 @@ const PLAIN_WIDTH: f64 = 30.0;
 const DIGIT_WIDTH: f64 = 7.8;
 const NAMES_DELAY: Duration = Duration::from_millis(100);
 
-fn badge(x: f64, y: f64, count: usize) -> Option<Area> {
+fn badge(x: f64, y: f64, count: usize) -> Area {
     let digits = count.to_string().len() as f64;
-    (count > 0).then_some(Area {
+    Area {
         x,
         y,
         w: PLAIN_WIDTH + DIGIT_WIDTH * digits,
         h: SIZE,
-    })
+    }
 }
 
 impl Placed {
-    pub(super) fn tag_badge(&self) -> Option<Area> {
+    pub(super) fn badge_area(&self) -> Area {
         let count = self.place.tags.len();
         let is_in_column = self.slot.is_some();
         if self.look.is_some() {
@@ -44,15 +47,15 @@ impl Placed {
             false => -OUT,
         };
         let y = self.drawn_or_guessed_area().h - SIZE - bottom;
-        let mut area = badge(-OUT, y, count)?;
+        let mut area = badge(-OUT, y, count);
         if is_in_column && self.is_note && !self.is_swatch() {
             area.x = self.width + OUT - area.w;
         }
-        Some(area)
+        area
     }
 }
 
-pub(super) fn column_badge(height: f64, tags: &[String]) -> Option<Area> {
+pub(super) fn column_badge(height: f64, tags: &[String]) -> Area {
     badge(-OUT, height - SIZE + OUT, tags.len())
 }
 
@@ -63,13 +66,92 @@ impl Canvas {
         cx.notify();
     }
 
+    pub fn chosen_tags(&self) -> Vec<Vec<String>> {
+        let cards = self.selected_cards().filter(|card| takes_tags(&card.name));
+        let cards = cards.map(|card| card.place.tags.clone());
+        let columns = self.chosen_columns().map(|column| column.tags.clone());
+        cards.chain(columns).collect()
+    }
+
+    pub fn add_tag(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = tag_key(name);
+        let add = |tags: &mut Vec<String>| {
+            if !tags.iter().any(|tag| tag_key(tag) == key) {
+                tags.push(name.into());
+            }
+        };
+        self.change_tags(add, window, cx);
+    }
+
+    pub fn take_tag_off(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = tag_key(name);
+        let take_off = |tags: &mut Vec<String>| tags.retain(|tag| tag_key(tag) != key);
+        self.change_tags(take_off, window, cx);
+    }
+
+    fn change_tags(
+        &mut self,
+        change: impl Fn(&mut Vec<String>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cards = self.selected_cards().filter(|card| takes_tags(&card.name));
+        let names = cards.map(|card| card.name.clone()).collect();
+        let changes = Changes {
+            cards: self.changed_cards(names, |place| change(&mut place.tags)),
+            columns: self.changed_columns(&self.selected_columns, |it| change(&mut it.tags)),
+            lines: Vec::new(),
+        };
+        self.put_back(changes, None, window, cx);
+        let tags = self.tags.clone();
+        let read = move |(), _: &mut Window, cx: &mut App| tags.update(cx, |it, cx| it.read(cx));
+        self.saver
+            .update(cx, |saver, cx| saver.run(|| (), read, window, cx));
+    }
+
+    pub fn chosen_badge(&self) -> Option<Bounds<Pixels>> {
+        let card = self.selected_cards().next();
+        let (corner, badge) = match card {
+            Some(card) => (card.spot, card.badge_area()),
+            None => {
+                let column = self.chosen_columns().next()?;
+                let Area { x, y, h, .. } = self.column_area(column);
+                (Spot { x, y }, column_badge(h, &column.tags))
+            }
+        };
+        let at = self.view.to_screen(Spot {
+            x: corner.x + badge.x,
+            y: corner.y + badge.y,
+        });
+        let scaled = |length: f64| px((length * self.view.zoom) as f32);
+        Some(Bounds {
+            origin: self.bounds.origin + point(px(at.x as f32), px(at.y as f32)),
+            size: size(scaled(badge.w), scaled(badge.h)),
+        })
+    }
+
+    fn press_badge(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_editing(window, cx);
+        self.clear_selection();
+        match place {
+            Place::Card(name) => self.selected.insert(name.clone()),
+            Place::Column(id) => self.selected_columns.insert(id.clone()),
+            Place::Line(_) => return,
+        };
+        cx.emit(OpenTags);
+        cx.notify();
+    }
+
     pub(super) fn render_badge(
         &self,
-        area: Option<Area>,
+        place: Place,
+        area: Area,
         names: &[String],
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let area = area?;
+        if names.is_empty() {
+            return None;
+        }
         let scaled = |length: f64| px((length * self.view.zoom) as f32);
         let muted = cx.theme().muted_foreground;
         let shadow = BoxShadow::new(px(0.), scaled(1.0), palette(cx).tool_shadow);
@@ -97,6 +179,10 @@ impl Canvas {
                 .line_height(scaled(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.press_badge(&place, window, cx);
+                }))
                 .tooltip_show_delay(NAMES_DELAY)
                 .tooltip(move |_, cx| {
                     let (names, tags) = (shown.clone(), tags.clone());
@@ -138,17 +224,14 @@ mod tests {
 
     #[test]
     fn a_badge_sits_where_it_does_not_cover_the_text() {
-        let area = |name: &str, entry: &str| placed(name, entry, "text").tag_badge();
-        assert_eq!(area("a.md", ""), None);
-        assert_eq!(area("a.md", r#", "tags": []"#), None);
         let corner = |entry: &str| {
             let entry = format!(r#", "tags": ["x", "y"]{entry}"#);
-            let area = placed("a.md", &entry, "text").tag_badge().unwrap();
+            let area = placed("a.md", &entry, "text").badge_area();
             (area.x, area.y, area.w, area.h)
         };
         assert_eq!(corner(""), (-10.0, 46.0, 37.8, 24.0));
         assert_eq!(corner(r#", "style": "heading""#), (-10.0, 52.0, 37.8, 24.0));
-        let board = area("Menu", r#", "tags": ["x"]"#).unwrap();
+        let board = placed("Menu", r#", "tags": ["x"]"#, "").badge_area();
         assert_eq!((board.x, board.y), (26.0, 58.0));
 
         let mut heading = placed("a.md", r#", "style": "heading", "tags": ["x"]"#, "Hi");
@@ -156,7 +239,7 @@ mod tests {
             width: 300.0,
             is_hidden: false,
         }));
-        let area = heading.tag_badge().unwrap();
+        let area = heading.badge_area();
         assert_eq!((area.x + area.w, area.y), (310.0, 34.0));
     }
 }

@@ -368,6 +368,8 @@ pub struct OpenImage(pub String);
 
 pub struct OpenSwatch(pub String);
 
+pub struct OpenTags;
+
 pub struct Released;
 
 pub struct TrashedCard(pub PathBuf);
@@ -799,7 +801,8 @@ impl Canvas {
         let look = first.and_then(|card| card.look.as_ref());
         let look = look.filter(|_| self.board_choice().is_some());
         let board_icon = look.map(|look| look.glyph.clone());
-        (takes_color || convert.is_some()).then(|| CardTools {
+        let takes_tags = !self.chosen_tags().is_empty();
+        (takes_color || convert.is_some() || takes_tags).then(|| CardTools {
             line: None,
             locks_columns: self.locks_columns(),
             takes_color,
@@ -810,6 +813,7 @@ impl Canvas {
                 && self.selected_cards().all(|card| card.image.is_some()),
             can_edit_image: self.selected_image(cx).is_some(),
             loops: self.selected_loop(),
+            takes_tags,
         })
     }
 
@@ -2870,7 +2874,12 @@ impl Canvas {
             .group("card")
             .child(drawn)
             .children(sides.into_iter().flatten())
-            .children(self.render_badge(card.tag_badge(), &card.place.tags, cx))
+            .children(self.render_badge(
+                search::Place::Card(card.name.clone()),
+                card.badge_area(),
+                &card.place.tags,
+                cx,
+            ))
             .child(measure.absolute().size_full())
             .absolute()
             .left(px(at.x as f32))
@@ -3460,6 +3469,7 @@ fn arrange(
 impl EventEmitter<OpenBoard> for Canvas {}
 impl EventEmitter<OpenImage> for Canvas {}
 impl EventEmitter<OpenSwatch> for Canvas {}
+impl EventEmitter<OpenTags> for Canvas {}
 impl EventEmitter<Released> for Canvas {}
 impl EventEmitter<RenamedBoard> for Canvas {}
 impl EventEmitter<TrashedCard> for Canvas {}
