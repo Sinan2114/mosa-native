@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use board::{
     Board, Card, Column, ColumnChange, Content, Contents, Cover, CoverFile, Edit, Error, Height,
-    Image, LineChange, Link, Move, Place, Removed, Renamed, Restored, Style, Trashed,
+    Image, LineChange, Link, Move, Place, Removed, Renamed, Restored, Style, Trashed, search,
 };
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
@@ -83,6 +83,7 @@ const LINE_HALF: f64 = 60.0;
 const LINE_DRAFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><path d="M0 120 114 6" stroke="#000" stroke-width="2"/><path d="M120 0 116 11 109 4z"/></svg>"##;
 const SAME_HEIGHT: f64 = 0.01;
 const VIEW_MARGIN: f64 = 200.0;
+const FRAMES: usize = 5;
 const NUDGE: f64 = 5.0;
 const BIG_NUDGE: f64 = 20.0;
 const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(250);
@@ -347,7 +348,7 @@ impl Placed {
     }
 }
 
-fn count_label(board: &Board) -> String {
+pub fn count_label(board: &Board) -> String {
     let count = |count: usize, noun: &str| {
         let plural = if count == 1 { "" } else { "s" };
         format!("{count} {noun}{plural}")
@@ -378,6 +379,22 @@ pub struct Crumb {
     pub color: u32,
     pub file: PathBuf,
     pub want: Option<Want>,
+}
+
+impl Crumb {
+    pub fn draw(&self, images: &Images, size: f64) -> Div {
+        let radius = px(3.);
+        let picture = match self.want {
+            Some(_) => images.picture(&self.file),
+            None => Picture::Failed,
+        };
+        let square = div().flex_none().size(px(size as f32)).rounded(radius);
+        match picture {
+            Picture::Ready(data) => square.child(images::draw_cover(data, radius)),
+            Picture::Loading => square,
+            Picture::Failed => square.bg(rgb(self.color)),
+        }
+    }
 }
 
 type Covering = Vec<(Covered, Result<Option<Cover>, Error>)>;
@@ -615,6 +632,66 @@ impl Canvas {
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+    }
+
+    pub fn reveal(
+        &mut self,
+        place: &search::Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use search::Place::{Card, Column, Line};
+        let cards = match place {
+            Card(name) => self.index_of(name).map(|_| vec![name.clone()]),
+            Column(id) => self.column(id).map(|_| Vec::new()),
+            Line(id) => self.line(id).map(|line| {
+                let cards = line.ends().into_iter().filter_map(|end| end.card());
+                cards.map(String::from).collect()
+            }),
+        };
+        let Some(cards) = cards else {
+            return false;
+        };
+        self.settle_down(window, cx);
+        self.unfold(&cards, window, cx);
+        match place {
+            Card(name) => {
+                self.clear_selection();
+                self.selected.insert(name.clone());
+            }
+            Column(id) => self.select_only_column(id.clone()),
+            Line(id) => self.select_only_line(id.clone()),
+        }
+        self.frame(place.clone(), FRAMES, window, cx);
+        cx.notify();
+        true
+    }
+
+    fn frame(
+        &mut self,
+        place: search::Place,
+        tries: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        Self::after_layout(window, cx, move |this, window, cx| {
+            let area = match &place {
+                search::Place::Card(name) => {
+                    let index = this.index_of(name);
+                    index.map(|index| this.cards[index].drawn_or_guessed_area())
+                }
+                search::Place::Column(id) => this.column(id).map(|it| this.column_area(it)),
+                search::Place::Line(id) => this.line_area(id),
+            };
+            if let Some(area) = area {
+                let Size { width, height } = this.bounds.size;
+                let view = View::framing(&area, width.into(), height.into());
+                this.look_from(view, cx);
+                if this.is_unsettled && tries > 0 {
+                    this.frame(place, tries - 1, window, cx);
+                }
+            }
+        });
     }
 
     pub fn can_travel(&self, way: Way) -> bool {
@@ -3458,6 +3535,31 @@ impl Render for Canvas {
             .children(self.render_box(cx))
             .children(self.render_link_form(cx))
             .child(self.render_messages(cx))
+    }
+}
+
+#[cfg(test)]
+impl Canvas {
+    pub fn chosen(&self) -> [Vec<String>; 3] {
+        [&self.selected, &self.selected_columns, &self.selected_lines]
+            .map(|chosen| chosen.iter().cloned().collect())
+    }
+
+    pub fn off_center(&self) -> f64 {
+        let cards = self.selected_cards().map(Placed::drawn_area);
+        let columns = self.chosen_columns().map(|it| self.column_area(it));
+        let lines = self.selected_lines.iter();
+        let lines = lines.filter_map(|id| self.line_area(id));
+        let area = cards.chain(columns).chain(lines).next().unwrap();
+        let middle = self.view.to_screen(Spot {
+            x: area.x + area.w / 2.0,
+            y: area.y + area.h / 2.0,
+        });
+        let Size { width, height } = self.bounds.size;
+        middle.distance(Spot {
+            x: f64::from(width) / 2.0,
+            y: f64::from(height) / 2.0,
+        })
     }
 }
 

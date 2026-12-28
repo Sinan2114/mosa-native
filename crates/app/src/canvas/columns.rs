@@ -573,6 +573,16 @@ impl Canvas {
         self.focus(window, cx);
     }
 
+    pub(super) fn unfold(&mut self, cards: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let holds = |column: &&Column| {
+            column.is_collapsed && cards.iter().any(|card| column.cards.contains(card))
+        };
+        let folded = self.columns.iter().filter(holds);
+        let folded = folded.map(|column| column.id.clone()).collect();
+        let changes = self.changed_columns(&folded, |column| column.is_collapsed = false);
+        self.put_back(changes.into(), None, window, cx);
+    }
+
     fn toggle_column(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.settle_down(window, cx);
         let toggle = |column: &mut Column| column.is_collapsed = !column.is_collapsed;

@@ -1,5 +1,6 @@
 const MARGIN: f64 = 40.0;
 const GAP: f64 = 20.0;
+const FRAME: f64 = 160.0;
 const MIN_ZOOM: f64 = 0.25;
 const MAX_ZOOM: f64 = 2.0;
 
@@ -94,6 +95,19 @@ impl View {
                 y: corner.y - MARGIN,
             },
             zoom: 1.0,
+        }
+    }
+
+    pub fn framing(area: &Area, width: f64, height: f64) -> Self {
+        let room = |size: f64| (size - 2.0 * FRAME).max(FRAME);
+        let fits = (room(width) / area.w).min(room(height) / area.h);
+        let zoom = fits.clamp(MIN_ZOOM, 1.0);
+        Self {
+            corner: Spot {
+                x: area.x + (area.w - width / zoom) / 2.0,
+                y: area.y + (area.h - height / zoom) / 2.0,
+            },
+            zoom,
         }
     }
 

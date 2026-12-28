@@ -148,6 +148,7 @@ On a board:
 | Select boards, click **Icon**    | Changes their icon, or gives them a cover   |
 | Select notes, click the dots     | Turns them into headings, and back          |
 | Select an image, click **Edit**  | Opens it to crop, rotate or flip it         |
+| `Ctrl` + `K`, or the magnifier   | Searches all the boards                     |
 | Click a name in the path         | Goes back to that board                     |
 | `Ctrl` + `O`, or the folder icon | Opens another project                       |
 | `Enter`, while naming a board    | Keeps the new name. `Escape` discards it    |
@@ -181,6 +182,14 @@ Editing an image never changes its file: the crop, the rotation and the flip are
 
 The path at the top, such as `Home / Menu`, starts at the folder that was opened. The app never
 goes above it. A board that was already visited keeps its position and zoom until the app closes.
+
+The search looks in every board of the project: the names of boards and files, the text of notes,
+captions, line labels, column titles, and the title, description and address of links. Accents and
+capital letters do not matter: `pinata` finds `Piñata`. The up and down arrows choose a result, and
+`Enter` opens its board with the card selected and in view. If the card is in a collapsed column, the
+column expands, and undo collapses it again. A result that is a board opens that board. Results can be
+sorted by last viewed, last modified or relevance. Before you type, the search lists the last boards
+you viewed. That list is kept with the data of the app, not in the project. The trash is not searched.
 
 The trash, at the bottom left, lists what was deleted. **Restore** returns a card to its board and
 position, or to Home if that board no longer exists. **Delete forever** and **Empty trash** ask

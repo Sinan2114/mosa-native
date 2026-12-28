@@ -7,7 +7,7 @@ use gpui_kit::*;
 use crate::boards::{Boards, is_missing, read_patiently};
 use crate::saver::board_name;
 use crate::start::Start;
-use crate::{instructions, recent, theme};
+use crate::{instructions, recent, theme, viewed};
 
 const START_SIZE: Size<Pixels> = size(px(800.), px(650.));
 const BOARD_SIZE: Size<Pixels> = size(px(1440.), px(900.));
@@ -180,7 +180,12 @@ fn open_board(
         projects.retain(|(_, window)| open.contains(window));
         projects.push((real, window.window_handle()));
         cx.new(|cx| {
+            let recent_file = cx.global::<Windows>().recent_file.as_ref();
+            let viewed_file = recent_file.map(|file| file.with_file_name(viewed::FILE));
             let mut boards = Boards::new(folder, contents, window, cx);
+            if let Some(file) = viewed_file {
+                boards.remember(file, cx);
+            }
             if !cfg!(test) {
                 boards.watch(window, cx);
             }
