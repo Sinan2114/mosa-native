@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf, absolute};
 use std::process;
 use std::time::Duration;
 
-use board::Contents;
+use board::{Card, Contents};
 use gpui_kit::*;
 use image::{ImageFormat, RgbaImage, imageops};
 
@@ -218,7 +218,7 @@ impl Frame {
 }
 
 fn choose(asked: Option<Area>, cards: &[Area]) -> Result<Area, String> {
-    let all = surround(cards).ok_or("The board has no cards.")?;
+    let all = surround(cards).ok_or("There are no cards on the board.")?;
     let Some(area) = asked else {
         return Ok(all);
     };
@@ -229,6 +229,14 @@ fn choose(asked: Option<Area>, cards: &[Area]) -> Result<Area, String> {
     Err(format!(
         "There are no cards in that area. All the cards are in {x},{y},{w},{h}"
     ))
+}
+
+fn describe_unsorted(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => "\n1 card is in Unsorted, not in the picture: it has no position.".into(),
+        _ => format!("\n{count} cards are in Unsorted, not in the picture: they have no position."),
+    }
 }
 
 fn undrawn(error: impl Display) -> String {
@@ -244,13 +252,19 @@ async fn take(
 ) -> Result<String, String> {
     let shown = folder.display().to_string();
     let reading = cx.update(|cx| read_patiently(folder.clone(), cx));
-    let contents = reading.await.map_err(|error| {
+    let mut contents = reading.await.map_err(|error| {
         if is_missing(&error) {
             format!("Folder not found: {shown}")
         } else {
             format!("Could not open {shown}: {error}")
         }
     })?;
+    let columns = &contents.columns;
+    let in_column = |name: &String| columns.iter().any(|column| column.cards.contains(name));
+    let is_placed = |card: &Card| card.position.is_some() || in_column(&card.name);
+    let all = contents.cards.len();
+    contents.cards.retain(is_placed);
+    let unsorted = describe_unsorted(all - contents.cards.len());
     let images = cx.new(|_| Images::default());
     let (window, canvas) = cx
         .update(|cx| open_hidden(root, folder, contents, images.clone(), cx))
@@ -260,7 +274,9 @@ async fn take(
         .update(cx, |_, window, cx| {
             draw_without_mouse(window, cx);
             canvas.update(cx, |canvas, _| canvas.stack_cards());
-            choose(area, &canvas.read(cx).areas()).map(Frame::new)
+            let area = choose(area, &canvas.read(cx).areas());
+            area.map(Frame::new)
+                .map_err(|problem| format!("{problem}{unsorted}"))
         })
         .map_err(undrawn)??;
     let drawing = draw(&frame, window, &canvas, &images, cx);
@@ -271,7 +287,7 @@ async fn take(
         .map_err(|error| format!("The image could not be created: {error}"))?;
     board::write_file(image, bytes.get_ref())
         .map_err(|error| format!("Could not save {}: {error}", image.display()))?;
-    Ok(frame.describe(image))
+    Ok(frame.describe(image) + &unsorted)
 }
 
 fn open_hidden(

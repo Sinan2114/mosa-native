@@ -747,6 +747,7 @@ impl Canvas {
             pressed: Pressed::Line(id),
             grabbed: Grabbed {
                 lifted: Default::default(),
+                is_from_tray: false,
                 spots: started_at.map(|(index, card)| (index, card.spot)).collect(),
                 columns: columns.cloned().collect(),
                 lines: self.loose_lines(),
@@ -1061,6 +1062,9 @@ impl Canvas {
         let (end, area) = match self.selected.iter().next() {
             Some(name) => {
                 let card = &self.cards[self.index_of(name)?];
+                if card.is_hidden() {
+                    return None;
+                }
                 (End::Card(name.clone()), card.face())
             }
             None => {
@@ -1554,7 +1558,7 @@ mod tests {
         cx.simulate_input("Hi");
         let mut theirs = saved(&dir);
         theirs.lines[0].is_dashed = true;
-        canvas.update_in(cx, |canvas, window, cx| canvas.refresh(theirs, window, cx));
+        canvas.update(cx, |canvas, cx| canvas.refresh(theirs, cx));
         let shown = canvas.read_with(cx, |canvas, _| {
             (canvas.lines[0].is_dashed, canvas.is_behind)
         });
@@ -1667,9 +1671,7 @@ mod tests {
             "{notice}"
         );
         let contents = saved(&dir);
-        canvas.update_in(cx, |canvas, window, cx| {
-            canvas.refresh(contents, window, cx)
-        });
+        canvas.update(cx, |canvas, cx| canvas.refresh(contents, cx));
         let off = canvas.read_with(cx, |canvas, _| canvas.lines[0].bend.unwrap().off);
         assert_eq!(off, 30.0);
     }

@@ -119,6 +119,9 @@ On a board:
 | Drag a column by its title       | Moves it with its cards                     |
 | Drag a card over a column        | Puts it where the gap opens                 |
 | Drag a card out of a column      | Takes it back to the board                  |
+| Click **Unsorted**               | Opens the tray of cards without a position  |
+| Drag a card out of the tray      | Places it, or all the selected ones         |
+| Drag a card to the tray          | Takes it off the board and keeps the file   |
 | Drag the right edge of a column  | Changes its width                           |
 | Click a selected column's title  | Edits it                                    |
 | Click the corner of a column     | Collapses it to its title, or expands it    |
@@ -212,6 +215,11 @@ Undo and redo cover creating, deleting, moving, resizing, renaming, changing col
 icons, covers, tags, comments, lines or loop and editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
 program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
 the board is open. While you edit a note, the shortcuts act on its text.
+
+A file or folder that arrives without a position, such as one that an AI adds, waits in a tray called
+Unsorted and never covers another card. A button at the top right says how many there are and opens it.
+When it is empty the button goes away, and it comes back while you drag a card, so that you can drop it
+there. A card in the tray keeps its color, size, tags and comment, and its lines return when you place it.
 
 Changes made by another program, such as an AI working in the same folder, show up on their own.
 Zoom, position and selection stay as they are, and a card that you are dragging, resizing or editing

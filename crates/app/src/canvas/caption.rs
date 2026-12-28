@@ -404,9 +404,7 @@ mod tests {
         let theirs = BOARD.replace("Paper lantern", "Theirs");
         fs::write(dir.path().join("board.json"), theirs).unwrap();
         let contents = saved(&dir);
-        canvas.update_in(cx, |canvas, window, cx| {
-            canvas.refresh(contents, window, cx)
-        });
+        canvas.update(cx, |canvas, cx| canvas.refresh(contents, cx));
         settle(cx);
         assert!(canvas.read_with(cx, |canvas, _| canvas.is_captioning("A.png")));
         keys("escape", cx);

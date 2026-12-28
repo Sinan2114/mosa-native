@@ -7,6 +7,7 @@ mod link_form;
 mod player;
 mod previews;
 mod tags;
+mod tray;
 
 use std::collections::{HashMap, HashSet};
 use std::mem;
@@ -25,17 +26,18 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use self::caption::{Captioning, draw_caption};
-use self::columns::{Gap, Layer, Slot, Titling, area_of, stack};
+use self::columns::{Gap, Layer, Slot, Titling, stack};
 use self::comments::{Commenting, Reading};
 use self::files::{FILE_HEIGHT, draw_file, draw_link, guessed_link_height, paper_box};
 use self::lines::{Labeling, LineDrag, Target};
 use self::link_form::LinkForm;
 use self::player::{Players, Slider};
 use self::previews::Previews;
+use self::tray::Tray;
 use crate::boards::{describe_left, is_missing};
 use crate::editor::Editor;
 use crate::format::{Format, Line};
-use crate::geometry::{Area, Spot, View, free_spot, reading_order};
+use crate::geometry::{Area, Spot, View, reading_order};
 use crate::history::{Changes, Covered, Doomed, Dyed, Gone, History, Moved, Seat, Step, Way};
 use crate::icon_picker::Choice;
 use crate::icons::Glyph;
@@ -480,6 +482,7 @@ enum Action {
 struct Grabbed {
     spots: Vec<(usize, Spot)>,
     lifted: HashSet<String>,
+    is_from_tray: bool,
     columns: Vec<Column>,
     lines: Vec<board::Line>,
 }
@@ -550,6 +553,7 @@ pub struct Canvas {
     tags: Entity<TagList>,
     previews: Previews,
     players: Players,
+    tray: Tray,
     history: History,
 }
 
@@ -573,7 +577,8 @@ impl Canvas {
         let corners = columns.iter().map(|column| (column.x, column.y));
         let corners = corners.chain(loose.filter_map(|card| card.position));
         let view = View::around(corners.map(|(x, y)| Spot { x, y }));
-        let cards = arrange(cards, &columns, view, window.viewport_size());
+        let cards = arrange(cards, &columns);
+        let tray = Tray::new(&cards);
         cx.observe(&saver, |_, _, cx| cx.notify()).detach();
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
@@ -617,6 +622,7 @@ impl Canvas {
             tags: cx.new(|_| TagList::default()),
             previews: Previews::default(),
             players: Players::default(),
+            tray,
             history: History::default(),
         }
     }
@@ -666,6 +672,11 @@ impl Canvas {
             return false;
         };
         self.settle_down(window, cx);
+        if let Card(name) = place
+            && self.reveal_unsorted(name, cx)
+        {
+            return true;
+        }
         self.unfold(&cards, window, cx);
         match place {
             Card(name) => {
@@ -1233,14 +1244,9 @@ impl Canvas {
         }
     }
 
-    pub fn refresh(
-        &mut self,
-        contents: impl Into<Contents>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn refresh(&mut self, contents: impl Into<Contents>, cx: &mut Context<Self>) {
         let Contents {
-            mut cards,
+            cards,
             columns,
             lines,
         } = contents.into();
@@ -1256,16 +1262,7 @@ impl Canvas {
             columns
         };
         self.is_behind = !held.is_empty() || self.holds_lines() || self.holds_columns();
-        let places: Vec<_> = cards.iter().map(Place::of).collect();
-        let spots: HashMap<_, _> = self.cards.iter().map(|c| (&c.name, c.spot)).collect();
-        for card in &mut cards {
-            let shown = spots.get(&card.name).map(|spot| (spot.x, spot.y));
-            card.position = card.position.or(shown);
-        }
-        let mut cards = arrange(cards, &columns, self.view, window.viewport_size());
-        for (card, place) in cards.iter_mut().zip(places) {
-            card.place = place;
-        }
+        let mut cards = arrange(cards, &columns);
         if held.is_empty() && self.shows(&mut cards, &columns) && self.lines == lines {
             return;
         }
@@ -1559,6 +1556,8 @@ impl Canvas {
             _ if is_shifted => {}
             "delete" | "backspace" => self.trash_selected(window, cx),
             "escape" => {
+                let is_idle = self.has_only_lines() && self.selected_lines.is_empty();
+                self.tray.is_open &= !is_idle || self.drag.is_some();
                 self.drop_drag(window, cx);
                 self.clear_selection();
                 cx.notify();
@@ -1762,6 +1761,7 @@ impl Canvas {
         Grabbed {
             spots: self.selected_spots(),
             lifted: HashSet::new(),
+            is_from_tray: false,
             columns: self.movable_columns(),
             lines: self.loose_lines(),
         }
@@ -1911,12 +1911,7 @@ impl Canvas {
                                 this.warn(problem, cx);
                             }
                             cx.emit(TrashedCard(folder.join(&name)));
-                            let spot = card.map(|card| card.spot).unwrap_or_default();
-                            gone.push(Gone {
-                                name,
-                                removed,
-                                spot,
-                            });
+                            gone.push(Gone { name, removed });
                         }
                         Err(error) => {
                             this.cards.extend(card);
@@ -1995,8 +1990,8 @@ impl Canvas {
                     this.drop_drag(window, cx);
                     this.stop_editing(window, cx);
                 }
-                let (mut names, mut spots) = (Vec::new(), HashMap::new());
-                for (Gone { name, spot, .. }, restored) in restored.cards.into_iter().rev() {
+                let mut names = Vec::new();
+                for (Gone { name, .. }, restored) in restored.cards.into_iter().rev() {
                     match restored {
                         Ok(restored) => {
                             let new_name = restored.name;
@@ -2007,7 +2002,6 @@ impl Canvas {
                             if let Some(problem) = describe_left(&restored.left) {
                                 this.warn(problem, cx);
                             }
-                            spots.insert(new_name.clone(), spot);
                             names.push(new_name);
                         }
                         Err(error) => {
@@ -2027,7 +2021,7 @@ impl Canvas {
                         columns: all,
                         ..
                     }) => {
-                        this.show_again(cards, &spots);
+                        this.show_again(cards, &names);
                         let mut all = all;
                         all.retain(|column| {
                             columns.contains(&column.id) || this.column(&column.id).is_some()
@@ -2058,17 +2052,12 @@ impl Canvas {
             .update(cx, |saver, cx| saver.run(work, done, window, cx));
     }
 
-    fn show_again(&mut self, cards: Vec<Card>, spots: &HashMap<String, Spot>) {
+    fn show_again(&mut self, cards: Vec<Card>, names: &[String]) {
         for (index, card) in cards.into_iter().enumerate() {
-            let Some(spot) = spots.get(&card.name) else {
-                continue;
-            };
-            let is_placed = card.position.is_some();
-            let mut card = Placed::new(card);
-            if !is_placed {
-                card.spot = *spot;
+            if names.contains(&card.name) {
+                let index = index.min(self.cards.len());
+                self.cards.insert(index, Placed::new(card));
             }
-            self.cards.insert(index.min(self.cards.len()), card);
         }
     }
 
@@ -2550,6 +2539,10 @@ impl Canvas {
         };
         let cursor = self.view.to_canvas(self.on_canvas(drag.cursor));
         match &drag.action {
+            Action::Move { grabbed, .. } if grabbed.is_from_tray => {
+                self.pile_up(&grabbed.clone(), cursor);
+                self.gap = self.find_gap(cursor);
+            }
             Action::Move { grabbed, .. } => {
                 let dx = (cursor.x - drag.from.x).round();
                 let dy = (cursor.y - drag.from.y).round();
@@ -2635,6 +2628,7 @@ impl Canvas {
     }
 
     fn drop_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let goes_to_tray = self.is_over_tray();
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -2676,8 +2670,13 @@ impl Canvas {
             }
             Action::Select { .. } => return,
         };
+        let leaves_tray = grabbed.is_from_tray && drag.is_moving;
+        if leaves_tray && !self.bounds.contains(&drag.cursor) {
+            return;
+        }
         let mut spots = grabbed.spots.iter();
-        let is_still = spots.all(|(index, spot)| self.cards[*index].spot == *spot)
+        let is_still = !leaves_tray
+            && spots.all(|(index, spot)| self.cards[*index].spot == *spot)
             && grabbed.columns.iter().all(|it| self.columns.contains(it))
             && grabbed.lines.iter().all(|it| self.lines.contains(it));
         if is_still {
@@ -2689,8 +2688,8 @@ impl Canvas {
             }
             return;
         }
-        if gap.is_some() || !grabbed.lifted.is_empty() {
-            self.drop_cards(grabbed, gap, window, cx);
+        if goes_to_tray || gap.is_some() || !grabbed.lifted.is_empty() {
+            self.drop_cards(grabbed, gap, goes_to_tray, window, cx);
         } else {
             self.save_all(grabbed, window, cx);
         }
@@ -2801,14 +2800,17 @@ impl Canvas {
 
     fn wanted_images(&self, scale: f64) -> Vec<Want> {
         let want = |card: &Placed| {
-            if card.is_hidden() || !self.is_near(&card.drawn_or_guessed_area()) {
+            let (tile, zoom) = if self.is_in_open_tray(card) {
+                (ROW_TILE, 1.0)
+            } else if card.is_hidden() || !self.is_near(&card.drawn_or_guessed_area()) {
                 return None;
-            }
+            } else {
+                (BOARD_TILE, self.view.zoom)
+            };
             if card.link.is_some() {
-                return self.want_preview(card, self.view.zoom * scale);
+                return self.want_preview(card, zoom * scale);
             }
-            let file = self.folder.join(&card.name);
-            card.want(file, BOARD_TILE, self.view.zoom * scale)
+            card.want(self.folder.join(&card.name), tile, zoom * scale)
         };
         self.cards.iter().filter_map(want).collect()
     }
@@ -3377,22 +3379,20 @@ impl Preview {
     }
 
     pub fn draw(&self, picture: Picture, cx: &App) -> Div {
-        if self.0.image.is_some() {
-            return draw_picture(
-                &self.0,
-                picture,
-                draw_caption(&self.0, 1.0, cx),
-                false,
-                1.0,
-                cx,
-            );
-        }
-        let Some(look) = &self.0.look else {
-            return card_box(&self.0, None, 1.0, cx);
-        };
-        let name = self.0.text.clone().into_any_element();
-        draw_row(look, picture, name, PREVIEW_WIDTH, Vec::new(), 1.0, cx)
+        draw_still(&self.0, picture, PREVIEW_WIDTH, cx)
     }
+}
+
+fn draw_still(card: &Placed, picture: Picture, width: f64, cx: &App) -> Div {
+    if card.image.is_some() {
+        let caption = draw_caption(card, 1.0, cx);
+        return draw_picture(card, picture, caption, false, 1.0, cx);
+    }
+    let Some(look) = &card.look else {
+        return card_box(card, None, 1.0, cx);
+    };
+    let name = card.text.clone().into_any_element();
+    draw_row(look, picture, name, width, Vec::new(), 1.0, cx)
 }
 
 fn drop_offset(kind: Kind) -> (f64, f64) {
@@ -3458,38 +3458,9 @@ fn draft(kind: Kind) -> Card {
     }
 }
 
-fn arrange(
-    cards: Vec<Card>,
-    columns: &[Column],
-    view: View,
-    size: gpui_kit::Size<Pixels>,
-) -> Vec<Placed> {
-    let has_spot: Vec<_> = cards.iter().map(|card| card.position.is_some()).collect();
+fn arrange(cards: Vec<Card>, columns: &[Column]) -> Vec<Placed> {
     let mut cards: Vec<_> = cards.into_iter().map(Placed::new).collect();
-    let heights = stack(&mut cards, columns, &HashSet::new(), None);
-    let columns = columns.iter().map(|column| area_of(column, &heights));
-    let (mut taken, mut loose) = (columns.collect::<Vec<_>>(), Vec::new());
-    for (card, has_spot) in cards.iter_mut().zip(has_spot) {
-        if card.slot.is_some() {
-            continue;
-        }
-        if has_spot {
-            taken.push(card.guessed_area());
-        } else {
-            loose.push(card);
-        }
-    }
-    let visible = Area {
-        x: view.corner.x,
-        y: view.corner.y,
-        w: size.width.into(),
-        h: size.height.into(),
-    };
-    for card in loose {
-        let area = card.guessed_area();
-        card.spot = free_spot(&taken, visible, area.w, area.h);
-        taken.push(card.guessed_area());
-    }
+    stack(&mut cards, columns, &HashSet::new(), None);
     cards
 }
 
@@ -3534,6 +3505,8 @@ impl Canvas {
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.stack_cards();
+        self.tray.is_aimed = self.is_over_tray();
+        self.tray.area = Bounds::default();
         self.check_links(cx);
         self.read_tracks(cx);
         let plays = window.is_window_active();
@@ -3549,7 +3522,19 @@ impl Render for Canvas {
         };
         let layers = self.layers().into_iter().filter(is_drawn);
         let layers = layers.chain(edited.map(Layer::Card));
-        div()
+        let mut layers: Vec<_> = layers.collect();
+        let mut over_edge = Vec::new();
+        if self.is_dragging_outside() {
+            let dragged = self.dragged_cards();
+            let is_dragged =
+                |layer: &mut Layer| matches!(layer, Layer::Card(index) if dragged.contains(index));
+            over_edge.extend(layers.extract_if(.., is_dragged));
+        }
+        let over_edge = over_edge.into_iter().filter_map(|layer| match layer {
+            Layer::Card(index) => Some(self.render_card(index, cx)),
+            Layer::Column(_) => None,
+        });
+        let board = div()
             .id("canvas")
             .size_full()
             .relative()
@@ -3575,14 +3560,23 @@ impl Render for Canvas {
                 .absolute()
                 .size_full(),
             )
-            .children(layers.filter_map(|layer| match layer {
+            .children(layers.into_iter().filter_map(|layer| match layer {
                 Layer::Card(index) => Some(self.render_card(index, cx).into_any_element()),
                 Layer::Column(index) => self.render_column(index, cx),
             }))
             .child(self.render_lines(cx))
             .children(self.render_box(cx))
             .children(self.render_link_form(cx))
-            .child(self.render_messages(cx))
+            .children(self.render_tray_hint(cx))
+            .children(self.render_tray_button(cx))
+            .child(self.render_messages(cx));
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .child(div().flex_1().min_w_0().h_full().child(board))
+            .children(self.render_tray(cx))
+            .children(over_edge)
     }
 }
 
@@ -4088,7 +4082,7 @@ mod tests {
     }
 
     fn refresh(canvas: &Entity<Canvas>, cards: Vec<Card>, cx: &mut VisualTestContext) {
-        canvas.update_in(cx, |canvas, window, cx| canvas.refresh(cards, window, cx));
+        canvas.update(cx, |canvas, cx| canvas.refresh(cards, cx));
         cx.update(|window, cx| window.render_frame(cx));
     }
 

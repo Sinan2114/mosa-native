@@ -451,7 +451,7 @@ impl Boards {
             }
             (Ok(contents), Some(canvas)) => {
                 if settled.is_some() && self.saver.read(cx).settled(&folder) == settled {
-                    canvas.update(cx, |canvas, cx| canvas.refresh(contents, window, cx));
+                    canvas.update(cx, |canvas, cx| canvas.refresh(contents, cx));
                 } else {
                     is_fresh = false;
                     self.look(RETRY, window, cx);
@@ -1996,6 +1996,7 @@ mod tests {
         let (dir, boards, cx) = open(cx);
         let menu = dir.path().join("Menu");
         fs::write(menu.join("Welcome.md"), "inner").unwrap();
+        write_position(&menu, "Welcome.md", 400);
         let outer = fs::read_to_string(dir.path().join("Welcome.md")).unwrap();
         enter(&boards, "Menu", cx);
         enter(&boards, "Welcome.md", cx);
@@ -2024,6 +2025,8 @@ mod tests {
         let deep = dir.path().join("Menu/Música y luces/Año 1");
         fs::create_dir_all(&deep).unwrap();
         fs::write(deep.join("Last.md"), "").unwrap();
+        write_position(&dir.path().join("Menu"), "Música y luces", 400);
+        write_position(&dir.path().join("Menu/Música y luces"), "Año 1", 0);
         enter(&boards, "Menu", cx);
         enter(&boards, "Música y luces", cx);
         enter(&boards, "Año 1", cx);
@@ -3020,6 +3023,7 @@ mod tests {
         use_tool("Color", cx);
         press("Teal", cx);
         fs::create_dir(dir.path().join("Menu/Deep")).unwrap();
+        write_position(&dir.path().join("Menu"), "Deep", 400);
         let cover = dir.path().join("Menu/Deep/.portada.png");
         image::RgbImage::new(30, 30).save(cover).unwrap();
         enter(&boards, "Menu", cx);
@@ -3742,9 +3746,29 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn an_unsorted_card_is_reached_in_the_tray(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        for index in 10..40 {
+            fs::write(dir.path().join(format!("New {index}.md")), "Text").unwrap();
+        }
+        fs::write(dir.path().join("New 39.md"), "An accordion").unwrap();
+        let (view, _) = shown(&boards, cx);
+        search_and_enter("accordion", cx);
+        assert_eq!(selected(&boards, cx), only("New 39.md"));
+        assert_eq!(shown(&boards, cx).0, view);
+        let is_seen = cx.update(|window, _| {
+            let panel = window.find("unsorted-panel").bounds();
+            let card = window.find("unsorted-New 39.md").bounds();
+            panel.top() <= card.top() && card.bottom() <= panel.bottom()
+        });
+        assert!(is_seen);
+    }
+
+    #[gpui_kit::test]
     fn a_card_written_after_the_board_was_open_is_reached(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         fs::write(dir.path().join("Music.md"), "An accordion").unwrap();
+        write_position(dir.path(), "Music.md", 2000);
         search_and_enter("accordion", cx);
         assert_eq!(selected(&boards, cx), only("Music.md"));
         assert!(off_center(&boards, cx) < 1.0);

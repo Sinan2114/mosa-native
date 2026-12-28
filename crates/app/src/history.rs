@@ -122,7 +122,6 @@ pub struct Doomed {
 pub struct Gone {
     pub name: String,
     pub removed: Removed,
-    pub spot: Spot,
 }
 
 #[derive(Clone)]

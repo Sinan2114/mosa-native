@@ -712,11 +712,16 @@ impl Layout {
             return Err(moved());
         }
         let entry = self.entry(dir, name).ok_or_else(moved)?;
+        let shown = |entry: &Map<String, Value>, key| entry.get(key).and_then(Value::as_f64);
+        if to.position.is_some() && shown(entry, "x").zip(shown(entry, "y")).is_none() {
+            entry.shift_remove("x");
+            entry.shift_remove("y");
+        }
         for ((key, from), (_, to)) in from.numbers().into_iter().zip(to.numbers()) {
             if from == to {
                 continue;
             }
-            if entry.get(key).and_then(Value::as_f64) != from {
+            if shown(entry, key) != from {
                 return Err(moved());
             }
             set(entry, key, to.map(number));

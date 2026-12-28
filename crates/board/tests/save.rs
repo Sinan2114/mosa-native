@@ -219,3 +219,20 @@ fn a_shift_writes_nothing_if_a_card_was_changed() {
     let card = &read(dir.path()).unwrap()[0];
     assert_eq!((card.position, card.width), (Some((0.0, 0.0)), Some(500.0)));
 }
+
+#[test]
+fn a_card_with_half_a_position_can_be_placed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("A.md"), "").unwrap();
+    let half = r#"{ "cards": [{ "name": "A.md", "x": 5 }] }"#;
+    fs::write(dir.path().join("board.json"), half).unwrap();
+    let from = Place::of(&read(dir.path()).unwrap()[0]);
+    assert_eq!(from.position, None);
+    let to = Place {
+        position: Some((30.0, 40.0)),
+        ..from.clone()
+    };
+    let name = "A.md".into();
+    shift(dir.path(), &[Shift { name, from, to }]).unwrap();
+    assert_eq!(read(dir.path()).unwrap()[0].position, Some((30.0, 40.0)));
+}
