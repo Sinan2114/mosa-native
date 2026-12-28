@@ -194,10 +194,10 @@ impl Texts {
     }
 
     pub fn search(&self, typed: &str) -> Vec<Group> {
-        let wanted = fold(typed.trim()).0;
-        if wanted.chars().count() < SHORTEST {
+        if !is_long_enough(typed) {
             return Vec::new();
         }
+        let wanted = fold(typed.trim()).0;
         let in_body = fold(&plain(typed)).0;
         let groups = self.boards.iter().map(|(about, entries)| Group {
             about: about.clone(),
@@ -207,10 +207,6 @@ impl Texts {
                 .collect(),
         });
         groups.filter(|group| !group.hits.is_empty()).collect()
-    }
-
-    pub fn boards(&self) -> impl Iterator<Item = &About> {
-        self.boards.iter().map(|(about, _)| about)
     }
 }
 
@@ -234,6 +230,10 @@ impl Entry {
             around,
         })
     }
+}
+
+pub fn is_long_enough(typed: &str) -> bool {
+    fold(typed.trim()).0.chars().count() >= SHORTEST
 }
 
 fn read_card(path: PathBuf, name: &str, card: Option<&Value>) -> Entry {

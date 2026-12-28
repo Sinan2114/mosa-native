@@ -20,6 +20,7 @@ mod picture;
 mod previews;
 mod recent;
 mod saver;
+mod search;
 mod single;
 mod start;
 mod theme;

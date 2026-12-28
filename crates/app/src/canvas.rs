@@ -347,7 +347,7 @@ impl Placed {
     }
 }
 
-fn count_label(board: &Board) -> String {
+pub fn count_label(board: &Board) -> String {
     let count = |count: usize, noun: &str| {
         let plural = if count == 1 { "" } else { "s" };
         format!("{count} {noun}{plural}")
@@ -378,6 +378,22 @@ pub struct Crumb {
     pub color: u32,
     pub file: PathBuf,
     pub want: Option<Want>,
+}
+
+impl Crumb {
+    pub fn draw(&self, images: &Images, size: f64) -> Div {
+        let radius = px(3.);
+        let picture = match self.want {
+            Some(_) => images.picture(&self.file),
+            None => Picture::Failed,
+        };
+        let square = div().flex_none().size(px(size as f32)).rounded(radius);
+        match picture {
+            Picture::Ready(data) => square.child(images::draw_cover(data, radius)),
+            Picture::Loading => square,
+            Picture::Failed => square.bg(rgb(self.color)),
+        }
+    }
 }
 
 type Covering = Vec<(Covered, Result<Option<Cover>, Error>)>;
