@@ -1,3 +1,4 @@
+mod columns;
 mod lines;
 
 use std::collections::{HashMap, HashSet};
@@ -6,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use board::{
-    Board, Card, Content, Contents, Cover, CoverFile, Edit, Error, Height, Image, LineChange, Move,
-    Place, Removed, Style, Trashed,
+    Board, Card, Column, Content, Contents, Cover, CoverFile, Edit, Error, Height, Image,
+    LineChange, Move, Place, Removed, Style, Trashed,
 };
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
@@ -16,6 +17,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use self::columns::{Layer, Slot, area_of, stack};
 use self::lines::{Labeling, LineDrag, Target};
 use crate::boards::is_missing;
 use crate::editor::Editor;
@@ -34,6 +36,8 @@ const CARD_WIDTH: f64 = 300.0;
 const BOARD_WIDTH: f64 = 144.0;
 const BOARD_HEIGHT: f64 = 124.0;
 const BOARD_TILE: f64 = 72.0;
+const ROW_HEIGHT: f64 = 92.0;
+const ROW_TILE: f64 = 60.0;
 const BOARD_NAME_SIZE: f64 = 15.0;
 const NOTE_DROP_OFFSET: (f64, f64) = (150.0, 30.0);
 const BOARD_DROP_OFFSET: (f64, f64) = (72.0, 40.0);
@@ -48,7 +52,6 @@ const SWATCH_COLOR: f64 = 112.0;
 const SWATCH_NAME: f64 = 32.0;
 const NO_COLOR: u32 = 0xd5d9de;
 const PREVIEW_WIDTH: f64 = 200.0;
-const PREVIEW_TILE: f64 = 60.0;
 const PADDING: f64 = 12.0;
 const CAPTION_SIDE: f64 = 24.0;
 const CAPTION_TOP: f64 = 16.0;
@@ -70,6 +73,7 @@ const MIN_GRIP: Pixels = px(10.);
 const GRIP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round"><path d="M11 3 3 11M11 7 7 11"/></svg>"##;
 const LINE_HALF: f64 = 60.0;
 const LINE_DRAFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><path d="M0 120 114 6" stroke="#000" stroke-width="2"/><path d="M120 0 116 11 109 4z"/></svg>"##;
+const SAME_HEIGHT: f64 = 0.01;
 const VIEW_MARGIN: f64 = 200.0;
 const NUDGE: f64 = 5.0;
 const BIG_NUDGE: f64 = 20.0;
@@ -88,6 +92,7 @@ struct Placed {
     height: Option<f64>,
     drawn_height: f64,
     place: Place,
+    slot: Option<Slot>,
 }
 
 #[derive(PartialEq)]
@@ -135,6 +140,7 @@ impl Placed {
             height: None,
             drawn_height: 0.0,
             place,
+            slot: None,
         };
         placed.fit();
         placed.set_text(text);
@@ -169,7 +175,23 @@ impl Placed {
         self.fit();
     }
 
+    fn set_slot(&mut self, slot: Option<Slot>) {
+        if self.slot != slot {
+            self.slot = slot;
+            self.fit();
+        }
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.slot.is_some_and(|slot| slot.is_hidden)
+    }
+
     fn fit(&mut self) {
+        if let Some(slot) = self.slot {
+            let height = self.look.is_some().then_some(ROW_HEIGHT);
+            (self.width, self.height) = (slot.width, height);
+            return;
+        }
         let own_width = self.place.width.unwrap_or(CARD_WIDTH);
         (self.width, self.height) = match self.style() {
             _ if self.look.is_some() => (BOARD_WIDTH, Some(BOARD_HEIGHT)),
@@ -405,6 +427,9 @@ pub struct Canvas {
     focus: FocusHandle,
     folder: PathBuf,
     cards: Vec<Placed>,
+    columns: Vec<Column>,
+    column_heights: HashMap<String, f64>,
+    is_unsettled: bool,
     lines: Vec<board::Line>,
     label_areas: HashMap<String, Area>,
     selected_lines: HashSet<String>,
@@ -439,14 +464,17 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let Contents { cards, lines, .. } = contents.into();
-        let view = View::around(
-            cards
-                .iter()
-                .filter_map(|card| card.position)
-                .map(|(x, y)| Spot { x, y }),
-        );
-        let cards = arrange(cards, view, window.viewport_size());
+        let Contents {
+            cards,
+            columns,
+            lines,
+        } = contents.into();
+        let is_loose = |card: &&Card| columns.iter().all(|it| !it.cards.contains(&card.name));
+        let loose = cards.iter().filter(is_loose);
+        let corners = columns.iter().map(|column| (column.x, column.y));
+        let corners = corners.chain(loose.filter_map(|card| card.position));
+        let view = View::around(corners.map(|(x, y)| Spot { x, y }));
+        let cards = arrange(cards, &columns, view, window.viewport_size());
         cx.observe(&saver, |_, _, cx| cx.notify()).detach();
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
@@ -456,6 +484,9 @@ impl Canvas {
             focus: cx.focus_handle(),
             folder,
             cards,
+            columns,
+            column_heights: HashMap::new(),
+            is_unsettled: true,
             lines,
             label_areas: HashMap::new(),
             selected_lines: HashSet::new(),
@@ -522,8 +553,14 @@ impl Canvas {
     }
 
     pub fn areas(&self) -> Vec<Area> {
-        let cards = self.cards.iter().map(Placed::drawn_area);
-        cards.chain(self.line_areas()).collect()
+        let cards = self.cards.iter().filter(|card| !card.is_hidden());
+        let columns = self.columns.iter().map(|it| self.column_area(it));
+        let all = cards.map(Placed::drawn_area).chain(columns);
+        all.chain(self.line_areas()).collect()
+    }
+
+    pub fn is_settled(&self) -> bool {
+        !self.is_unsettled
     }
 
     pub fn look_from(&mut self, view: View, cx: &mut Context<Self>) {
@@ -548,7 +585,10 @@ impl Canvas {
     }
 
     pub fn next_image(&self, name: &str, step: isize, cx: &App) -> Option<String> {
-        let is_image = |index: &usize| self.is_shown(*index, cx) || self.cards[*index].name == name;
+        let is_image = |index: &usize| {
+            let card = &self.cards[*index];
+            card.name == name || !card.is_hidden() && self.is_shown(*index, cx)
+        };
         let images: Vec<_> = (0..self.cards.len()).filter(is_image).collect();
         let area = |index: &usize| self.cards[*index].drawn_or_guessed_area();
         let areas: Vec<_> = images.iter().map(area).collect();
@@ -971,7 +1011,9 @@ impl Canvas {
         cx: &mut Context<Self>,
     ) {
         let Contents {
-            mut cards, lines, ..
+            mut cards,
+            columns,
+            lines,
         } = contents.into();
         let held = self.held(cx);
         let lines = if self.holds_lines() {
@@ -986,11 +1028,11 @@ impl Canvas {
             let shown = spots.get(&card.name).map(|spot| (spot.x, spot.y));
             card.position = card.position.or(shown);
         }
-        let mut cards = arrange(cards, self.view, window.viewport_size());
+        let mut cards = arrange(cards, &columns, self.view, window.viewport_size());
         for (card, place) in cards.iter_mut().zip(places) {
             card.place = place;
         }
-        if held.is_empty() && self.shows(&mut cards) && self.lines == lines {
+        if held.is_empty() && self.shows(&mut cards, &columns) && self.lines == lines {
             return;
         }
         let names: Vec<_> = self.cards.iter().map(|card| card.name.clone()).collect();
@@ -1004,6 +1046,7 @@ impl Canvas {
             }
         }
         self.cards = cards;
+        self.columns = columns;
         self.lines = lines;
         self.follow_cards(&names);
         self.selected
@@ -1014,12 +1057,15 @@ impl Canvas {
         cx.notify();
     }
 
-    fn shows(&self, cards: &mut [Placed]) -> bool {
-        cards.len() == self.cards.len()
-            && cards.iter_mut().zip(&self.cards).all(|(card, shown)| {
-                card.drawn_height = shown.drawn_height;
-                card == shown
-            })
+    fn shows(&self, cards: &mut [Placed], columns: &[Column]) -> bool {
+        if cards.len() != self.cards.len() || self.columns != columns {
+            return false;
+        }
+        for (card, shown) in cards.iter_mut().zip(&self.cards) {
+            card.drawn_height = shown.drawn_height;
+        }
+        stack(cards, columns);
+        *cards == *self.cards
     }
 
     fn held(&self, cx: &App) -> HashSet<String> {
@@ -1224,7 +1270,8 @@ impl Canvas {
         };
         match key.as_str() {
             "a" if *modifiers == secondary => {
-                self.selected = self.cards.iter().map(|card| card.name.clone()).collect();
+                let shown = self.cards.iter().filter(|card| !card.is_hidden());
+                self.selected = shown.map(|card| card.name.clone()).collect();
                 self.selected_lines = self.shown_lines().map(|line| line.id.clone()).collect();
                 cx.notify();
             }
@@ -1436,7 +1483,7 @@ impl Canvas {
     fn selected_spots(&self) -> Vec<(usize, Spot)> {
         let cards = self.cards.iter().enumerate();
         cards
-            .filter(|(_, card)| self.selected.contains(&card.name))
+            .filter(|(_, card)| card.slot.is_none() && self.selected.contains(&card.name))
             .map(|(index, card)| (index, card.spot))
             .collect()
     }
@@ -2184,7 +2231,10 @@ impl Canvas {
                 self.selected = self
                     .cards
                     .iter()
-                    .filter(|card| before.contains(&card.name) || area.overlaps(&card.drawn_area()))
+                    .filter(|card| {
+                        let is_over = !card.is_hidden() && area.overlaps(&card.drawn_area());
+                        is_over || before.contains(&card.name)
+                    })
                     .map(|card| card.name.clone())
                     .collect();
             }
@@ -2323,7 +2373,15 @@ impl Canvas {
 
     fn is_in_view(&self, index: usize) -> bool {
         let card = &self.cards[index];
-        card.drawn_height == 0.0 || self.is_naming(index) || self.is_near(&card.drawn_area())
+        let is_near = || match card.slot {
+            Some(_) => {
+                let mut columns = self.columns.iter();
+                let column = columns.find(|column| column.cards.contains(&card.name));
+                column.is_none_or(|column| self.is_near(&self.column_area(column)))
+            }
+            None => self.is_near(&card.drawn_area()),
+        };
+        !card.is_hidden() && (card.drawn_height == 0.0 || self.is_naming(index) || is_near())
     }
 
     fn is_near(&self, area: &Area) -> bool {
@@ -2339,7 +2397,7 @@ impl Canvas {
 
     fn wanted_images(&self, scale: f64) -> Vec<Want> {
         let want = |card: &Placed| {
-            if !self.is_near(&card.drawn_or_guessed_area()) {
+            if card.is_hidden() || !self.is_near(&card.drawn_or_guessed_area()) {
                 return None;
             }
             let file = self.folder.join(&card.name);
@@ -2372,7 +2430,11 @@ impl Canvas {
                 let file = card.picture_file(self.folder.join(&card.name));
                 let picture = self.picture(&file, cx);
                 let name = self.render_name(index, cx);
-                draw_board(look, picture, name, shadow, zoom, cx)
+                if card.slot.is_some() {
+                    draw_row(look, picture, name, card.width, shadow, zoom, cx)
+                } else {
+                    draw_board(look, picture, name, shadow, zoom, cx)
+                }
             }
             None if card.image.is_some() => {
                 let picture = self.images.read(cx).picture(&self.folder.join(&card.name));
@@ -2386,16 +2448,22 @@ impl Canvas {
         };
         let (this, name) = (cx.entity(), card.name.clone());
         let measure = canvas(
-            move |bounds, _, cx| {
-                this.update(cx, |this, _| {
+            move |bounds, window, cx| {
+                this.update(cx, |this, cx| {
                     if let Some(card) = this.cards.get_mut(index) {
-                        card.drawn_height = f64::from(bounds.size.height) / zoom;
+                        let height = f64::from(bounds.size.height) / zoom;
+                        let is_other = (card.drawn_height - height).abs() > SAME_HEIGHT;
+                        card.drawn_height = height;
+                        if is_other && card.slot.is_some() {
+                            this.is_unsettled = true;
+                            cx.on_next_frame(window, |_, _, cx| cx.notify());
+                        }
                     }
                 });
             },
             |_, _, _, _| {},
         );
-        let is_fixed = card.look.is_some() || card.is_swatch();
+        let is_fixed = card.look.is_some() || card.is_swatch() || card.slot.is_some();
         let sides = (!is_fixed).then(|| self.render_sides(index, cx));
         div()
             .id(format!("card-{name}"))
@@ -2615,7 +2683,7 @@ fn draw_swatch(card: &Placed, zoom: f64, cx: &App) -> Div {
     let scaled = |length: f64| px((length * zoom) as f32);
     let color = board::parse_color(card.text.trim()).unwrap_or(NO_COLOR);
     div()
-        .w(scaled(SWATCH_WIDTH))
+        .w(scaled(card.width))
         .rounded(scaled(4.0))
         .border(BORDER)
         .border_color(cx.theme().border)
@@ -2794,6 +2862,50 @@ fn draw_board(
         )
 }
 
+fn draw_row(
+    look: &BoardLook,
+    picture: Picture,
+    name: AnyElement,
+    width: f64,
+    shadow: Vec<BoxShadow>,
+    zoom: f64,
+    cx: &App,
+) -> Div {
+    let scaled = |length: f64| px((length * zoom) as f32);
+    let (tile, radius) = (scaled(ROW_TILE), scaled(13.0));
+    div()
+        .flex()
+        .gap(scaled(15.0))
+        .w(scaled(width))
+        .min_h(scaled(ROW_HEIGHT))
+        .py(scaled(16.0))
+        .pr(scaled(16.0))
+        .pl(scaled(24.0))
+        .bg(palette(cx).tint)
+        .child(draw_tile(look, picture, tile, radius, cx).shadow(shadow))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pt(scaled(11.0))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(scaled(BOARD_NAME_SIZE))
+                        .line_height(scaled(LINE_HEIGHT))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .text_size(scaled(12.0))
+                        .line_height(scaled(16.0))
+                        .text_color(palette(cx).subtle)
+                        .child(look.count.clone()),
+                ),
+        )
+}
+
 pub struct Preview(Placed);
 
 impl Preview {
@@ -2810,7 +2922,7 @@ impl Preview {
     }
 
     pub fn want(&self, path: PathBuf, scale: f64) -> Option<Want> {
-        self.0.want(path, PREVIEW_TILE, scale)
+        self.0.want(path, ROW_TILE, scale)
     }
 
     pub fn picture_file(&self, path: PathBuf) -> PathBuf {
@@ -2824,43 +2936,8 @@ impl Preview {
         let Some(look) = &self.0.look else {
             return card_box(&self.0, None, 1.0, cx);
         };
-        div()
-            .flex()
-            .gap(px(15.))
-            .w(px(PREVIEW_WIDTH as f32))
-            .min_h(px(92.))
-            .py(px(16.))
-            .pr(px(16.))
-            .pl(px(24.))
-            .bg(palette(cx).tint)
-            .child(draw_tile(
-                look,
-                picture,
-                px(PREVIEW_TILE as f32),
-                px(13.),
-                cx,
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pt(px(11.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(BOARD_NAME_SIZE as f32))
-                            .line_height(px(LINE_HEIGHT as f32))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.0.text.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(palette(cx).subtle)
-                            .child(look.count.clone()),
-                    ),
-            )
+        let name = self.0.text.clone().into_any_element();
+        draw_row(look, picture, name, PREVIEW_WIDTH, Vec::new(), 1.0, cx)
     }
 }
 
@@ -2919,11 +2996,21 @@ fn draft(kind: Kind) -> Card {
     }
 }
 
-fn arrange(cards: Vec<Card>, view: View, size: gpui_kit::Size<Pixels>) -> Vec<Placed> {
+fn arrange(
+    cards: Vec<Card>,
+    columns: &[Column],
+    view: View,
+    size: gpui_kit::Size<Pixels>,
+) -> Vec<Placed> {
     let has_spot: Vec<_> = cards.iter().map(|card| card.position.is_some()).collect();
     let mut cards: Vec<_> = cards.into_iter().map(Placed::new).collect();
-    let (mut taken, mut loose) = (Vec::new(), Vec::new());
+    let heights = stack(&mut cards, columns);
+    let columns = columns.iter().map(|column| area_of(column, &heights));
+    let (mut taken, mut loose) = (columns.collect::<Vec<_>>(), Vec::new());
     for (card, has_spot) in cards.iter_mut().zip(has_spot) {
+        if card.slot.is_some() {
+            continue;
+        }
         if has_spot {
             taken.push(card.guessed_area());
         } else {
@@ -2980,15 +3067,20 @@ impl Canvas {
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.stack_cards();
         let plays = window.is_window_active();
         let wants = self.wanted_images(window.scale_factor().into());
         self.images
             .update(cx, |images, cx| images.show(wants, plays, cx));
         let (this, listening) = (cx.entity(), cx.entity());
         let edited = self.editing.as_ref().map(|editing| editing.index);
-        let order = (0..self.cards.len())
-            .filter(|index| Some(*index) != edited && self.is_in_view(*index))
-            .chain(edited);
+        let edited = edited.filter(|index| !self.cards[*index].is_hidden());
+        let is_drawn = |layer: &Layer| match layer {
+            Layer::Card(index) => Some(*index) != edited && self.is_in_view(*index),
+            Layer::Column(_) => true,
+        };
+        let layers = self.layers().into_iter().filter(is_drawn);
+        let layers = layers.chain(edited.map(Layer::Card));
         div()
             .id("canvas")
             .size_full()
@@ -3015,7 +3107,10 @@ impl Render for Canvas {
                 .absolute()
                 .size_full(),
             )
-            .children(order.map(|index| self.render_card(index, cx)))
+            .children(layers.filter_map(|layer| match layer {
+                Layer::Card(index) => Some(self.render_card(index, cx).into_any_element()),
+                Layer::Column(index) => self.render_column(index, cx),
+            }))
             .child(self.render_lines(cx))
             .children(self.render_box(cx))
             .child(self.render_messages(cx))

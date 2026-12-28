@@ -179,7 +179,7 @@ fn shown_label(line: &Line) -> Option<&String> {
 impl Placed {
     fn face(&self) -> Area {
         let area = self.drawn_or_guessed_area();
-        if self.look.is_none() {
+        if self.look.is_none() || self.slot.is_some() {
             return area;
         }
         Area {
@@ -193,7 +193,7 @@ impl Placed {
     fn shape(&self) -> Shape {
         let area = self.drawn_or_guessed_area();
         let Area { x, y, w, h } = area;
-        if self.look.is_none() {
+        if self.look.is_none() || self.slot.is_some() {
             let center = Spot {
                 x: x + w / 2.0,
                 y: y + h / 2.0,
@@ -221,7 +221,10 @@ impl Placed {
 
 impl Canvas {
     fn shape_of(&self, end: &End) -> Option<Shape> {
-        let card = |name: &str| Some(&self.cards[self.index_of(name)?]);
+        let card = |name: &str| {
+            let card = &self.cards[self.index_of(name)?];
+            (!card.is_hidden()).then_some(card)
+        };
         Some(match end {
             End::Card(name) => card(name)?.shape(),
             End::Pin { card: name, x, y } => {
@@ -247,7 +250,12 @@ impl Canvas {
     }
 
     pub(super) fn shown_lines(&self) -> impl Iterator<Item = &Line> {
-        let has_card = |end: &&End| end.card().is_none_or(|name| self.index_of(name).is_some());
+        let has_card = |end: &&End| {
+            end.card().is_none_or(|name| {
+                let index = self.index_of(name);
+                index.is_some_and(|index| !self.cards[index].is_hidden())
+            })
+        };
         let is_shown = move |line: &&Line| line.ends().iter().all(has_card);
         self.lines.iter().filter(is_shown)
     }
