@@ -36,7 +36,7 @@ pub use edit::{Crop, Edit};
 pub use file::{File, is_audio};
 pub use image::{Image, Stamp, is_image};
 pub use line::{Arrow, Bend, End, Line, LineChange, Weight};
-pub use link::{Link, is_link, web_address};
+pub use link::{Link, fill_link, is_link, web_address};
 use style::read_color;
 pub use style::{Style, parse_color, write_color};
 pub use trash::{

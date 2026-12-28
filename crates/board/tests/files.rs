@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use board::{Content, File, Link, Place, Shift, copy_file, read, shift, web_address};
+use board::{Content, File, Link, Place, Shift, copy_file, fill_link, read, shift, web_address};
 
 fn content(dir: &Path, name: &str) -> Content {
     let cards = read(dir).unwrap();
@@ -33,6 +33,34 @@ fn a_link_is_read_like_a_windows_shortcut() {
     let unsafe_link = link("URL=file:///C:/Windows/calc.exe\nTitle=Hi\nImage=C:\\a.png\n");
     assert_eq!((unsafe_link.url, unsafe_link.image), (None, None));
     assert_eq!(link(""), Link::default());
+}
+
+#[test]
+fn a_link_is_filled_without_touching_what_it_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Site.link");
+    let mine = b"[InternetShortcut]\r\nURL=https://a.com/\r\nTitle=Mine\r\nIconIndex=0\r\n\xff";
+    fs::write(&path, mine).unwrap();
+    let found = Link {
+        title: Some("Other".into()),
+        image: Some("https://a.com/i.png".into()),
+        description: Some("  One\r\nURL=https://b.com\n two ".into()),
+        ..Link::default()
+    };
+    let refused = fill_link(&path, "https://b.com/", &found);
+    assert!(refused.is_err() && fs::read(&path).unwrap() == mine);
+
+    let filled = fill_link(&path, "https://a.com/", &found).unwrap();
+    assert_eq!(content(dir.path(), "Site.link"), Content::Link(filled));
+    let written = fs::read(&path).unwrap();
+    let expected = b"[InternetShortcut]\r\nURL=https://a.com/\r\nImage=https://a.com/i.png\r\nDescription=One URL=https://b.com two\r\nTitle=Mine\r\nIconIndex=0\r\n\xff";
+    assert_eq!(written, expected);
+    fill_link(&path, "https://a.com/", &found).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), expected);
+
+    fs::write(&path, "url=https://a.com/").unwrap();
+    let filled = fill_link(&path, "https://a.com/", &found).unwrap();
+    assert_eq!(content(dir.path(), "Site.link"), Content::Link(filled));
 }
 
 #[test]
