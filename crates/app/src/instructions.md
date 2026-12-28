@@ -34,7 +34,13 @@ The user thinks out loud. Turn it into cards on a board, not into a long answer 
   sense without it.
 - **Image:** a `.png`, `.jpg`, `.jpeg`, `.webp`, `.svg` or `.gif` file. To add one, copy it into the
   folder of the board and leave the original where it was. If the name is taken, use `photo 2.png`.
-- Any other file is a card that shows only its name.
+- **Link:** a `.link` file, a text with the address in a line: `URL=https://example.com/page`. Only
+  `http` and `https` work. When the user has the app open, it looks up the title, the image and the
+  description once and adds them as `Title=`, `Image=` and `Description=`. Write `Title=` or
+  `Description=` yourself only if you know them: the app keeps what is there. Never guess an address.
+- **Audio:** a `.mp3`, `.wav`, `.ogg`, `.m4a` or `.flac` file. It plays in its card.
+- Any other file, such as a PDF or a video, is a card with its icon, name and size. A double click
+  opens it in the program of the computer.
 - Not shown: names that start with `.`, `board.json`, `CLAUDE.md` and `CLAUDE.local.md`. Any other
   file you leave here becomes a card, so keep your working files out of this folder.
 - Names can have spaces and accents, but not `\ / : * ? " < > |`.
@@ -73,7 +79,8 @@ Each folder has its own, with the position of **its** cards:
   top to bottom, use `flip` and add 180 degrees.
 - `h`: a fixed height for a note, which cuts the text that does not fit. Leave it out, and the
   note is as tall as its text. An image does not use it: its height follows its proportions.
-- `color`: the background of a note, a file or a board, always `#rrggbb`. In an image it shows
+- `loop: true`, only for audio: it starts again at the end.
+- `color`: the background of a note, a link, a file or a board, always `#rrggbb`. In an image it shows
   through the transparent parts. Use it with a meaning, such as a topic or a character, not as
   decoration. The app picks a text color that can be read on it.
 - `style`, only for notes: `heading` or `swatch`. A `heading` is large text with no card behind it,
@@ -140,7 +147,10 @@ Work out the sizes before you write the positions:
 - **Image:** `w × pixels high / pixels wide`, counting only the part that `crop` leaves and
   swapping both if `rotate` is 90 or 270. With a `title`, add 36 plus 20 for each line of
   `(w - 48) / 7.5` letters.
-- **Any other file:** `w` or 300 of width, 44 of height.
+- **Link:** `w` or 300 of width, and up to 120 of height. With an image, add `w / 1.91`: 280 in all
+  with a width of 300. Leave that room also when you create one, because the image comes later.
+- **Audio:** `w` or 338 of width, 140 of height.
+- **Any other file:** `w` or 300 of width, 68 of height.
 - **Column:** 78 of height, plus the height of each card and 8 more for each one. Collapsed, 78; empty,
   178. Inside, a note fits about 41 letters in a line with the default width, and a board is 92 of
   height. A swatch and a heading keep their height.
@@ -202,6 +212,6 @@ restore it from the app:
 }
 ```
 
-`type` is `note`, `board`, `image` or `file`. `path` is the list of folders from the project folder
+`type` is `note`, `board`, `image`, `link` or `file`. `path` is the list of folders from the project folder
 to the board, `[]` for Home. `layout` is the entry it had in `cards`. If `lines` had lines to that
 card, move them to a `lines` list in this entry.
