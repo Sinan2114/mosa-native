@@ -34,6 +34,7 @@ const DOT_INK: u32 = 0x323b4a;
 const DOT_STEP: f64 = 6.0;
 const DOT: f64 = 2.0;
 const FIELD_SIZE: Size = Size::XSmall;
+const FIELD_MARGIN: Pixels = px(10.);
 const LONGEST_LABEL: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1050,7 +1051,6 @@ impl Canvas {
             .appearance(false)
             .with_size(FIELD_SIZE)
             .p_0()
-            .text_center()
             .text_size(scaled(LABEL_SIZE))
             .line_height(scaled(LABEL_LINE_HEIGHT));
         div()
@@ -1075,7 +1075,7 @@ impl Canvas {
                     .top(scaled(top))
                     .bottom_0()
                     .left(space)
-                    .right(space)
+                    .right(space - FIELD_MARGIN)
                     .child(typed),
             )
     }
