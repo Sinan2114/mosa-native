@@ -27,7 +27,7 @@ fn path(text: &str) -> Vec<String> {
 }
 
 fn throw(dir: &TempDir, board: &str, name: &str) -> String {
-    trash(dir.path(), &path(board), name).unwrap().id
+    trash(dir.path(), &path(board), name, &[]).unwrap().id
 }
 
 fn rename(dir: &TempDir, board: &str, from: &str, to: &str) {
@@ -205,7 +205,7 @@ fn what_took_the_place_keeps_its_references() {
         ("Menu/Me.shortcut", "Board=Menu\n"),
         ("Plan.md", "[m](Menu)"),
     ]);
-    let menu = trash(dir.path(), &[], "Menu").unwrap();
+    let menu = trash(dir.path(), &[], "Menu", &[]).unwrap();
     write(&dir, "Menu/Other.md", "[self](../Menu)");
     let restored = undo_trash(dir.path(), &menu).unwrap();
     assert_eq!(restored.name, "Menu (restored)");
@@ -215,4 +215,143 @@ fn what_took_the_place_keeps_its_references() {
     assert_eq!(text(&dir, "Menu (restored)/Drinks.md"), inside);
     let pointer = text(&dir, "Menu (restored)/Me.shortcut");
     assert_eq!(pointer, "Board=Menu (restored)\n");
+}
+
+fn synced() -> TempDir {
+    let layout = r##"{ "cards": [
+        { "name": "Note.md", "x": 0, "y": 0, "w": 444, "color": "#112233", "tags": ["Draft"] },
+        { "name": "Note 2.synced", "x": 90, "y": 90, "locked": true }
+      ], "lines": [{ "id": "l", "from": "Note.md", "to": "Note 2.synced", "arrow": "end" }] }"##;
+    project(&[
+        ("Novel/board.json", layout),
+        ("Novel/Note.md", "one [b](../Other)"),
+        ("Novel/Note 2.synced", "Note=Novel/Note.md\n"),
+        ("Other/Note.synced", "Note=Novel/Note.md\n"),
+        ("Other/Links.md", "[n](../Novel/Note.md)"),
+    ])
+}
+
+fn layout(dir: &TempDir, board: &str) -> Value {
+    serde_json::from_str(&text(dir, &format!("{board}/board.json"))).unwrap()
+}
+
+fn names(dir: &TempDir, board: &str) -> Vec<String> {
+    let files = fs::read_dir(dir.path().join(board)).unwrap();
+    let name = |file: std::io::Result<fs::DirEntry>| file.unwrap().file_name();
+    let mut names: Vec<_> = files
+        .map(|file| name(file).into_string().unwrap())
+        .collect();
+    names.retain(|name| name != "board.json");
+    names.sort();
+    names
+}
+
+#[test]
+fn deleting_the_original_hands_it_to_a_copy_and_restoring_gives_it_back() {
+    for is_undo in [true, false] {
+        let dir = synced();
+        let before = layout(&dir, "Novel");
+        let removed = trash(dir.path(), &path("Novel"), "Note.md", &[]).unwrap();
+        assert_eq!(names(&dir, "Novel"), ["Note 2.md"]);
+        assert_eq!(text(&dir, "Novel/Note 2.md"), "one [b](../Other)");
+        assert_eq!(text(&dir, "Other/Note.synced"), "Note=Novel/Note 2.md\n");
+        assert_eq!(text(&dir, "Other/Links.md"), "[n](../Novel/Note%202.md)");
+        let heir = json!({ "name": "Note 2.md", "x": 90, "y": 90, "locked": true,
+            "color": "#112233", "tags": ["Draft"], "w": 444 });
+        assert_eq!(layout(&dir, "Novel")["cards"], json!([heir]));
+        let entry = index(&dir)[0].clone();
+        assert_eq!(entry["name"], "Note.synced");
+        assert_eq!(
+            (&entry["type"], &entry["handed"]),
+            (&json!("note"), &json!([["Note.synced"]]))
+        );
+        assert_eq!(
+            entry["layout"],
+            json!({ "name": "Note.synced", "x": 0, "y": 0 })
+        );
+
+        write(&dir, "Novel/Note 2.md", "changed");
+        let restored = if is_undo {
+            undo_trash(dir.path(), &removed).unwrap()
+        } else {
+            restore(dir.path(), &removed.id).unwrap()
+        };
+        assert_eq!(
+            (restored.name.as_str(), restored.left.len()),
+            ("Note.md", 0)
+        );
+        assert_eq!(names(&dir, "Novel"), ["Note 2.synced", "Note.md"]);
+        assert_eq!(text(&dir, "Novel/Note.md"), "changed");
+        assert_eq!(text(&dir, "Novel/Note 2.synced"), "Note=Novel/Note.md\n");
+        assert_eq!(text(&dir, "Other/Note.synced"), "Note=Novel/Note.md\n");
+        assert_eq!(text(&dir, "Other/Links.md"), "[n](../Novel/Note.md)");
+        let after = layout(&dir, "Novel");
+        assert_eq!(after["lines"], before["lines"]);
+        for card in before["cards"].as_array().unwrap() {
+            assert!(after["cards"].as_array().unwrap().contains(card), "{card}");
+        }
+    }
+}
+
+#[test]
+fn deleting_a_board_hands_its_notes_to_the_copies_outside_it() {
+    let dir = synced();
+    let id = throw(&dir, "", "Novel");
+    assert_eq!(text(&dir, "Other/Note.md"), "one [b](../Other)");
+    assert_eq!(index(&dir)[0]["handed"], json!([["Novel", "Note.synced"]]));
+    let inside = text(&dir, &format!(".trash/{id}/Novel/Note 2.synced"));
+    assert_eq!(inside, "Note=Other/Note.md\n");
+
+    restore(dir.path(), &id).unwrap();
+    assert_eq!(names(&dir, "Novel"), ["Note 2.synced", "Note.md"]);
+    assert_eq!(names(&dir, "Other"), ["Links.md", "Note.synced"]);
+    assert_eq!(text(&dir, "Novel/Note.md"), "one [b](../Other)");
+    assert_eq!(text(&dir, "Novel/Note 2.synced"), "Note=Novel/Note.md\n");
+    assert_eq!(layout(&dir, "Novel")["cards"][0]["tags"], json!(["Draft"]));
+}
+
+fn throw_both(dir: &TempDir) -> [board::Removed; 2] {
+    fs::remove_file(dir.path().join("Other/Note.synced")).unwrap();
+    let both = ["Note.md", "Note 2.synced"].map(String::from);
+    let throw = |name: &String| trash(dir.path(), &path("Novel"), name, &both).unwrap();
+    [throw(&both[0]), throw(&both[1])]
+}
+
+#[test]
+fn a_note_deleted_with_all_its_copies_comes_back_from_any_of_them() {
+    let dir = synced();
+    let [note, copy] = throw_both(&dir);
+    assert_eq!(restore(dir.path(), &copy.id).unwrap().name, "Note 2.md");
+    assert_eq!(text(&dir, "Novel/Note 2.md"), "one [b](../Other)");
+    let restored = undo_trash(dir.path(), &note).unwrap();
+    assert_eq!(restored.name, "Note.synced");
+    assert_eq!(text(&dir, "Novel/Note.synced"), "Note=Novel/Note 2.md\n");
+    let cards = layout(&dir, "Novel")["cards"].clone();
+    let looks = cards
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|card| card["w"] == 444);
+    assert_eq!(looks.count(), 1);
+}
+
+#[test]
+fn undoing_leaves_a_note_and_its_copy_as_they_were() {
+    let dir = synced();
+    let before = text(&dir, "Novel/board.json").parse::<Value>().unwrap();
+    let [note, copy] = throw_both(&dir);
+    undo_trash(dir.path(), &copy).unwrap();
+    assert_eq!(undo_trash(dir.path(), &note).unwrap().name, "Note.md");
+    assert_eq!(names(&dir, "Novel"), ["Note 2.synced", "Note.md"]);
+    assert_eq!(layout(&dir, "Novel"), before);
+}
+
+#[test]
+fn a_copy_that_leads_nowhere_is_left_alone() {
+    let dir = project(&[("A/Note.md", "x"), ("Ghost.synced", "Note=A/Gone.md\n")]);
+    let id = throw(&dir, "", "Ghost.synced");
+    throw(&dir, "", "A");
+    assert_eq!(restore(dir.path(), &id).unwrap().name, "Ghost.synced");
+    assert_eq!(text(&dir, "Ghost.synced"), "Note=A/Gone.md\n");
+    assert!(index(&dir)[0].get("handed").is_none());
 }

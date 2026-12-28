@@ -121,7 +121,7 @@ fn headings_and_swatches_are_created_and_keep_their_look_in_the_trash() {
     assert_eq!(swatch.content, Content::Note("#A9CDF0\n".into()));
     assert_eq!(read(dir.path()).unwrap(), [heading, swatch]);
 
-    trash(dir.path(), &[], "Color.md").unwrap();
+    trash(dir.path(), &[], "Color.md", &[]).unwrap();
     assert_eq!(
         read_trash(dir.path()).unwrap()[0].style,
         Some(Style::Swatch)

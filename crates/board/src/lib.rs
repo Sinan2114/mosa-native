@@ -8,6 +8,7 @@ mod line;
 mod link;
 mod references;
 mod style;
+mod synced;
 mod trash;
 
 use std::collections::{HashMap, HashSet};

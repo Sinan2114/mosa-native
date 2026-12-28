@@ -31,6 +31,37 @@ struct Holder {
     at: Vec<String>,
 }
 
+pub(crate) struct Copy {
+    pub(crate) at: Vec<String>,
+    pub(crate) target: Vec<String>,
+}
+
+pub(crate) fn find_copies(root: &Path) -> Vec<Copy> {
+    let mut holders = Vec::new();
+    find_holders(root, Vec::new(), &mut holders, &mut Vec::new());
+    holders.retain(|holder| is_synced(&holder.file));
+    holders.sort_by(|a, b| a.at.cmp(&b.at));
+    let copy = |Holder { file, at }| {
+        let target = read_copy(&file).ok()?;
+        Some(Copy { at, target })
+    };
+    holders.into_iter().filter_map(copy).collect()
+}
+
+fn is_synced(file: &Path) -> bool {
+    let extension = file.extension().unwrap_or_default();
+    extension.eq_ignore_ascii_case("synced")
+}
+
+pub(crate) fn read_copy(file: &Path) -> io::Result<Vec<String>> {
+    let bytes = fs::read(file)?;
+    Ok(read_target(&NOTE, &String::from_utf8_lossy(&bytes)))
+}
+
+pub(crate) fn write_copy(file: &Path, target: &[String]) -> io::Result<()> {
+    write_file(file, format!("Note={}\n", target.join("/")).as_bytes())
+}
+
 pub(crate) fn follow(root: &Path, from: &[String], to: &[String], everywhere: bool) -> Vec<String> {
     if from == to {
         return Vec::new();
@@ -133,14 +164,11 @@ fn exists(root: &Path, entries: &[Entry], target: &[String]) -> bool {
     if !target.iter().all(|name| is_plain(name)) {
         return false;
     }
-    let is_there = |entry: &Entry| {
-        let inside = inside(target, &entry.at());
-        inside.is_some_and(|inside| board_dir(&entry.file(root), inside).exists())
-    };
-    board_dir(root, target).exists() || entries.iter().any(is_there)
+    let mut trashed = entries.iter().filter_map(|entry| entry.find(root, target));
+    board_dir(root, target).exists() || trashed.any(|file| file.exists())
 }
 
-fn inside<'a>(target: &'a [String], board: &[String]) -> Option<&'a [String]> {
+pub(crate) fn inside<'a>(target: &'a [String], board: &[String]) -> Option<&'a [String]> {
     let (start, inside) = target.split_at_checked(board.len())?;
     let mut names = start.iter().zip(board);
     names

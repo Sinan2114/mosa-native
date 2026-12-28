@@ -2812,6 +2812,39 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_copy_keeps_the_text_of_a_deleted_note_until_it_is_undone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        fs::write(dir.path().join("Twin.synced"), "Note=Welcome.md\n").unwrap();
+        let look_again = |cx: &mut VisualTestContext| {
+            enter(&boards, "Menu", cx);
+            go_home(cx);
+            settle(cx);
+        };
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        let text = read("Welcome.md");
+        look_again(cx);
+        let before = names(&boards, cx);
+        click_card(&boards, "Welcome.md", cx);
+        for key in ["delete", "secondary-shift-z"] {
+            keys(key, cx);
+            assert_eq!(read("Twin.md"), text);
+            assert!(!dir.path().join("Welcome.md").exists());
+
+            keys("secondary-z", cx);
+            assert_eq!(read("Welcome.md"), text);
+            assert_eq!(read("Twin.synced"), "Note=Welcome.md\n");
+            assert_eq!(notice(&boards, cx), None);
+        }
+        look_again(cx);
+        assert_eq!(names(&boards, cx), before);
+
+        click_card(&boards, "Welcome.md", cx);
+        keys("delete", cx);
+        look_again(cx);
+        assert!(names(&boards, cx).contains(&"Twin.md".into()));
+    }
+
+    #[gpui_kit::test]
     fn the_text_of_an_undone_note_is_in_the_trash(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         let before = layout(&dir);

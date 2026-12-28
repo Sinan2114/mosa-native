@@ -213,7 +213,7 @@ pub fn rename_board(root: &Path, path: &[String], from: &str, to: &str) -> Resul
     Ok(Renamed { name, left })
 }
 
-fn names_in(dir: &Path) -> io::Result<HashSet<String>> {
+pub(crate) fn names_in(dir: &Path) -> io::Result<HashSet<String>> {
     fs::read_dir(dir)?
         .map(|file| Ok(normalized(&file?.file_name().to_string_lossy()).to_lowercase()))
         .collect()

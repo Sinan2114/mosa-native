@@ -1773,8 +1773,9 @@ impl Canvas {
         board.extend(&path);
         let work = move || {
             let loosened = board::change(&board, &[], &[], &changes);
+            let leaving = names.clone();
             let trash = |name: String| {
-                let removed = board::trash(&root, &path, &name);
+                let removed = board::trash(&root, &path, &name, &leaving);
                 (name, removed)
             };
             let cards = names.into_iter().map(trash).collect();
@@ -1799,6 +1800,9 @@ impl Canvas {
                 for ((name, removed), card) in trashed.cards.into_iter().zip(cards) {
                     match removed {
                         Ok(removed) => {
+                            if let Some(problem) = describe_left(&removed.left) {
+                                this.warn(problem, cx);
+                            }
                             cx.emit(TrashedCard(folder.join(&name)));
                             let spot = card.map(|card| card.spot).unwrap_or_default();
                             gone.push(Gone {
