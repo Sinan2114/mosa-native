@@ -5,21 +5,22 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use board::{Card, Error};
-use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::canvas::{
-    Canvas, OpenBoard, OpenImage, OpenSwatch, Released, RenamedBoard, TrashedCard, draw_draft,
+    Canvas, Crumb, OpenBoard, OpenImage, OpenSwatch, Released, RenamedBoard, TrashedCard,
+    draw_draft,
 };
 use crate::colors::{ColorEvent, ColorPanel};
 use crate::history::Way;
 use crate::icon_picker::{IconEvent, IconPicker};
 use crate::image_editor::{CloseImageEditor, ImageEditor};
-use crate::images::Images;
+use crate::images::{self, Images, Picture};
 use crate::saver::{Saver, moved_path};
+use crate::theme::palette;
 use crate::toolbar::{self, Bar, CardTools, Kind, Menu, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
 use crate::viewer::{CloseViewer, EditShown, Viewer};
@@ -27,6 +28,7 @@ use crate::watcher::{self, Change};
 use crate::windows;
 
 const HOME: &str = "Home";
+const CRUMB: f64 = 14.0;
 const DRAG_START: f64 = 3.0;
 const PAUSE: Duration = Duration::from_millis(150);
 const RETRY: Duration = Duration::from_millis(500);
@@ -64,6 +66,7 @@ pub struct Boards {
     unwatched: Option<SharedString>,
     saver: Entity<Saver>,
     images: Entity<Images>,
+    crumbs: Entity<Images>,
     tool: Option<Tool>,
     hovered: Option<Kind>,
     card_tools: CardTools,
@@ -87,6 +90,8 @@ impl Boards {
         });
         let saver = cx.new(|_| Saver::default());
         let images = cx.new(|_| Images::default());
+        let crumbs = cx.new(|_| Images::default());
+        cx.observe(&crumbs, |_, _, cx| cx.notify()).detach();
         let shared = (&saver, &images);
         let home = Self::canvas(root.clone(), root.clone(), cards, shared, window, cx);
         Self {
@@ -101,6 +106,7 @@ impl Boards {
             unwatched: None,
             saver,
             images,
+            crumbs,
             tool: None,
             hovered: None,
             card_tools: CardTools::default(),
@@ -787,21 +793,87 @@ impl Boards {
         Some(buttons.child(undo).child(redo))
     }
 
-    fn render_path(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn crumbs(&self, scale: f64, cx: &App) -> Vec<Option<Crumb>> {
+        let mut folder = self.root.clone();
+        let look = |name: &String| {
+            let canvas = self.visited.get(&folder);
+            folder.push(name);
+            canvas?.read(cx).crumb(name, CRUMB, scale)
+        };
+        self.path.iter().map(look).collect()
+    }
+
+    fn render_square(&self, crumb: &Crumb, cx: &App) -> impl IntoElement + use<> {
+        let radius = px(3.);
+        let picture = match crumb.want {
+            Some(_) => self.crumbs.read(cx).picture(&crumb.file),
+            None => Picture::Failed,
+        };
+        let square = div().flex_none().size(px(CRUMB as f32)).rounded(radius);
+        match picture {
+            Picture::Ready(data) => square.child(images::draw_cover(data, radius)),
+            Picture::Loading => square,
+            Picture::Failed => square.bg(rgb(crumb.color)),
+        }
+    }
+
+    fn render_path(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let crumbs = self.crumbs(window.scale_factor().into(), cx);
+        let wants = crumbs.iter().flatten();
+        let wants = wants.filter_map(|crumb| crumb.want.clone()).collect();
+        self.crumbs
+            .update(cx, |images, cx| images.show(wants, false, cx));
         let names = [HOME]
             .into_iter()
             .chain(self.path.iter().map(String::as_str));
-        let items = names.enumerate().map(|(level, name)| {
-            let item = BreadcrumbItem::new(name.to_string())
-                .when(level > 0, |item| item.min_w_0().truncate());
-            if level == self.path.len() {
-                return item;
-            }
-            let path = self.path[..level].to_vec();
-            item.on_click(cx.listener(move |this, _, window, cx| {
-                this.go(path.clone(), window, cx);
-            }))
+        let looks = [None].into_iter().chain(crumbs);
+        let items = names.zip(looks).enumerate().map(|(level, (name, look))| {
+            let is_last = level == self.path.len();
+            let (colors, path) = (palette(cx), self.path[..level].to_vec());
+            let separator = (level > 0).then(|| {
+                Icon::new(IconName::ChevronRight)
+                    .flex_none()
+                    .size(px(14.))
+                    .text_color(colors.muted)
+            });
+            let item = div()
+                .id(level)
+                .role(if is_last { Role::ListItem } else { Role::Link })
+                .aria_label(name.to_string())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .map(|item| {
+                    if level > 0 {
+                        item.min_w_0()
+                    } else {
+                        item.flex_none()
+                    }
+                })
+                .text_color(if is_last { colors.text } else { colors.muted })
+                .when(!is_last, |item| {
+                    item.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.go(path.clone(), window, cx);
+                        }))
+                })
+                .children(look.map(|look| self.render_square(&look, cx)))
+                .child(div().min_w_0().truncate().child(name.to_string()));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .map(|step| {
+                    if level > 0 {
+                        step.min_w_0()
+                    } else {
+                        step.flex_none()
+                    }
+                })
+                .children(separator)
+                .child(item)
         });
+        let items: Vec<_> = items.collect();
         let another = Button::new("open-another")
             .ghost()
             .flex_none()
@@ -822,7 +894,17 @@ impl Boards {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(another)
-            .child(Breadcrumb::new().id("path").min_w_0().children(items))
+            .child(
+                div()
+                    .id("path")
+                    .role(Role::Navigation)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .text_sm()
+                    .children(items),
+            )
             .children(self.render_travel(cx))
     }
 
@@ -936,7 +1018,7 @@ impl Render for Boards {
             .flex_col()
             .capture_key_down(cx.listener(Self::close_menu))
             .child(listener.absolute().size_full())
-            .child(self.render_path(cx))
+            .child(self.render_path(window, cx))
             .child(
                 div()
                     .relative()
@@ -2399,6 +2481,29 @@ mod tests {
         let left = fs::read(dir.path().join("Menu/.portada.png")).unwrap();
         assert_eq!(left, b"theirs");
         assert!(fs::exists(&photo).unwrap());
+    }
+
+    #[gpui_kit::test]
+    fn the_path_shows_the_look_of_each_board(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let crumbs = |cx: &mut VisualTestContext| {
+            boards.read_with(cx, |boards, cx| {
+                let crumbs = boards.crumbs(1.0, cx).into_iter().flatten();
+                let look = |crumb: Crumb| (crumb.color, crumb.want.is_some());
+                crumbs.map(look).collect::<Vec<_>>()
+            })
+        };
+        assert!(crumbs(cx).is_empty());
+        select(&boards, &["Menu"], cx);
+        use_tool("Color", cx);
+        press("Teal", cx);
+        fs::create_dir(dir.path().join("Menu/Deep")).unwrap();
+        let cover = dir.path().join("Menu/Deep/.portada.png");
+        image::RgbImage::new(30, 30).save(cover).unwrap();
+        enter(&boards, "Menu", cx);
+        assert_eq!(crumbs(cx), [(0x62dbc8, false)]);
+        enter(&boards, "Deep", cx);
+        assert_eq!(crumbs(cx), [(0x62dbc8, false), (0xa6dba0, true)]);
     }
 
     #[gpui_kit::test]

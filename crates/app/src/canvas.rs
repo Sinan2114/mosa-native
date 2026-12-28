@@ -304,6 +304,12 @@ pub struct RenamedBoard {
     pub after: PathBuf,
 }
 
+pub struct Crumb {
+    pub color: u32,
+    pub file: PathBuf,
+    pub want: Option<Want>,
+}
+
 type Covering = Vec<(Covered, Result<Option<Cover>, Error>)>;
 
 type Restoring = (Vec<(Gone, Result<String, Error>)>, Result<Vec<Card>, Error>);
@@ -516,6 +522,16 @@ impl Canvas {
         let card = &self.cards[index];
         let picture = self.picture(&self.folder.join(&card.name), cx);
         card.image.is_some() && !matches!(picture, Picture::Failed)
+    }
+
+    pub fn crumb(&self, name: &str, size: f64, scale: f64) -> Option<Crumb> {
+        let card = &self.cards[self.index_of(name)?];
+        let file = self.folder.join(name);
+        Some(Crumb {
+            color: card.look.as_ref()?.color,
+            want: card.want(file.clone(), size, scale),
+            file: card.picture_file(file),
+        })
     }
 
     fn selected_cards(&self) -> impl Iterator<Item = &Placed> {
