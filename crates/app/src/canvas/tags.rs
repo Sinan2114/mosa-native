@@ -1,16 +1,19 @@
+use std::path::Path;
 use std::time::Duration;
 
 use board::search::Place;
-use board::{tag_key, takes_tags};
+use board::{Error, Tags, tag_key, takes_tags};
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{BOARD_WIDTH, Canvas, OpenTags, Placed};
+use super::{BOARD_WIDTH, Canvas, OpenTags, Placed, Released};
 use crate::geometry::{Area, Spot};
-use crate::history::Changes;
+use crate::history::{Changes, Step, TagChange, Way};
 use crate::tags::{TagList, TagNames};
 use crate::theme::palette;
+
+type Edited = (TagChange, Vec<String>);
 
 const SIZE: f64 = 24.0;
 const OUT: f64 = 10.0;
@@ -57,6 +60,30 @@ impl Placed {
 
 pub(super) fn column_badge(height: f64, tags: &[String]) -> Area {
     badge(-OUT, height - SIZE + OUT, tags.len())
+}
+
+fn apply(root: &Path, change: TagChange) -> Result<Edited, Error> {
+    Ok(match change {
+        TagChange::Rename { from, to } => {
+            let left = board::rename_tag(root, &from, &to)?;
+            let (from, to) = (to, from);
+            (TagChange::Rename { from, to }, left)
+        }
+        TagChange::Recolor { name, from, to } => {
+            board::recolor_tag(root, &name, to)?;
+            let (from, to) = (to, from);
+            (TagChange::Recolor { name, from, to }, Vec::new())
+        }
+        TagChange::Remove(name) => {
+            let removed = board::remove_tag(root, &name)?;
+            let left = removed.left.clone();
+            (TagChange::Restore(Box::new(removed)), left)
+        }
+        TagChange::Restore(removed) => {
+            let left = board::restore_tag(root, &removed)?;
+            (TagChange::Remove(removed.name.clone()), left)
+        }
+    })
 }
 
 impl Canvas {
@@ -107,6 +134,75 @@ impl Canvas {
         let read = move |(), _: &mut Window, cx: &mut App| tags.update(cx, |it, cx| it.read(cx));
         self.saver
             .update(cx, |saver, cx| saver.run(|| (), read, window, cx));
+    }
+
+    pub fn edit_tag(
+        &mut self,
+        change: TagChange,
+        way: Option<Way>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (root, this, tags) = (self.root.clone(), cx.weak_entity(), self.tags.clone());
+        let verb = match &change {
+            TagChange::Rename { .. } => "rename the tag",
+            TagChange::Recolor { .. } => "change the color of the tag",
+            TagChange::Remove(_) => "delete the tag",
+            TagChange::Restore(_) => "bring the tag back",
+        };
+        let done_to = change.clone();
+        let work = move || {
+            let result = apply(&root, change);
+            (result, board::list_tags(&root))
+        };
+        let done = move |(result, list): (Result<Edited, Error>, Tags),
+                         window: &mut Window,
+                         cx: &mut App| {
+            tags.update(cx, |tags, cx| tags.show(list, cx));
+            let _ = this.update(cx, |this, cx| {
+                let step = match result {
+                    Ok((back, left)) => {
+                        this.follow_tag(&done_to);
+                        if !left.is_empty() {
+                            let left = left.join(", ");
+                            this.warn(format!("Couldn't {verb} in {left}"), cx);
+                        }
+                        Some(Step::Tag(back))
+                    }
+                    Err(error) => {
+                        this.warn(format!("Couldn't {verb}: {error}"), cx);
+                        if let Some(way) = way {
+                            this.history.keep(way, Step::Tag(done_to));
+                        }
+                        None
+                    }
+                };
+                cx.emit(Released);
+                this.finish(way, step, window, cx);
+            });
+        };
+        self.history.start();
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+    }
+
+    fn follow_tag(&mut self, change: &TagChange) {
+        let cards = self.cards.iter_mut().map(|card| &mut card.place.tags);
+        let all = cards.chain(self.columns.iter_mut().map(|it| &mut it.tags));
+        match change {
+            TagChange::Rename { from, to } => {
+                let key = tag_key(from);
+                let same = all
+                    .flatten()
+                    .filter(|tag: &&mut String| tag_key(tag) == key);
+                same.for_each(|tag| tag.clone_from(to));
+            }
+            TagChange::Remove(name) => {
+                let key = tag_key(name);
+                all.for_each(|tags| tags.retain(|tag| tag_key(tag) != key));
+            }
+            TagChange::Recolor { .. } | TagChange::Restore(_) => {}
+        }
     }
 
     pub fn chosen_badge(&self) -> Option<Bounds<Pixels>> {
@@ -202,7 +298,6 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::Path;
     use std::prelude::v1::test;
 
     use super::*;

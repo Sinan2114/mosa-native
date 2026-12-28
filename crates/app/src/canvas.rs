@@ -1582,6 +1582,7 @@ impl Canvas {
             Step::Cover(covered) => {
                 self.cover(|it| Ok(cover_back(it, covered)), Some(way), window, cx)
             }
+            Step::Tag(change) => self.edit_tag(change, Some(way), window, cx),
             Step::Trash(doomed) if self.has_conflict(&doomed.cards, cx) => {
                 self.history.keep(way, Step::Trash(doomed));
             }

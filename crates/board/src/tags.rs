@@ -13,7 +13,7 @@ use crate::{
     write_color, write_file,
 };
 
-pub const TAG_LIMIT: usize = 60;
+const TAG_LIMIT: usize = 60;
 const TAGS: &str = "tags";
 pub const TAGS_FILE: &str = ".tags.json";
 const COLORS: [u32; 10] = [
@@ -38,8 +38,8 @@ pub struct Tags {
 
 #[derive(Clone, Debug)]
 pub struct RemovedTag {
+    pub name: String,
     pub left: Vec<String>,
-    name: String,
     entry: Value,
     places: Vec<(Holder, usize)>,
 }

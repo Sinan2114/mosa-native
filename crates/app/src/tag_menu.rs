@@ -2,10 +2,13 @@ use board::{Tag, clean_tag, find_tag, tag_key};
 use gpui_kit::accesskit::Toggled;
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::colors::{ColorEvent, ColorPanel};
+use crate::history::TagChange;
 use crate::tags::{TagList, chip};
 use crate::theme::palette;
 
@@ -14,14 +17,25 @@ const ROW: Pixels = px(36.);
 
 pub enum TagEvent {
     Add(String),
-    Remove(String),
+    TakeOff(String),
+    Edit(TagChange),
     Close,
+}
+
+struct Editing {
+    name: String,
+    field: Entity<InputState>,
+    colors: Entity<ColorPanel>,
+    is_taken: bool,
+    _typing: Subscription,
+    _picking: Subscription,
 }
 
 pub struct TagMenu {
     chosen: Vec<Vec<String>>,
     tags: Entity<TagList>,
     field: Entity<InputState>,
+    editing: Option<Editing>,
     _typing: Subscription,
 }
 
@@ -44,13 +58,106 @@ impl TagMenu {
             InputEvent::PressEnter { .. } => this.enter(window, cx),
             _ => {}
         });
-        cx.observe(&tags, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&tags, window, |this, _, window, cx| {
+            this.follow_list(window, cx)
+        })
+        .detach();
         Self {
             chosen,
             tags,
             field,
+            editing: None,
             _typing: typing,
         }
+    }
+
+    fn edit(&mut self, tag: &Tag, window: &mut Window, cx: &mut Context<Self>) {
+        let colors = cx.new(|cx| ColorPanel::new(Some(tag.color), false, window, cx));
+        let field = cx.new(|cx| {
+            let mut field = InputState::new(window, cx);
+            field.set_value(tag.name.clone(), window, cx);
+            field.focus(window, cx);
+            field.select_all(window, cx);
+            field
+        });
+        let typing = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
+            InputEvent::Change => {
+                if let Some(editing) = &mut this.editing {
+                    editing.is_taken = false;
+                    cx.notify();
+                }
+            }
+            InputEvent::PressEnter { .. } => this.rename(window, cx),
+            _ => {}
+        });
+        let picking = cx.subscribe_in(&colors, window, |this, _, event, window, cx| match event {
+            ColorEvent::Pick(Some(color)) => this.recolor(*color, cx),
+            ColorEvent::Pick(None) => {}
+            ColorEvent::Close => this.go_back(window, cx),
+        });
+        self.editing = Some(Editing {
+            name: tag.name.clone(),
+            field,
+            colors,
+            is_taken: false,
+            _typing: typing,
+            _picking: picking,
+        });
+        cx.notify();
+    }
+
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = None;
+        self.field.update(cx, |field, cx| field.focus(window, cx));
+        cx.notify();
+    }
+
+    fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let all = self.all(cx);
+        let Some(editing) = &mut self.editing else {
+            return;
+        };
+        let (from, to) = (
+            editing.name.clone(),
+            clean_tag(&editing.field.read(cx).value()),
+        );
+        let is_other = tag_key(&from) != tag_key(&to);
+        if is_other && find_tag(&all, &to).is_some() {
+            editing.is_taken = true;
+            cx.notify();
+            return;
+        }
+        if !to.is_empty() && to != from {
+            cx.emit(TagEvent::Edit(TagChange::Rename { from, to }));
+        }
+        self.go_back(window, cx);
+    }
+
+    fn recolor(&mut self, to: u32, cx: &mut Context<Self>) {
+        let Some(editing) = &self.editing else {
+            return;
+        };
+        let (name, from) = self.tags.read(cx).look(&editing.name);
+        if from != to {
+            cx.emit(TagEvent::Edit(TagChange::Recolor { name, from, to }));
+        }
+    }
+
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.go_back(window, cx);
+        } else {
+            cx.emit(TagEvent::Close);
+        }
+    }
+
+    fn follow_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editing) = &self.editing {
+            let (_, color) = self.tags.read(cx).look(&editing.name);
+            let colors = editing.colors.clone();
+            colors.update(cx, |colors, cx| colors.show(Some(color), window, cx));
+        }
+        cx.notify();
     }
 
     pub fn show(&mut self, chosen: Vec<Vec<String>>, cx: &mut Context<Self>) {
@@ -94,7 +201,7 @@ impl TagMenu {
 
     fn toggle(&mut self, name: String, cx: &mut Context<Self>) {
         cx.emit(match self.state(&name) {
-            Toggled::True => TagEvent::Remove(name),
+            Toggled::True => TagEvent::TakeOff(name),
             _ => TagEvent::Add(name),
         });
     }
@@ -163,6 +270,131 @@ impl TagMenu {
                     .child(check)
                     .child(div().min_w_0().child(chip(&tag.name, tag.color, true))),
             )
+            .child(self.render_dots(tag, cx))
+    }
+
+    fn render_dots(&self, tag: &Tag, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let colors = palette(cx);
+        let edited = tag.clone();
+        div()
+            .id(SharedString::from(format!("edit {}", tag.name)))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(format!("Edit tag {}", tag.name))
+            .tab_index(0)
+            .flex_none()
+            .p(px(3.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |dots| dots.border_color(colors.focus))
+            .hover(move |dots| dots.bg(colors.tool_tile_open))
+            .cursor_pointer()
+            .tooltip(|window, cx| Tooltip::new("Edit tag").build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.edit(&edited, window, cx)))
+            .child(
+                Icon::default()
+                    .path("icons/ellipsis.svg")
+                    .size(px(16.))
+                    .text_color(colors.subtle),
+            )
+    }
+
+    fn render_editor(&self, editing: &Editing, cx: &Context<Self>) -> Stateful<Div> {
+        let (colors, hover) = (palette(cx), cx.theme().accent);
+        let (name, color) = self.tags.read(cx).look(&editing.name);
+        let count = find_tag(self.tags.read(cx).all(), &name).map_or(0, |tag| tag.count);
+        let noun = if count == 1 { "card" } else { "cards" };
+        let back = div()
+            .id("back-to-tags")
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Back to tags")
+            .tab_index(0)
+            .flex_none()
+            .p(px(3.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |back| back.border_color(colors.focus))
+            .hover(move |back| back.bg(hover))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
+            .child(
+                Icon::default()
+                    .path("icons/chevron-left.svg")
+                    .size(px(16.))
+                    .text_color(colors.muted),
+            );
+        let field = Input::new(&editing.field)
+            .id("rename-tag")
+            .aria_label("Rename tag")
+            .h(px(40.))
+            .text_size(px(14.))
+            .when(editing.is_taken, |field| {
+                field.border_color(cx.theme().danger)
+            });
+        let small = || div().text_size(px(12.)).line_height(px(16.));
+        let taken = editing.is_taken.then(|| {
+            small()
+                .text_color(colors.error)
+                .child("There is already a tag with that name.")
+        });
+        let removed = name.clone();
+        let delete = div()
+            .id("delete-tag")
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Delete tag")
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(ROW)
+            .px(px(7.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |row| row.border_color(colors.focus))
+            .hover(move |row| row.bg(hover))
+            .cursor_pointer()
+            .text_size(px(14.))
+            .text_color(colors.error)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.emit(TagEvent::Edit(TagChange::Remove(removed.clone())));
+                this.go_back(window, cx);
+            }))
+            .child(Icon::default().path("icons/trash.svg").size(px(16.)))
+            .child("Delete tag");
+        div()
+            .id("tag-editor")
+            .role(Role::Group)
+            .aria_label("Edit tag")
+            .w(WIDTH)
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(back)
+                    .child(div().min_w_0().child(chip(&name, color, true))),
+            )
+            .child(field)
+            .children(taken)
+            .child(div().m(px(-16.)).my(px(-12.)).child(editing.colors.clone()))
+            .child(delete)
+            .child(
+                small()
+                    .pt(px(10.))
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .text_color(colors.subtle)
+                    .child(format!("This tag is used on {count} {noun}")),
+            )
     }
 
     fn render_create(&self, name: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -198,6 +430,10 @@ impl TagMenu {
 
 impl Render for TagMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let escape = cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx));
+        if let Some(editing) = &self.editing {
+            return self.render_editor(editing, cx).on_action(escape);
+        }
         let (all, typed) = (self.all(cx), self.typed(cx));
         let key = tag_key(&typed);
         let is_new = !typed.is_empty() && find_tag(&all, &typed).is_none();
@@ -237,7 +473,7 @@ impl Render for TagMenu {
             .id("tag-menu")
             .role(Role::Group)
             .aria_label("Tags")
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(TagEvent::Close)))
+            .on_action(escape)
             .w(WIDTH)
             .flex()
             .flex_col()

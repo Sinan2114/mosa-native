@@ -57,6 +57,13 @@ impl TagList {
         tags
     }
 
+    pub fn show(&mut self, tags: Tags, cx: &mut Context<Self>) {
+        if self.tags != tags {
+            self.tags = tags;
+            cx.notify();
+        }
+    }
+
     pub fn read(&mut self, cx: &mut Context<Self>) {
         if self.reading.is_some() {
             self.is_stale = true;
@@ -70,10 +77,7 @@ impl TagList {
             let tags = tags.await;
             let _ = this.update(cx, |this, cx| {
                 this.reading = None;
-                if this.tags != tags {
-                    this.tags = tags;
-                    cx.notify();
-                }
+                this.show(tags, cx);
                 if mem::take(&mut this.is_stale) {
                     this.read(cx);
                 }

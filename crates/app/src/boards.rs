@@ -627,8 +627,12 @@ impl Boards {
                 TagEvent::Add(name) => {
                     canvas.update(cx, |canvas, cx| canvas.add_tag(name, window, cx));
                 }
-                TagEvent::Remove(name) => {
+                TagEvent::TakeOff(name) => {
                     canvas.update(cx, |canvas, cx| canvas.take_tag_off(name, window, cx));
+                }
+                TagEvent::Edit(change) => {
+                    let change = change.clone();
+                    canvas.update(cx, |canvas, cx| canvas.edit_tag(change, None, window, cx));
                 }
                 TagEvent::Close => {
                     this.open = None;
@@ -3708,5 +3712,66 @@ mod tests {
         cx.simulate_click(at, Modifiers::default());
         settle(cx);
         assert!(boards.read_with(cx, |boards, _| boards.open.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_tag_is_renamed_recolored_and_deleted_in_every_board(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let menu = dir.path().join("Menu");
+        let layout =
+            r#"{ "cards": [{ "name": "Drinks.md", "x": 0, "y": 0, "tags": ["people"] }] }"#;
+        fs::write(menu.join("board.json"), layout).unwrap();
+        let both = || {
+            let first = saved_tags(dir.path(), "Guest list.md");
+            [first, saved_tags(&menu, "Drinks.md")].map(|tags| tags.join(","))
+        };
+        let color = |name: &str| {
+            let list = board::list_tags(dir.path()).list;
+            board::find_tag(&list, name).unwrap().color
+        };
+        select(&boards, &["Guest list.md", "Welcome.md"], cx);
+        click("Tags", cx);
+        cx.simulate_input("Late");
+        keys("enter", cx);
+
+        click("edit People", cx);
+        keys("secondary-a", cx);
+        cx.simulate_input("LÁTE");
+        keys("enter", cx);
+        assert_eq!(both(), ["People,Late", "people"]);
+        keys("secondary-a", cx);
+        cx.simulate_input("Guests");
+        keys("enter", cx);
+        assert_eq!(both(), ["Guests,Late", "Guests"]);
+        assert_eq!(tag_states(&boards, cx).len(), 2);
+
+        let before = color("Guests");
+        click("edit Guests", cx);
+        click("Teal", cx);
+        assert_eq!(color("Guests"), 0x62dbc8);
+        click("delete-tag", cx);
+        assert_eq!(both(), ["Late", ""]);
+        assert_eq!(tag_states(&boards, cx).len(), 1);
+
+        keys("escape", cx);
+        keys("secondary-z", cx);
+        assert_eq!(both(), ["Guests,Late", "Guests"]);
+        assert_eq!(color("Guests"), 0x62dbc8);
+        keys("secondary-z secondary-z", cx);
+        assert_eq!(
+            (both(), color("People")),
+            (["People,Late", "People"].map(String::from), before)
+        );
+        keys("secondary-y", cx);
+        assert_eq!(both(), ["Guests,Late", "Guests"]);
+
+        fs::write(menu.join("board.json"), "{ broken").unwrap();
+        keys("secondary-y secondary-y", cx);
+        let told = notice(&boards, cx).unwrap();
+        assert!(told.contains("Menu"), "{told}");
+        assert_eq!(saved_tags(dir.path(), "Guest list.md"), ["Guests", "Late"]);
+        fs::write(menu.join("board.json"), layout).unwrap();
+        keys("secondary-y", cx);
+        assert_eq!(saved_tags(dir.path(), "Guest list.md"), ["Late"]);
     }
 }
