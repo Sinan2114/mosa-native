@@ -8,7 +8,7 @@ Mosa Native rewrites this file: do not edit it. The user's own rules go in `.cla
 ## If `mosa.md` is next to this file
 
 It belongs to Mosa, another app that opens the same folders and can show more than this one:
-columns, tags, comments. Its rules about files are valid too. When both files
+tags, comments, documents. Its rules about files are valid too. When both files
 are here, create only what both apps show, which is what this file describes, and use the rest
 only if the user asks for it. Take pictures of the board as explained here.
 
@@ -53,6 +53,9 @@ Each folder has its own, with the position of **its** cards:
     { "name": "The old lighthouse.md", "x": 0, "y": 0, "w": 300 },
     { "name": "Characters", "x": 340, "y": 0, "icon": "users", "color": "#99D98C" }
   ],
+  "columns": [
+    { "id": "clues", "title": "Clues", "x": 640, "y": 0, "cards": ["A wet key.md", "The letter.md"] }
+  ],
   "lines": [
     { "id": "keeper", "from": "The old lighthouse.md", "to": "Characters", "arrow": "end", "label": "lives in" }
   ]
@@ -87,6 +90,20 @@ file when you replace it. It is not a card and does not go in `board.json`.
 
 The order of `cards` is the order of the layers: the last one is on top.
 
+**Columns** stack their cards under a title, all with the same width. Use one for a group of notes
+about the same thing: they line up on their own and never overlap.
+
+- `id`: letters, digits and hyphens, different for each column of the board.
+- `title`: a short name for the group.
+- `x`, `y`: the top left corner. `w`: the width. Without it, 338. The least is 200.
+- `cards`: the exact names of its files and folders, from top to bottom. A card is in one column at
+  most. It does not need an entry in `cards` of the board, only to have a color, a style or an icon,
+  and its own `x`, `y`, `w` and `h` are not used while it is there.
+- `collapsed: true`: shows only the title and how many cards it has.
+- `above`: the name of the card that the column is drawn over. Without it, it is below everything.
+- `color`: paints the frame, not its cards.
+- `locked: true`: the user locked it. Do not move it.
+
 **Lines** join two cards, and are drawn above them. Use one when the relation says something, such as
 a cause, a step or who knows whom, not to decorate.
 
@@ -94,6 +111,9 @@ a cause, a step or who knows whom, not to decorate.
 - `from` and `to`: the exact `name` of a card, and the line goes to its center. `{ "card": "Note.md",
   "x": 1, "y": 0.5 }` pins it to a point of the card, from 0 to 1. `{ "x": 200, "y": 80 }` leaves it
   loose on the board. Both ends can't be the same card, unless both are pinned.
+- An end can also be a column, by its `id`: `{ "column": "clues" }`, or with `x` and `y` to pin it.
+  Join the column when the relation is with the group. A line to a card inside a collapsed column is
+  not drawn.
 - `arrow`: `none`, `start`, `end` or `both`.
 - `label`: a short text in the middle of the line. `labelHidden: true` hides it.
 - `color`: `#rrggbb`. `weight`: `thin` or `thick`, and medium without it. `dashed: true`.
@@ -101,10 +121,10 @@ a cause, a step or who knows whom, not to decorate.
   side. A negative `off` goes to the other side. Use it to go around a card in the way.
 - `locked: true`: the user locked it. Do not move it.
 
-A line to a card that does not exist, or to a column, is not drawn. Leave room for a label: 80 or more
+A line to a card or a column that does not exist is not drawn. Leave room for a label: 80 or more
 between the two cards.
 
-**Keep everything else you find**, such as `columns`, `tags` or `comment`, even though this app does
+**Keep everything else you find**, such as `tags` or `comment`, even though this app does
 not show it.
 
 ## Arranging without overlaps
@@ -121,10 +141,13 @@ Work out the sizes before you write the positions:
   swapping both if `rotate` is 90 or 270. With a `title`, add 36 plus 20 for each line of
   `(w - 48) / 7.5` letters.
 - **Any other file:** `w` or 300 of width, 44 of height.
+- **Column:** 78 of height, plus the height of each card and 8 more for each one. Collapsed, 78; empty,
+  178. Inside, a note fits about 41 letters in a line with the default width, and a board is 92 of
+  height. A swatch and a heading keep their height.
 
 Then:
 
-- Leave 40 or more between cards. Round heights up.
+- Leave 40 or more between cards and columns. Round heights up.
 - Put new cards in a block, to the right of what exists or below it.
 - For notes in rows, start each row below the tallest note of the previous one.
 
@@ -159,10 +182,11 @@ In PowerShell, write `&` before the command. Then open the image to look at it.
 
 **Renaming or moving:** rename or move the file or the whole folder at once, never by copying it
 and deleting the old one. When you rename, change the name everywhere in `board.json`: `cards`,
-`lines`, and also `columns` if it is there. When you move a card to another board, take its
+`lines` and `columns`, where it can be in `cards` and in `above`. When you move a card to another board, take its
 entry in `cards` to that board's `board.json` with a new position.
 
-**Deleting**, only if the user asks: never delete for good. Move the file or folder to
+**Deleting**, only if the user asks: never delete for good. To delete a column, take it out of
+`columns` and delete its cards too, or give them a position if they stay. For a file or folder, move it to
 `.trash/<id>/` in the project folder, with a new `id`, and take it out of `board.json`. Then add an
 entry to the list in `.trash/index.json` (create it with `[]` if it is not there), so the user can
 restore it from the app:
