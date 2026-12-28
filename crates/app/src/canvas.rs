@@ -1,4 +1,5 @@
 mod columns;
+mod files;
 mod lines;
 
 use std::collections::{HashMap, HashSet};
@@ -8,7 +9,7 @@ use std::time::Duration;
 
 use board::{
     Board, Card, Column, ColumnChange, Content, Contents, Cover, CoverFile, Edit, Error, Height,
-    Image, LineChange, Move, Place, Removed, Style, Trashed,
+    Image, LineChange, Link, Move, Place, Removed, Style, Trashed,
 };
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
@@ -18,6 +19,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use self::columns::{Gap, Layer, Slot, Titling, area_of, stack};
+use self::files::{FILE_HEIGHT, draw_file, draw_link, guessed_link_height, paper_box};
 use self::lines::{Labeling, LineDrag, Target};
 use crate::boards::is_missing;
 use crate::editor::Editor;
@@ -87,6 +89,8 @@ struct Placed {
     is_note: bool,
     look: Option<BoardLook>,
     image: Option<Image>,
+    link: Option<Link>,
+    file: Option<board::File>,
     spot: Spot,
     width: f64,
     height: Option<f64>,
@@ -106,7 +110,7 @@ struct BoardLook {
 impl Placed {
     fn new(card: Card) -> Self {
         let place = Place::of(&card);
-        let (mut look, mut image) = (None, None);
+        let (mut look, mut image, mut link, mut file) = (None, None, None, None);
         let (text, is_note) = match card.content {
             Content::Note(text) => {
                 let text = text.trim_start_matches('\u{feff}');
@@ -125,7 +129,14 @@ impl Placed {
                 image = Some(read);
                 (card.name.clone(), false)
             }
-            Content::Link(_) | Content::File(_) => (card.name.clone(), false),
+            Content::Link(read) => {
+                link = Some(read);
+                (card.name.clone(), false)
+            }
+            Content::File(read) => {
+                file = Some(read);
+                (card.name.clone(), false)
+            }
         };
         let (x, y) = card.position.unwrap_or_default();
         let mut placed = Self {
@@ -135,6 +146,8 @@ impl Placed {
             is_note,
             look,
             image,
+            link,
+            file,
             spot: Spot { x, y },
             width: 0.0,
             height: None,
@@ -199,7 +212,9 @@ impl Placed {
             Some(Style::Heading) => (own_width, None),
             _ => (
                 own_width,
-                self.place.height.filter(|_| self.image.is_none()),
+                self.place
+                    .height
+                    .filter(|_| self.is_note || self.link.is_some()),
             ),
         };
     }
@@ -273,14 +288,22 @@ impl Placed {
         if self.is_swatch() {
             return SWATCH_COLOR + SWATCH_NAME;
         }
+        if self.file.is_some() {
+            return FILE_HEIGHT;
+        }
         let (text_size, line_height) = self.print().size();
-        let lines = |text: &str, side: f64| {
+        let rows = |text: &str, side: f64, text_size: f64| {
             let letter = LETTER_WIDTH * text_size / TEXT_SIZE;
             let letters = ((self.width - 2.0 * side) / letter).max(1.0);
             let lines = text.trim_end().lines();
             let rows = lines.map(|line| (line.chars().count() as f64 / letters).ceil().max(1.0));
-            rows.sum::<f64>().max(1.0) * line_height
+            rows.sum::<f64>().max(1.0)
         };
+        if let Some(link) = &self.link {
+            let rows = |text: &str, size| rows(text, PADDING, size) as usize;
+            return guessed_link_height(&self.name, link, rows);
+        }
+        let lines = |text: &str, side| rows(text, side, text_size) * line_height;
         if self.is_heading() {
             let (side, top) = HEADING_PADDING;
             return lines(&self.text, side) + 2.0 * top;
@@ -2650,8 +2673,8 @@ impl Canvas {
         };
         let size = px((GRIP_SIZE * self.view.zoom) as f32);
         let hit = size.max(MIN_GRIP);
-        let is_heading = self.cards[index].is_heading();
-        let corner = if is_heading {
+        let is_flat = self.cards[index].is_heading() || self.cards[index].file.is_some();
+        let corner = if is_flat {
             side("corner", Side::Right).cursor_ew_resize()
         } else {
             side("corner", Side::Corner).cursor_nwse_resize()
@@ -2681,7 +2704,7 @@ impl Canvas {
                         }),
                 ),
         ];
-        if !is_heading {
+        if !is_flat {
             let bottom = side("bottom", Side::Bottom)
                 .left_0()
                 .right_0()
@@ -2889,16 +2912,20 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         Some(Style::Swatch) => return draw_swatch(card, zoom, cx),
         _ => {}
     }
+    if let Some(link) = &card.link {
+        return draw_link(card, link, zoom, cx);
+    }
+    if let Some(file) = &card.file {
+        return draw_file(card, file, zoom, cx);
+    }
     let scaled = |length: f64| px((length * zoom) as f32);
     let padding = scaled(PADDING) - BORDER;
-    let paper = card.paper();
     let side_padding = if editor.is_some() {
         (padding - Editor::side_padding()).max(px(0.))
     } else {
         padding
     };
-    div()
-        .w(scaled(card.width))
+    paper_box(card, zoom, cx)
         .map(|card_box| match card.height {
             Some(height) if card.is_note => card_box.h(scaled(height)).overflow_hidden(),
             Some(height) => card_box.min_h(scaled(height)),
@@ -2906,21 +2933,12 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         })
         .py(padding)
         .px(side_padding)
-        .text_size(scaled(TEXT_SIZE))
-        .line_height(scaled(LINE_HEIGHT))
-        .rounded(scaled(4.0))
-        .border(BORDER)
-        .border_color(match paper {
-            _ if editor.is_some() => cx.theme().ring,
-            Some(paper) => paper.color,
-            None => cx.theme().border,
+        .when(editor.is_some(), |card_box| {
+            card_box.border_color(cx.theme().ring)
         })
-        .bg(match paper {
-            Some(paper) => paper.color,
-            None if card.is_note => cx.theme().background,
-            None => cx.theme().secondary,
+        .when(!card.is_note && card.paper().is_none(), |card_box| {
+            card_box.bg(cx.theme().secondary)
         })
-        .when_some(paper, |card_box, paper| card_box.text_color(paper.ink))
         .map(|card_box| {
             if let Some(editor) = editor {
                 card_box.child(editor.draw(card.text_height(), zoom))
