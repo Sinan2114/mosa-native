@@ -18,6 +18,7 @@ use crate::editor::Editor;
 use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot, reading_order};
 use crate::history::{Dyed, Gone, History, Moved, Seat, Step, Way};
+use crate::icon_picker::Choice;
 use crate::icons::Glyph;
 use crate::images::{self, Images, Picture, Want};
 use crate::note::{HEADING_SIZE, LINE_HEIGHT, Print, TEXT_SIZE, draw_line};
@@ -203,7 +204,7 @@ impl Placed {
     }
 
     fn takes_color(&self) -> bool {
-        self.look.is_none() && !self.is_heading() && !self.is_swatch()
+        !self.is_heading() && !self.is_swatch()
     }
 
     fn paper(&self) -> Option<Paper> {
@@ -525,13 +526,35 @@ impl Canvas {
         let color = first.and_then(|card| card.place.color);
         let is_same = colored.all(|card| card.place.color == color);
         let convert = self.conversion();
+        let look = first.and_then(|card| card.look.as_ref());
+        let look = look.filter(|_| self.board_choice().is_some());
+        let board_icon = look.map(|look| look.glyph.clone());
         (first.is_some() || convert.is_some()).then(|| CardTools {
             takes_color: first.is_some(),
             convert,
             color: color.filter(|_| is_same),
+            board_icon,
             has_only_images: self.selected_cards().all(|card| card.image.is_some()),
             can_edit_image: self.selected_image(cx).is_some(),
         })
+    }
+
+    pub fn board_choice(&self) -> Option<Choice> {
+        let mut cards = self.selected_cards();
+        let first = cards.next()?;
+        let are_boards = self.selected_cards().all(|card| card.look.is_some());
+        let is_same = cards.all(|card| card.place.icon == first.place.icon);
+        are_boards.then(|| Choice {
+            name: first.name.clone(),
+            icon: first.place.icon.clone().filter(|_| is_same),
+        })
+    }
+
+    pub fn change_icon(&mut self, icon: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let boards = self.selected_cards().filter(|card| card.look.is_some());
+        let names = boards.map(|card| card.name.clone()).collect();
+        let change = |place: &mut Place| place.icon = Some(icon.into());
+        self.change(names, change, window, cx);
     }
 
     fn conversion(&self) -> Option<Convert> {

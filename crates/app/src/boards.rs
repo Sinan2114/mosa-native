@@ -16,6 +16,7 @@ use crate::canvas::{
 };
 use crate::colors::{ColorEvent, ColorPanel};
 use crate::history::Way;
+use crate::icon_picker::{IconEvent, IconPicker};
 use crate::image_editor::{CloseImageEditor, ImageEditor};
 use crate::images::Images;
 use crate::saver::{Saver, moved_path};
@@ -45,6 +46,7 @@ struct Visit {
 
 enum Open {
     Colors(Entity<ColorPanel>),
+    Icons(Entity<IconPicker>),
     CardMore,
     CreateMore,
     Swatch(String, Entity<ColorPanel>),
@@ -130,7 +132,7 @@ impl Boards {
             this.open_image(canvas, name.clone(), window, cx);
         })
         .detach();
-        cx.observe_in(&canvas, window, Self::sync_colors).detach();
+        cx.observe_in(&canvas, window, Self::sync_panel).detach();
         cx.subscribe_in(&canvas, window, |this, canvas, event, window, cx| {
             let OpenSwatch(name) = event;
             this.open_swatch(canvas, name.clone(), window, cx);
@@ -334,6 +336,10 @@ impl Boards {
                 Some(Open::Colors(_)) => self.focus_page(window, cx),
                 _ => self.open_colors(window, cx),
             },
+            ToolEvent::Icon => match was_open {
+                Some(Open::Icons(_)) => self.focus_page(window, cx),
+                _ => self.open_icons(window, cx),
+            },
             ToolEvent::CreateMore => {
                 let was_open = matches!(was_open, Some(Open::CreateMore));
                 self.finish_editing(window, cx);
@@ -416,8 +422,40 @@ impl Boards {
         self.open = Some(Open::Colors(panel));
     }
 
-    fn sync_colors(&mut self, canvas: Entity<Canvas>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_editing(window, cx);
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let canvas = canvas.clone();
+        let Some(choice) = canvas.read(cx).board_choice() else {
+            return;
+        };
+        let picker = cx.new(|cx| IconPicker::new(choice, window, cx));
+        cx.subscribe_in(&picker, window, move |this, _, event, window, cx| {
+            match event {
+                IconEvent::Pick(icon) => {
+                    canvas.update(cx, |canvas, cx| canvas.change_icon(icon, window, cx));
+                }
+                IconEvent::Close => {
+                    this.open = None;
+                    this.focus_page(window, cx);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.open = Some(Open::Icons(picker));
+    }
+
+    fn sync_panel(&mut self, canvas: Entity<Canvas>, window: &mut Window, cx: &mut Context<Self>) {
         let (panel, color) = match &self.open {
+            Some(Open::Icons(picker)) => {
+                if let Some(choice) = canvas.read(cx).board_choice() {
+                    picker.update(cx, |picker, cx| picker.show(choice, cx));
+                }
+                return;
+            }
             Some(Open::Colors(panel)) => {
                 let tools = canvas.read(cx).card_tools(cx);
                 (panel, tools.map(|tools| tools.color))
@@ -509,6 +547,7 @@ impl Boards {
                 (Menu::CreateMore, menu)
             }
             Open::Colors(panel) => (Menu::Color, panel.clone().into_any_element()),
+            Open::Icons(picker) => (Menu::Icon, picker.clone().into_any_element()),
             Open::CardMore => {
                 let menu = toolbar::convert_menu(self.card_tools.convert?, on_event, cx);
                 (Menu::CardMore, menu.into_any_element())
@@ -821,11 +860,15 @@ impl Render for Boards {
                 let draft = self.render_draft(canvas, cx);
                 let page = canvas.clone().into_any_element();
                 let cards = canvas.read(cx).card_tools(cx);
-                if let Some(cards) = cards {
-                    self.card_tools = cards;
+                if let Some(cards) = &cards {
+                    self.card_tools = cards.clone();
                 }
                 let fits = match &self.open {
                     Some(Open::Colors(_) | Open::CardMore) => cards.is_some(),
+                    Some(Open::Icons(_)) => {
+                        let mut cards = cards.iter();
+                        cards.any(|cards| cards.board_icon.is_some())
+                    }
                     Some(Open::CreateMore) => cards.is_none(),
                     Some(Open::Swatch(name, _)) => canvas.read(cx).swatch(name).is_some(),
                     None => true,
@@ -835,7 +878,7 @@ impl Render for Boards {
                 }
                 let bar = Bar {
                     cards,
-                    last_cards: self.card_tools,
+                    last_cards: self.card_tools.clone(),
                     hovered: self.hovered,
                     open: self.render_menu(window, cx),
                 };
@@ -1735,7 +1778,7 @@ mod tests {
     #[gpui_kit::test]
     fn the_selected_cards_change_color_together(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
-        let (before, first) = (layout(&dir), colors(&dir));
+        let before = layout(&dir);
         select(
             &boards,
             &["Welcome.md", "Guest list.md", "Lantern.svg", "Menu"],
@@ -1744,7 +1787,7 @@ mod tests {
         use_tool("Color", cx);
         press("Teal", cx);
         let teal = Some(0x62dbc8);
-        assert_eq!(colors(&dir), [teal, teal, teal, first[3]]);
+        assert_eq!(colors(&dir), [teal, teal, teal, teal]);
         assert!(has_tool("Teal", cx));
 
         let shown = |cx: &mut VisualTestContext| {
@@ -1757,9 +1800,9 @@ mod tests {
         keys("secondary-z", cx);
         assert_eq!((layout(&dir), shown(cx)), (before, None));
         keys("secondary-y", cx);
-        assert_eq!(colors(&dir), [teal, teal, teal, first[3]]);
+        assert_eq!(colors(&dir), [teal, teal, teal, teal]);
         press("No color", cx);
-        assert_eq!(colors(&dir), [None, None, None, first[3]]);
+        assert_eq!(colors(&dir), [None, None, None, None]);
 
         keys("escape", cx);
         assert!(!has_tool("Teal", cx) && has_tool("Color", cx));
@@ -2235,6 +2278,62 @@ mod tests {
             window.click(id, cx);
         });
         settle(cx);
+    }
+
+    fn menu(dir: &TempDir) -> Card {
+        let mut cards = board::read(dir.path()).unwrap().into_iter();
+        cards.find(|card| card.name == "Menu").unwrap()
+    }
+
+    fn look_of_menu(dir: &TempDir) -> (Option<u32>, Option<String>) {
+        let place = board::Place::of(&menu(dir));
+        (place.color, place.icon)
+    }
+
+    #[gpui_kit::test]
+    fn a_board_takes_a_color_and_an_icon_and_they_are_undone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = look_of_menu(&dir);
+        select(&boards, &["Menu"], cx);
+        use_tool("Color", cx);
+        press("Teal", cx);
+        assert_eq!(look_of_menu(&dir), (Some(0x62dbc8), before.1.clone()));
+
+        use_tool("Icon", cx);
+        press("text:MEN", cx);
+        assert_eq!(look_of_menu(&dir).1.as_deref(), Some("text:MEN"));
+        press("Letters & numbers", cx);
+        press("text:7", cx);
+        assert_eq!(look_of_menu(&dir).1.as_deref(), Some("text:7"));
+        use_tool("Icon", cx);
+        use_tool("Icon", cx);
+        cx.simulate_input("stew");
+        press("cooking-pot", cx);
+        let after = (Some(0x62dbc8), Some("cooking-pot".into()));
+        assert_eq!(look_of_menu(&dir), after);
+
+        for _ in 0..4 {
+            keys("secondary-z", cx);
+        }
+        assert_eq!(look_of_menu(&dir), before);
+        for _ in 0..4 {
+            keys("secondary-y", cx);
+        }
+        assert_eq!(look_of_menu(&dir), after);
+    }
+
+    #[gpui_kit::test]
+    fn only_boards_take_an_icon(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        select(&boards, &["Menu"], cx);
+        use_tool("Icon", cx);
+        assert!(has_tool("Recommended", cx));
+        keys("escape", cx);
+        assert!(!has_tool("Recommended", cx) && has_tool("Icon", cx));
+        select(&boards, &["Menu", "Welcome.md"], cx);
+        assert!(!has_tool("Icon", cx) && has_tool("Color", cx));
+        select(&boards, &["Welcome.md"], cx);
+        assert!(!has_tool("Icon", cx));
     }
 
     #[gpui_kit::test]

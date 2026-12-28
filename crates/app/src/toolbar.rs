@@ -6,6 +6,7 @@ use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::icons::Glyph;
 use crate::theme::{LOGO, Palette, palette};
 
 pub const WIDTH: Pixels = px(73.);
@@ -94,11 +95,12 @@ impl Convert {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardTools {
     pub takes_color: bool,
     pub convert: Option<Convert>,
     pub color: Option<u32>,
+    pub board_icon: Option<Glyph>,
     pub has_only_images: bool,
     pub can_edit_image: bool,
 }
@@ -106,6 +108,7 @@ pub struct CardTools {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
     Color,
+    Icon,
     CardMore,
     CreateMore,
 }
@@ -131,6 +134,7 @@ pub enum ToolEvent {
     AddImages,
     CreateMore,
     Color,
+    Icon,
     CardMore,
     Convert(Convert),
     EditImage,
@@ -379,7 +383,7 @@ fn card_tools(
     colors: &Palette,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    let tools = bar.cards.unwrap_or(bar.last_cards);
+    let tools = bar.cards.as_ref().unwrap_or(&bar.last_cards).clone();
     let color = on_event.clone();
     let popover = bar.popover(Menu::Color);
     let is_open = popover.is_some();
@@ -398,6 +402,36 @@ fn card_tools(
                 .child(color_icon(&tools, is_open, colors))
                 .child(name("Color", colors)),
         );
+    let icon = tools.board_icon.as_ref().map(|glyph| {
+        let popover = bar.popover(Menu::Icon);
+        let is_open = popover.is_some();
+        let icon = on_event.clone();
+        let button = button("Icon", colors)
+            .test_support()
+            .aria_expanded(is_open)
+            .when(!is_open, |button| {
+                button.tooltip(|window, cx| Tooltip::new("Icon").build(window, cx))
+            })
+            .on_click(move |_, window, cx| icon(ToolEvent::Icon, window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(32.))
+                            .rounded(px(4.))
+                            .bg(tile_color(is_open, colors))
+                            .child(glyph.draw(px(20.), colors.text)),
+                    )
+                    .child(name("Icon", colors)),
+            );
+        div().relative().child(button).children(popover)
+    });
     let more = on_event.clone();
     let edit = on_event.clone();
     let edit = button("Edit", colors)
@@ -449,6 +483,7 @@ fn card_tools(
                 .takes_color
                 .then(|| div().relative().child(color).children(popover)),
         )
+        .children(icon)
         .children(tools.can_edit_image.then_some(edit))
         .children(tools.convert.map(|_| {
             let popover = bar.popover(Menu::CardMore);

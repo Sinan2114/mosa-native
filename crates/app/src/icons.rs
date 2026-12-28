@@ -5,6 +5,8 @@ use gpui_kit::*;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
+use crate::theme::HEADING_FONT;
+
 const PHOSPHOR: &str = include_str!("../assets/phosphor-duotone.tsv");
 const FOLDER: &str = "phosphor/";
 
@@ -196,7 +198,8 @@ impl Glyph {
                 div()
                     .text_size(size * share)
                     .line_height(size)
-                    .font_weight(FontWeight::BOLD)
+                    .font_family(HEADING_FONT)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color)
                     .child(letters.clone())
                     .into_any_element()
