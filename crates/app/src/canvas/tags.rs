@@ -32,6 +32,10 @@ fn badge(x: f64, y: f64, count: usize) -> Area {
 }
 
 impl Placed {
+    pub(super) fn tag_badge(&self) -> Option<Area> {
+        (!self.place.tags.is_empty()).then(|| self.badge_area())
+    }
+
     pub(super) fn badge_area(&self) -> Area {
         let count = self.place.tags.len();
         let is_in_column = self.slot.is_some();

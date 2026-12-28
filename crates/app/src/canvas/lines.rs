@@ -6,13 +6,14 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::tags::column_badge;
 use super::{
     Action, BOARD_TILE, CARET_WIDTH, CLICK_DISTANCE, Canvas, Grabbed, LINE_HALF, Layer, Placed,
     Pressed, SELECTION_WIDTH, adds_to_selection,
 };
 use crate::geometry::{Area, Spot};
 use crate::history::Doomed;
-use crate::lines::{Curve, Path, Shape, Stroke, bend_through};
+use crate::lines::{Badge, Curve, Path, Shape, Stroke, Tip, bend_through};
 use crate::theme::{Paper, palette};
 use crate::toolbar::{CardTools, LineEdit, LineTools};
 
@@ -180,6 +181,13 @@ fn shown_label(line: &Line) -> Option<&String> {
     line.label.as_ref().filter(|_| !line.hides_label)
 }
 
+fn badge_at(corner: Spot, badge: Option<Area>, tip: Tip) -> Option<Badge> {
+    let Area { x, y, w, h } = badge?;
+    let (x, y) = (corner.x + x, corner.y + y);
+    let area = Area { x, y, w, h };
+    Some(Badge { area, tip })
+}
+
 impl Placed {
     fn face(&self) -> Area {
         let area = self.drawn_or_guessed_area();
@@ -194,8 +202,9 @@ impl Placed {
         }
     }
 
-    fn shape(&self) -> Shape {
+    fn shape(&self, tip: Tip) -> Shape {
         let area = self.drawn_or_guessed_area();
+        let badge = badge_at(self.spot, self.tag_badge(), tip);
         let Area { x, y, w, h } = area;
         if self.look.is_none() || self.slot.is_some() {
             let center = Spot {
@@ -205,6 +214,7 @@ impl Placed {
             return Shape {
                 center,
                 wall: Some(area),
+                badge,
             };
         }
         let (left, top) = (x + (w - BOARD_TILE) / 2.0, y + BOARD_PADDING);
@@ -219,18 +229,19 @@ impl Placed {
                 w: BOARD_TILE + 2.0 * BOARD_GAP,
                 h: h - 2.0 * BOARD_PADDING + 2.0 * BOARD_GAP,
             }),
+            badge,
         }
     }
 }
 
 impl Canvas {
-    fn shape_of(&self, end: &End) -> Option<Shape> {
+    fn shape_of(&self, end: &End, tip: Tip) -> Option<Shape> {
         let card = |name: &str| {
             let card = &self.cards[self.index_of(name)?];
             (!card.is_hidden()).then_some(card)
         };
         Some(match end {
-            End::Card(name) => card(name)?.shape(),
+            End::Card(name) => card(name)?.shape(tip),
             End::Pin { card: name, x, y } => {
                 let area = card(name)?.drawn_or_guessed_area();
                 Shape::point(Spot {
@@ -239,11 +250,18 @@ impl Canvas {
                 })
             }
             End::Column(id) => {
-                let area = self.column_area(self.column(id)?);
+                let column = self.column(id)?;
+                let area = self.column_area(column);
                 let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+                let corner = Spot {
+                    x: area.x,
+                    y: area.y,
+                };
+                let badge = (!column.tags.is_empty()).then(|| column_badge(area.h, &column.tags));
                 Shape {
                     center: Spot { x, y },
                     wall: Some(area),
+                    badge: badge_at(corner, badge, tip),
                 }
             }
             End::ColumnPin { column, x, y } => {
@@ -258,7 +276,17 @@ impl Canvas {
     }
 
     fn path_of(&self, line: &Line) -> Option<Path> {
-        let (from, to) = (self.shape_of(&line.from)?, self.shape_of(&line.to)?);
+        let (width, head) = sizes(line.weight);
+        let tip = |has_arrow| {
+            let (length, width) = if has_arrow {
+                (head, head)
+            } else {
+                (0.0, width)
+            };
+            Tip { length, width }
+        };
+        let from = self.shape_of(&line.from, tip(line.arrow.has_start()))?;
+        let to = self.shape_of(&line.to, tip(line.arrow.has_end()))?;
         Some(Path::new(&from, &to, line.bend))
     }
 
