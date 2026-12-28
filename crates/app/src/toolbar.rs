@@ -132,6 +132,7 @@ pub struct LineTools {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardTools {
     pub line: Option<LineTools>,
+    pub locks_columns: Option<bool>,
     pub takes_color: bool,
     pub convert: Option<Convert>,
     pub color: Option<u32>,
@@ -174,6 +175,7 @@ pub enum ToolEvent {
     CardMore,
     Convert(Convert),
     Line(LineEdit),
+    LockColumns,
     Weight,
     EditImage,
     Back,
@@ -269,9 +271,10 @@ pub fn card_menu(
     cx: &App,
 ) -> Option<Stateful<Div>> {
     let convert = |convert: Convert| (convert.label(), convert.icon());
-    let (label, icon) = match tools.line {
-        Some(line) if line.is_locked => ("Unlock Position", "icons/lock-open.svg"),
-        Some(_) => ("Lock Position", "icons/lock.svg"),
+    let lines_lock = tools.line.map(|line| line.is_locked);
+    let (label, icon) = match lines_lock.or(tools.locks_columns) {
+        Some(true) => ("Unlock Position", "icons/lock-open.svg"),
+        Some(false) => ("Lock Position", "icons/lock.svg"),
         None => convert(tools.convert?),
     };
     let convert = tools.convert;
@@ -296,7 +299,11 @@ pub fn card_menu(
         .text_size(px(14.))
         .line_height(px(20.))
         .on_click(move |_, window, cx| {
-            let event = convert.map_or(ToolEvent::Line(LineEdit::Lock), ToolEvent::Convert);
+            let lock = match lines_lock {
+                Some(_) => ToolEvent::Line(LineEdit::Lock),
+                None => ToolEvent::LockColumns,
+            };
+            let event = convert.map_or(lock, ToolEvent::Convert);
             on_event(event, window, cx);
         })
         .child(
@@ -550,7 +557,7 @@ fn card_tools(
     let line = tools
         .line
         .map(|line| line_tools(line, bar, colors, on_event.clone()));
-    let has_more = tools.convert.is_some() || tools.line.is_some();
+    let has_more = tools.convert.is_some() || tools.line.is_some() || tools.locks_columns.is_some();
     let (focus, text) = (colors.focus, colors.text);
     div()
         .absolute()

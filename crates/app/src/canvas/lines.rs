@@ -7,7 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{
-    Action, BOARD_TILE, CARET_WIDTH, CLICK_DISTANCE, Canvas, LINE_HALF, Placed, Pressed,
+    Action, BOARD_TILE, CARET_WIDTH, CLICK_DISTANCE, Canvas, Grabbed, LINE_HALF, Placed, Pressed,
     SELECTION_WIDTH, adds_to_selection,
 };
 use crate::geometry::{Area, Spot};
@@ -88,7 +88,7 @@ impl Action {
         match self {
             Action::Line(_) => true,
             Action::Move { pressed, .. } => is_line(pressed),
-            Action::Resize { .. } | Action::Select { .. } => false,
+            Action::Resize { .. } | Action::ResizeColumn(_) | Action::Select { .. } => false,
         }
     }
 }
@@ -270,7 +270,7 @@ impl Canvas {
     }
 
     pub(super) fn select_only_line(&mut self, id: String) {
-        self.selected.clear();
+        self.clear_selection();
         self.selected_lines = [id].into();
     }
 
@@ -278,7 +278,7 @@ impl Canvas {
         match self.drag.as_ref().map(|drag| &drag.action) {
             _ if self.labeling.is_some() => true,
             Some(Action::Line(_)) => true,
-            Some(Action::Move { lines, .. }) => !lines.is_empty(),
+            Some(Action::Move { grabbed, .. }) => !grabbed.lines.is_empty(),
             _ => false,
         }
     }
@@ -380,7 +380,7 @@ impl Canvas {
         let chosen = self.lines.iter().filter(|line| is_chosen(line));
         let changes: Vec<_> = chosen.filter_map(changed).collect();
         if !changes.is_empty() {
-            self.put_back(Vec::new(), changes, None, window, cx);
+            self.put_back(changes.into(), None, window, cx);
         }
         cx.notify();
     }
@@ -495,7 +495,7 @@ impl Canvas {
         };
         let gone: Vec<_> = chosen.map(gone).collect();
         if !gone.is_empty() {
-            self.put_back(Vec::new(), gone, None, window, cx);
+            self.put_back(gone.into(), None, window, cx);
         }
     }
 
@@ -633,7 +633,7 @@ impl Canvas {
         let (id, grip, can_straighten) = match target {
             Target::Grip(id, grip) => (id, Some(grip), grip == Grip::Middle),
             Target::Label(id) if !adds_to_selection(event) => {
-                let edits_label = self.selected_lines.contains(&id) && self.selected.is_empty();
+                let edits_label = self.selected_lines.contains(&id) && self.has_only_lines();
                 self.select_only_line(id.clone());
                 if let Some(line) = self.line(&id).cloned() {
                     self.grab_line(line, Grip::Middle, event);
@@ -674,14 +674,18 @@ impl Canvas {
         let ends = self.shown_lines().filter(is_chosen).flat_map(Line::ends);
         let joined: Vec<_> = ends.filter_map(End::card).collect();
         let moves = |card: &Placed| {
-            self.selected.contains(&card.name) || joined.contains(&card.name.as_str())
+            let is_chosen = self.selected.contains(&card.name);
+            card.slot.is_none() && (is_chosen || joined.contains(&card.name.as_str()))
         };
         let cards = self.cards.iter().enumerate();
         let started_at = cards.filter(|(_, card)| moves(card));
         let action = Action::Move {
             pressed: Pressed::Line(id),
-            started_at: started_at.map(|(index, card)| (index, card.spot)).collect(),
-            lines: self.loose_lines(),
+            grabbed: Grabbed {
+                spots: started_at.map(|(index, card)| (index, card.spot)).collect(),
+                columns: self.movable_columns(),
+                lines: self.loose_lines(),
+            },
         };
         self.start_drag(event, action);
     }
@@ -700,7 +704,7 @@ impl Canvas {
         self.focus(window, cx);
         self.select_only_line(line.id.clone());
         let (from, to) = (None, Some(line));
-        self.put_back(Vec::new(), vec![LineChange { from, to }], None, window, cx);
+        self.put_back(vec![LineChange { from, to }].into(), None, window, cx);
         cx.notify();
     }
 
@@ -861,7 +865,7 @@ impl Canvas {
             self.select_only_line(drag.line.id);
         }
         if change.from != change.to {
-            self.put_back(Vec::new(), vec![change], None, window, cx);
+            self.put_back(vec![change].into(), None, window, cx);
         }
     }
 
@@ -964,7 +968,8 @@ impl Canvas {
         let (Some(name), None) = (names.next(), names.next()) else {
             return None;
         };
-        let is_busy = self.drag.is_some() || self.is_occupied() || !self.selected_lines.is_empty();
+        let has_more = !self.selected_lines.is_empty() || !self.selected_columns.is_empty();
+        let is_busy = self.drag.is_some() || self.is_occupied() || has_more;
         let area = self.cards[self.index_of(name)?].face();
         let corner = Spot {
             x: area.x + area.w,

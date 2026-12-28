@@ -1,11 +1,16 @@
 use std::collections::{HashMap, HashSet};
 
-use board::Column;
-use gpui_kit::component::ActiveTheme;
+use board::{Column, ColumnChange};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Canvas, Placed, count_label};
+use super::{
+    Action, CLICK_DISTANCE, Canvas, DOUBLE_CLICK_WAIT, EDGE, GRIP, GRIP_SIZE, MIN_GRIP, Placed,
+    Pressed, SELECTION_WIDTH, adds_to_selection, count_label,
+};
 use crate::geometry::{Area, Spot};
 use crate::theme::{HEADING_FONT, Paper, palette};
 
@@ -19,6 +24,9 @@ const TITLE_SIDE: f64 = 32.0;
 const TITLE_TOP: f64 = 17.0;
 const TITLE_SIZE: f64 = 17.0;
 const TITLE_HEIGHT: f64 = 25.0;
+const LONGEST_TITLE: usize = 200;
+const TOGGLE: f64 = 24.0;
+const TOGGLE_ICON: f64 = 16.0;
 const SMALL_SIZE: f64 = 12.0;
 const SMALL_HEIGHT: f64 = 16.0;
 
@@ -26,6 +34,12 @@ const SMALL_HEIGHT: f64 = 16.0;
 pub(super) struct Slot {
     pub(super) width: f64,
     pub(super) is_hidden: bool,
+}
+
+pub(super) struct Titling {
+    id: String,
+    field: Entity<InputState>,
+    _changes: Subscription,
 }
 
 pub(super) enum Layer {
@@ -88,6 +102,9 @@ impl Canvas {
     pub fn stack_cards(&mut self) {
         self.is_unsettled = false;
         self.column_heights = stack(&mut self.cards, &self.columns);
+        for card in self.cards.iter().filter(|card| card.is_hidden()) {
+            self.selected.remove(&card.name);
+        }
     }
 
     pub(super) fn column_area(&self, column: &Column) -> Area {
@@ -119,6 +136,246 @@ impl Canvas {
             all.extend(inside.map(Layer::Card));
         }
         all
+    }
+
+    fn column(&self, id: &str) -> Option<&Column> {
+        self.columns.iter().find(|column| column.id == id)
+    }
+
+    pub(super) fn chosen_columns(&self) -> impl Iterator<Item = &Column> + Clone {
+        let is_chosen = |column: &&Column| self.selected_columns.contains(&column.id);
+        self.columns.iter().filter(is_chosen)
+    }
+
+    pub(super) fn movable_columns(&self) -> Vec<Column> {
+        let movable = self.chosen_columns().filter(|column| !column.is_locked);
+        movable.cloned().collect()
+    }
+
+    pub(super) fn locks_columns(&self) -> Option<bool> {
+        let has_columns = self.selected.is_empty() && !self.selected_columns.is_empty();
+        has_columns.then(|| self.chosen_columns().all(|column| column.is_locked))
+    }
+
+    pub(super) fn select_only_column(&mut self, id: String) {
+        self.clear_selection();
+        self.selected_columns.insert(id);
+    }
+
+    pub(super) fn holds_columns(&self) -> bool {
+        let is_busy = self.editing.is_some() || self.naming.is_some() || self.titling.is_some();
+        let action = self.drag.as_ref().map(|drag| &drag.action);
+        is_busy || matches!(action, Some(Action::Move { .. } | Action::ResizeColumn(_)))
+    }
+
+    pub(super) fn show_column(&mut self, from: Option<&Column>, to: Option<&Column>) {
+        let Some(id) = from.or(to).map(|column| column.id.clone()) else {
+            return;
+        };
+        let index = self.columns.iter().position(|column| column.id == id);
+        match (index, to) {
+            (Some(index), Some(to)) => self.columns[index] = to.clone(),
+            (None, Some(to)) => self.columns.push(to.clone()),
+            (Some(index), None) => {
+                self.columns.remove(index);
+                self.selected_columns.remove(&id);
+            }
+            (None, None) => {}
+        }
+    }
+
+    pub(super) fn refuse_columns(&mut self, changes: &[ColumnChange]) {
+        for change in changes {
+            if self.column(change.id()) == change.to.as_ref() {
+                self.show_column(change.to.as_ref(), change.from.as_ref());
+            }
+        }
+    }
+
+    pub(super) fn columns_since(&self, before: Vec<Column>) -> Vec<ColumnChange> {
+        let change = |before: Column| ColumnChange {
+            to: self.column(&before.id).cloned(),
+            from: Some(before),
+        };
+        let changes = before.into_iter().map(change);
+        changes
+            .filter(|it| it.to.is_some() && it.from != it.to)
+            .collect()
+    }
+
+    pub(super) fn changed_columns(
+        &self,
+        ids: &HashSet<String>,
+        change: impl Fn(&mut Column),
+    ) -> Vec<ColumnChange> {
+        let chosen = self.columns.iter().filter(|it| ids.contains(&it.id));
+        let changed = |from: &Column| {
+            let mut to = from.clone();
+            change(&mut to);
+            (*from != to).then(|| ColumnChange {
+                from: Some(from.clone()),
+                to: Some(to),
+            })
+        };
+        chosen.filter_map(changed).collect()
+    }
+
+    fn change_column(
+        &mut self,
+        id: String,
+        change: impl Fn(&mut Column),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changes = self.changed_columns(&[id].into(), change);
+        self.put_back(changes.into(), None, window, cx);
+    }
+
+    pub fn lock_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_down(window, cx);
+        let Some(is_locked) = self.locks_columns() else {
+            return;
+        };
+        let chosen = self.selected_columns.clone();
+        let changes = self.changed_columns(&chosen, |column| column.is_locked = !is_locked);
+        self.put_back(changes.into(), None, window, cx);
+    }
+
+    pub(super) fn move_columns(&mut self, started_at: &[Column], dx: f64, dy: f64) {
+        for before in started_at {
+            let at = Spot {
+                x: before.x,
+                y: before.y,
+            };
+            let at = at.moved(dx, dy);
+            if let Some(column) = self.columns.iter_mut().find(|it| it.id == before.id) {
+                (column.x, column.y) = (at.x, at.y);
+            }
+        }
+    }
+
+    pub(super) fn widen_column(&mut self, before: &Column, by: f64) {
+        if let Some(column) = self.columns.iter_mut().find(|it| it.id == before.id) {
+            column.width = if by.round() == 0.0 {
+                before.width
+            } else {
+                Some((width_of(before) + by).max(MIN_WIDTH).round())
+            };
+        }
+    }
+
+    fn press_column(
+        &mut self,
+        id: &str,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        if self.titling.as_ref().is_some_and(|it| it.id == id) {
+            return;
+        }
+        self.stop_editing(window, cx);
+        self.focus(window, cx);
+        cx.notify();
+        let was_selected = self.selected_columns.contains(id);
+        let is_only = self.selected.is_empty() && self.selected_columns.len() == 1;
+        let adds = adds_to_selection(event);
+        self.may_name = !adds && event.click_count == 1 && was_selected && is_only;
+        if adds && was_selected {
+            self.selected_columns.remove(id);
+            return;
+        }
+        if adds {
+            self.selected_columns.insert(id.into());
+        } else if !was_selected {
+            self.select_only_column(id.into());
+        }
+        let action = Action::Move {
+            pressed: Pressed::Column(id.into()),
+            grabbed: self.grabbed(),
+        };
+        self.start_drag(event, action);
+    }
+
+    fn press_column_side(
+        &mut self,
+        id: &str,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        self.stop_editing(window, cx);
+        self.focus(window, cx);
+        if let Some(column) = self.column(id).cloned() {
+            self.start_drag(event, Action::ResizeColumn(column));
+        }
+    }
+
+    fn click_title(
+        &mut self,
+        id: String,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ClickEvent::Mouse(MouseClickEvent { down, up }) = event else {
+            return;
+        };
+        let distance = (up.position - down.position).magnitude();
+        if !std::mem::take(&mut self.may_name) || distance > CLICK_DISTANCE {
+            return;
+        }
+        self.naming_soon = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(DOUBLE_CLICK_WAIT).await;
+            let _ = this.update_in(cx, |this, window, cx| this.start_titling(id, window, cx));
+        }));
+    }
+
+    pub(super) fn start_titling(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(title) = self.column(&id).map(|column| column.title.clone()) else {
+            return;
+        };
+        let field = cx.new(|cx| {
+            let mut field = InputState::new(window, cx).placeholder("Untitled");
+            field.set_value(title, window, cx);
+            field.focus(window, cx);
+            field.select_all(window, cx);
+            field
+        });
+        let changes = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.stop_editing(window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        });
+        self.titling = Some(Titling {
+            id,
+            field,
+            _changes: changes,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn stop_titling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Titling { id, field, .. }) = self.titling.take() else {
+            return;
+        };
+        let typed = field.read(cx).value();
+        let title: String = typed.trim().chars().take(LONGEST_TITLE).collect();
+        self.change_column(id, |column| column.title = title.clone(), window, cx);
+        self.focus(window, cx);
+    }
+
+    fn toggle_column(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_down(window, cx);
+        let toggle = |column: &mut Column| column.is_collapsed = !column.is_collapsed;
+        self.change_column(id, toggle, window, cx);
     }
 
     fn count(&self, column: &Column) -> String {
@@ -154,12 +411,38 @@ impl Canvas {
                 .text_color(faint(colors.subtle))
                 .child(text)
         };
-        let title = if column.title.is_empty() {
-            div()
-                .text_color(faint(colors.placeholder))
-                .child("Untitled")
-        } else {
-            div().text_color(ink).child(column.title.clone())
+        let id = column.id.clone();
+        let titling = self.titling.as_ref().filter(|it| it.id == id);
+        let title = match titling {
+            Some(titling) => {
+                let field = Input::new(&titling.field)
+                    .id("column-title")
+                    .aria_label("Column title")
+                    .appearance(false)
+                    .p_0()
+                    .text_center()
+                    .text_color(ink)
+                    .text_size(scaled(TITLE_SIZE))
+                    .line_height(scaled(TITLE_HEIGHT));
+                let field = Styled::h(field, scaled(TITLE_HEIGHT));
+                div().id("title").w_full().child(field)
+            }
+            None => {
+                let (color, text) = if column.title.is_empty() {
+                    (faint(colors.placeholder), "Untitled".into())
+                } else {
+                    (ink, column.title.clone())
+                };
+                let id = id.clone();
+                div()
+                    .id("title")
+                    .truncate()
+                    .text_color(color)
+                    .child(text)
+                    .on_click(cx.listener(move |this, event, window, cx| {
+                        this.click_title(id.clone(), event, window, cx);
+                    }))
+            }
         };
         let header = div()
             .flex()
@@ -170,7 +453,7 @@ impl Canvas {
             .text_center()
             .child(
                 title
-                    .truncate()
+                    .h(scaled(TITLE_HEIGHT))
                     .font_family(HEADING_FONT)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(scaled(TITLE_SIZE))
@@ -185,6 +468,8 @@ impl Canvas {
                 .justify_center()
                 .h(scaled(FOOT))
         });
+        let is_selected = self.selected_columns.contains(&column.id);
+        let ring = BoxShadow::new(px(0.), px(0.), colors.text).spread_radius(SELECTION_WIDTH);
         let drawn = div()
             .id(format!("column-{}", column.id))
             .absolute()
@@ -192,10 +477,104 @@ impl Canvas {
             .top(px(corner.y as f32))
             .w(scaled(area.w))
             .h(scaled(area.h))
+            .group("column")
             .bg(paper.map_or(cx.theme().background, |paper| paper.color))
+            .when(is_selected, |frame| frame.shadow(vec![ring]))
             .child(header)
-            .children(hint);
+            .children(hint)
+            .child(self.render_toggle(column, faint(colors.subtle), cx))
+            .children((!column.is_locked).then(|| self.render_column_sides(column, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, window, cx| {
+                    this.press_column(&id, event, window, cx);
+                }),
+            );
         Some(drawn.into_any_element())
+    }
+
+    fn render_toggle(&self, column: &Column, ink: Hsla, cx: &Context<Self>) -> impl IntoElement {
+        let scaled = |length: f64| px((length * self.view.zoom) as f32);
+        let (label, icon) = if column.is_collapsed {
+            ("Expand", "icons/chevrons-up-down.svg")
+        } else {
+            ("Collapse", "icons/minus.svg")
+        };
+        let id = column.id.clone();
+        let tint = palette(cx).tint;
+        let accent = cx.theme().accent;
+        div()
+            .id(format!("toggle-{id}"))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(format!("{label} column"))
+            .absolute()
+            .top(scaled(8.0))
+            .right(scaled(8.0))
+            .size(scaled(TOGGLE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .map(|toggle| {
+                if column.is_collapsed {
+                    return toggle.rounded(scaled(6.0)).bg(accent);
+                }
+                toggle
+                    .rounded(scaled(4.0))
+                    .opacity(0.)
+                    .group_hover("column", |toggle| toggle.opacity(1.))
+                    .hover(move |toggle| toggle.bg(tint))
+            })
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_column(id.clone(), window, cx);
+            }))
+            .child(
+                Icon::default()
+                    .path(icon)
+                    .size(scaled(TOGGLE_ICON))
+                    .text_color(ink),
+            )
+    }
+
+    fn render_column_sides(&self, column: &Column, cx: &Context<Self>) -> Div {
+        let side = |id: &'static str| {
+            let column = column.id.clone();
+            div().id(id).absolute().cursor_ew_resize().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, window, cx| {
+                    this.press_column_side(&column, event, window, cx);
+                }),
+            )
+        };
+        let size = px((GRIP_SIZE * self.view.zoom) as f32);
+        let is_selected = self.selected_columns.contains(&column.id);
+        let grip = svg()
+            .data(GRIP)
+            .size(size)
+            .text_color(palette(cx).subtle)
+            .when(!is_selected, |grip| {
+                grip.opacity(0.)
+                    .group_hover("column", |grip| grip.opacity(1.))
+            });
+        let right = side("right").top_0().bottom_0().right(-EDGE / 2.).w(EDGE);
+        let corner = side("corner")
+            .right_0()
+            .bottom_0()
+            .size(size.max(MIN_GRIP))
+            .flex()
+            .items_end()
+            .justify_end()
+            .child(grip);
+        div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .child(right)
+            .child(corner)
     }
 }
 
@@ -292,8 +671,10 @@ mod tests {
         let layout = BOARD.replace(r#""title": "One""#, r#""title": "One", "collapsed": true"#);
         let (_dir, canvas, cx) = open(&layout, cx);
         assert_eq!(frame(&canvas, "1", cx), [300.0, 0.0, 338.0, 78.0]);
-        cx.simulate_keystrokes("secondary-a");
+        click(100.0, 200.0, cx);
+        keys("secondary-a", cx);
         canvas.read_with(cx, |canvas, _| {
+            assert!(canvas.selected.contains("A.md"));
             assert!(!canvas.selected.contains("B.md"));
             assert_eq!(canvas.areas().len(), 4);
         });
@@ -329,6 +710,165 @@ mod tests {
             let mut cards = arrange_again(&dir);
             assert!(canvas.shows(&mut cards, &canvas.columns));
         });
+    }
+
+    fn at(x: f32, y: f32) -> Point<Pixels> {
+        point(px(x + 40.), px(y + 40.))
+    }
+
+    fn drag(from: (f32, f32), to: (f32, f32), cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.drag(at(from.0, from.1), at(to.0, to.1), cx));
+        settle(cx);
+    }
+
+    fn click(x: f32, y: f32, cx: &mut VisualTestContext) {
+        cx.simulate_mouse_move(at(x, y), None, Modifiers::default());
+        cx.simulate_click(at(x, y), Modifiers::default());
+        settle(cx);
+    }
+
+    fn keys(keys: &str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(keys);
+        settle(cx);
+    }
+
+    fn layout(dir: &TempDir) -> serde_json::Value {
+        let text = fs::read_to_string(dir.path().join("board.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn check(dir: &TempDir, canvas: &Entity<Canvas>, cx: &mut VisualTestContext) {
+        let look = |columns: &[Column]| {
+            let look = |it: &Column| {
+                let place = (it.x, it.y, it.width, it.is_collapsed, it.is_locked);
+                let look = (it.title.clone(), it.color, it.above.clone());
+                (it.id.clone(), place, look, it.cards.clone())
+            };
+            columns.iter().map(look).collect::<Vec<_>>()
+        };
+        let shown = canvas.read_with(cx, |canvas, _| {
+            assert!(canvas.notice.is_none(), "{:?}", canvas.notice);
+            look(&canvas.columns)
+        });
+        assert_eq!(shown, look(&board::open(dir.path()).unwrap().columns));
+    }
+
+    #[gpui_kit::test]
+    fn a_column_moves_with_its_cards_and_can_be_resized(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let before = layout(&dir);
+        drag((400.0, 20.0), (420.0, 320.0), cx);
+        assert_eq!(frame(&canvas, "1", cx), [320.0, 300.0, 338.0, 230.0]);
+        assert_eq!(area(&canvas, "B.md", cx)[..2], [328.0, 378.0]);
+        check(&dir, &canvas, cx);
+        drag((658.0, 400.0), (608.0, 400.0), cx);
+        assert_eq!(frame(&canvas, "1", cx)[2], 288.0);
+        assert_eq!(area(&canvas, "B.md", cx)[2], 272.0);
+        drag((608.0, 400.0), (300.0, 400.0), cx);
+        assert_eq!(frame(&canvas, "1", cx)[2], MIN_WIDTH);
+        check(&dir, &canvas, cx);
+        let mut expected = before.clone();
+        expected["columns"][0]["x"] = 320.into();
+        expected["columns"][0]["y"] = 300.into();
+        expected["columns"][0]["w"] = 200.into();
+        assert_eq!(layout(&dir), expected);
+        keys("secondary-z secondary-z secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        assert_eq!(area(&canvas, "B.md", cx)[..2], [308.0, 78.0]);
+        keys("secondary-y", cx);
+        assert_eq!(frame(&canvas, "1", cx)[..2], [320.0, 300.0]);
+    }
+
+    #[gpui_kit::test]
+    fn columns_and_cards_move_together(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        click(100.0, 200.0, cx);
+        keys("secondary-a", cx);
+        drag((400.0, 20.0), (410.0, 25.0), cx);
+        assert_eq!(area(&canvas, "A.md", cx)[..2], [10.0, 5.0]);
+        assert_eq!(area(&canvas, "B.md", cx)[..2], [318.0, 83.0]);
+        assert_eq!(frame(&canvas, "2", cx)[..2], [710.0, 5.0]);
+        keys("left", cx);
+        assert_eq!(frame(&canvas, "2", cx)[..2], [705.0, 5.0]);
+        check(&dir, &canvas, cx);
+        keys("secondary-z secondary-z", cx);
+        assert_eq!(area(&canvas, "A.md", cx)[..2], [0.0, 0.0]);
+        assert_eq!(frame(&canvas, "2", cx)[..2], [700.0, 0.0]);
+    }
+
+    #[gpui_kit::test]
+    fn a_column_is_collapsed_and_expanded(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        click(350.0, 100.0, cx);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.selected.contains("B.md")));
+        click(618.0, 20.0, cx);
+        assert_eq!(frame(&canvas, "1", cx)[3], HEADER);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.selected.is_empty()));
+        assert_eq!(layout(&dir)["columns"][0]["collapsed"], true);
+        check(&dir, &canvas, cx);
+        click(618.0, 20.0, cx);
+        assert_eq!(frame(&canvas, "1", cx)[3], 230.0);
+        assert!(layout(&dir)["columns"][0].get("collapsed").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn the_title_is_written_on_the_column(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let start = |cx: &mut VisualTestContext| {
+            click(470.0, 30.0, cx);
+            click(470.0, 30.0, cx);
+            cx.executor().advance_clock(DOUBLE_CLICK_WAIT);
+            settle(cx);
+            assert!(canvas.read_with(cx, |canvas, _| canvas.titling.is_some()));
+        };
+        start(cx);
+        cx.simulate_input("  To do ");
+        keys("enter", cx);
+        assert_eq!(layout(&dir)["columns"][0]["title"], "To do");
+        check(&dir, &canvas, cx);
+        start(cx);
+        cx.simulate_input("Other");
+        keys("escape", cx);
+        assert_eq!(layout(&dir)["columns"][0]["title"], "To do");
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir)["columns"][0]["title"], "One");
+    }
+
+    #[gpui_kit::test]
+    fn color_and_lock_belong_to_the_column(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        click(400.0, 20.0, cx);
+        canvas.update_in(cx, |canvas, window, cx| {
+            let tools = canvas.card_tools(cx).unwrap();
+            assert!(tools.takes_color && tools.locks_columns == Some(false));
+            canvas.recolor(Some(0xffd14d), window, cx);
+            canvas.lock_columns(window, cx);
+        });
+        settle(cx);
+        let saved = layout(&dir);
+        assert_eq!(saved["columns"][0]["color"], "#ffd14d");
+        assert_eq!(saved["columns"][0]["locked"], true);
+        assert!(saved["cards"][1].get("color").is_none());
+        check(&dir, &canvas, cx);
+        drag((400.0, 20.0), (500.0, 20.0), cx);
+        drag((638.0, 100.0), (700.0, 100.0), cx);
+        assert_eq!(frame(&canvas, "1", cx), [300.0, 0.0, 338.0, 230.0]);
+        assert_eq!(layout(&dir), saved);
+    }
+
+    #[gpui_kit::test]
+    fn a_column_changed_by_another_program_is_not_overwritten(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let theirs = BOARD.replace(r#""title": "One""#, r#""title": "Theirs""#);
+        fs::write(dir.path().join("board.json"), theirs).unwrap();
+        let title = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| {
+            canvas.change_column("1".into(), |it| it.title = "Mine".into(), window, cx);
+        };
+        canvas.update_in(cx, title);
+        settle(cx);
+        assert_eq!(layout(&dir)["columns"][0]["title"], "Theirs");
+        let notice = canvas.read_with(cx, |canvas, _| canvas.notice()).unwrap();
+        assert!(notice.starts_with("Couldn't change the column"), "{notice}");
     }
 
     fn arrange_again(dir: &TempDir) -> Vec<Placed> {
