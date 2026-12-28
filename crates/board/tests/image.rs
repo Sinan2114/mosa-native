@@ -14,7 +14,7 @@ fn image(dir: &Path, name: &str) -> Option<Image> {
     let card = cards.into_iter().find(|card| card.name == name).unwrap();
     match card.content {
         Content::Image(image) => Some(image),
-        Content::Other => None,
+        Content::File(_) => None,
         content => panic!("{content:?}"),
     }
 }

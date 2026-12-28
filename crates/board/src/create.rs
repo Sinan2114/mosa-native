@@ -7,7 +7,7 @@ use std::path::Path;
 use serde_json::json;
 
 use crate::{
-    Board, Card, Content, Edit, Error, IGNORED, Layout, Style, image, normalized, replace,
+    Board, Card, Content, Error, IGNORED, Layout, Style, normalized, read_content, replace,
     temporary_beside, write_color,
 };
 
@@ -151,7 +151,7 @@ fn add_image(
             let _ = fs::remove_file(&path);
         })?;
     Ok(Card {
-        content: image::read(&path, None, Edit::default()).map_or(Content::Other, Content::Image),
+        content: read_content(&path, &name, None),
         name,
         position: Some((x as f64, y as f64)),
         width: None,

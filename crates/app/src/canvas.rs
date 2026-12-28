@@ -125,7 +125,7 @@ impl Placed {
                 image = Some(read);
                 (card.name.clone(), false)
             }
-            Content::Other => (card.name.clone(), false),
+            Content::Link(_) | Content::File(_) => (card.name.clone(), false),
         };
         let (x, y) = card.position.unwrap_or_default();
         let mut placed = Self {
