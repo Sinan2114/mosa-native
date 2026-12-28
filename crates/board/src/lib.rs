@@ -108,6 +108,7 @@ pub struct Place {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub edit: Edit,
+    pub title: Option<String>,
     pub color: Option<u32>,
     pub style: Option<Style>,
     pub icon: Option<String>,
@@ -124,6 +125,10 @@ impl Place {
                 Content::Image(image) => image.edit,
                 _ => Edit::default(),
             },
+            title: match &card.content {
+                Content::Image(image) => image.title.clone(),
+                _ => None,
+            },
             color: card.color,
             style: card.style,
             icon: match &card.content {
@@ -139,15 +144,17 @@ impl Place {
         [("x", x), ("y", y), ("w", self.width), ("h", self.height)]
     }
 
-    fn looks(&self) -> [(&'static str, Option<Value>); 7] {
+    fn looks(&self) -> [(&'static str, Option<Value>); 8] {
         let [crop, rotate, flip] = self.edit.values();
         let color = self.color.map(|color| write_color(color).into());
         let style = self.style.map(|style| style.name().into());
         let icon = self.icon.clone().map(Value::from);
+        let title = self.title.clone().map(Value::from);
         [
             crop,
             rotate,
             flip,
+            ("title", title),
             ("color", color),
             ("style", style),
             ("icon", icon),
@@ -436,7 +443,8 @@ fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
     }
     if image::is_image(name) {
         let edit = entry.and_then(Value::as_object).map(Edit::read);
-        return image::read(path, text("title"), edit.unwrap_or_default())
+        let title = entry.and_then(image::read_title);
+        return image::read(path, title, edit.unwrap_or_default())
             .map_or_else(file, Content::Image);
     }
     if is_link(name) {
@@ -680,6 +688,7 @@ impl Layout {
         let value = Value::Object(entry.clone());
         let shown = Place {
             edit: Edit::read(entry),
+            title: image::read_title(&value),
             color: read_color(&value),
             style: Style::read(&value),
             icon: value.get("icon").and_then(Value::as_str).map(String::from),

@@ -82,7 +82,7 @@ Each folder has its own, with the position of **its** cards:
 - `x`, `y`: the top left corner, in whole numbers. `x` grows to the right and `y` grows down. They
   can be negative. A card without them is drawn in any free spot, so always write them.
 - `w`: the width of a note or an image. Without it, 300. The least is 160, and 80 for an image.
-- `title`, only for images: an optional caption under the image.
+- `title`, only for images: an optional caption under the image, in plain text. `\n` starts a new line.
 - `crop`, `rotate` and `flip`, only for images: how the image looks. The file never changes.
   `crop` is the visible part of the original, `{ "x", "y", "w", "h" }` from 0 to 1. `flip: true`
   mirrors it left to right, and then `rotate` turns it 90, 180 or 270 degrees clockwise. To flip it

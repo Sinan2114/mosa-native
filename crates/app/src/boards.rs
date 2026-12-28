@@ -416,10 +416,16 @@ impl Boards {
             }
             ToolEvent::Upload => self.choose_files(window, cx),
             ToolEvent::EditImage => {
+                self.finish_editing(window, cx);
                 if let Page::Board(canvas) = &self.page
                     && let Some(name) = canvas.read(cx).selected_image(cx)
                 {
                     self.edit_image(name, window, cx);
+                }
+            }
+            ToolEvent::Caption => {
+                if let Page::Board(canvas) = &self.page {
+                    canvas.update(cx, |canvas, cx| canvas.write_caption(window, cx));
                 }
             }
             ToolEvent::Back => {
