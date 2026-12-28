@@ -19,6 +19,7 @@ pub enum TagEvent {
     Add(String),
     TakeOff(String),
     Edit(TagChange),
+    Browse(String),
     Close,
 }
 
@@ -304,7 +305,26 @@ impl TagMenu {
         let (colors, hover) = (palette(cx), cx.theme().accent);
         let (name, color) = self.tags.read(cx).look(&editing.name);
         let count = find_tag(self.tags.read(cx).all(), &name).map_or(0, |tag| tag.count);
-        let noun = if count == 1 { "card" } else { "cards" };
+        let label = if count == 1 {
+            "1 card".into()
+        } else {
+            format!("{count} cards")
+        };
+        let (text, focus, browsed) = (colors.text, colors.focus, name.clone());
+        let browse = div()
+            .id("browse-tag")
+            .test_support()
+            .role(Role::Link)
+            .aria_label(format!("Show {label}"))
+            .tab_index(0)
+            .underline()
+            .cursor_pointer()
+            .hover(move |link| link.text_color(text))
+            .focus_visible(move |link| link.text_color(focus))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(TagEvent::Browse(browsed.clone()));
+            }))
+            .child(label);
         let back = div()
             .id("back-to-tags")
             .test_support()
@@ -389,11 +409,14 @@ impl TagMenu {
             .child(delete)
             .child(
                 small()
+                    .flex()
+                    .gap(px(3.))
                     .pt(px(10.))
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .text_color(colors.subtle)
-                    .child(format!("This tag is used on {count} {noun}")),
+                    .child("This tag is used on")
+                    .child(browse),
             )
     }
 

@@ -25,6 +25,7 @@ use crate::images::Images;
 use crate::saver::{Saver, moved_path};
 use crate::search::{SearchEvent, SearchPanel};
 use crate::tag_menu::{TagEvent, TagMenu};
+use crate::tag_panel::{PanelEvent, TagPanel};
 use crate::tags::TagList;
 use crate::theme::palette;
 use crate::toolbar::{self, Bar, CardTools, Kind, Menu, Tool, ToolEvent};
@@ -86,6 +87,7 @@ pub struct Boards {
     open: Option<Open>,
     trash: Option<Entity<TrashPanel>>,
     search: Option<Entity<SearchPanel>>,
+    tag_panel: Option<Entity<TagPanel>>,
     viewed: Viewed,
     viewed_file: Option<PathBuf>,
     wanted: Option<(Vec<String>, Place)>,
@@ -151,6 +153,7 @@ impl Boards {
             open: None,
             trash: None,
             search: None,
+            tag_panel: None,
             viewed: vec![Vec::new()],
             viewed_file: None,
             wanted: None,
@@ -362,6 +365,9 @@ impl Boards {
                     this.tags.update(cx, |tags, cx| tags.read(cx));
                     if let Some(search) = &this.search {
                         search.update(cx, |search, cx| search.read(cx));
+                    }
+                    if let Some(panel) = &this.tag_panel {
+                        panel.update(cx, |panel, cx| panel.read(cx));
                     }
                     if change == Change::Root {
                         this.watch(window, cx);
@@ -633,6 +639,10 @@ impl Boards {
                 TagEvent::Edit(change) => {
                     let change = change.clone();
                     canvas.update(cx, |canvas, cx| canvas.edit_tag(change, None, window, cx));
+                }
+                TagEvent::Browse(name) => {
+                    this.open = None;
+                    this.browse_tags(Some(name.clone()), window, cx);
                 }
                 TagEvent::Close => {
                     this.open = None;
@@ -912,15 +922,67 @@ impl Boards {
         let search = cx.new(|cx| SearchPanel::new(root, viewed, window, cx));
         cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
             SearchEvent::Pick(path, place) => {
-                this.wanted = place.clone().map(|place| (path.clone(), place));
-                this.go(path.clone(), window, cx);
-                this.reveal(false, window, cx);
+                this.visit_place(path.clone(), place.clone(), window, cx);
             }
             SearchEvent::Close => this.close_search(window, cx),
         })
         .detach();
         self.search = Some(search);
         cx.notify();
+    }
+
+    fn visit_place(
+        &mut self,
+        path: Vec<String>,
+        place: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.wanted = place.map(|place| (path.clone(), place));
+        self.go(path, window, cx);
+        self.reveal(false, window, cx);
+    }
+
+    fn browse_tags(&mut self, tag: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.tag_panel {
+            panel.update(cx, |panel, cx| panel.show(tag, cx));
+            return;
+        }
+        let (root, tags) = (self.root.clone(), self.tags.clone());
+        let panel = cx.new(|cx| TagPanel::new(root, tags, tag, cx));
+        cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
+            PanelEvent::Pick(path, place) => {
+                this.visit_place(path.clone(), place.clone(), window, cx);
+                this.focus_page(window, cx);
+            }
+            PanelEvent::Close => this.close_tags(window, cx),
+        })
+        .detach();
+        self.tag_panel = Some(panel);
+        cx.notify();
+    }
+
+    fn close_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tag_panel = None;
+        self.focus_page(window, cx);
+        cx.notify();
+    }
+
+    fn render_tags_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        Button::new("browse-tags")
+            .ghost()
+            .size(px(28.))
+            .selected(self.tag_panel.is_some())
+            .icon(Icon::default().path("icons/tag.svg").size_4())
+            .accessibility_label("Tags")
+            .tooltip("Tags")
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.tag_panel.is_some() {
+                    this.close_tags(window, cx);
+                } else {
+                    this.browse_tags(None, window, cx);
+                }
+            }))
     }
 
     fn reveal(&mut self, is_fresh: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1214,6 +1276,7 @@ impl Boards {
                     .gap_1()
                     .ml_auto()
                     .child(self.render_search(cx))
+                    .child(self.render_tags_button(cx))
                     .children(self.render_travel(cx)),
             )
     }
@@ -1360,7 +1423,8 @@ impl Render for Boards {
                             .min_w_0()
                             .child(page)
                             .children(self.trash.clone()),
-                    ),
+                    )
+                    .children(self.tag_panel.clone()),
             )
             .children(draft)
             .children(self.render_swatch_panel(cx))
@@ -3773,5 +3837,81 @@ mod tests {
         fs::write(menu.join("board.json"), layout).unwrap();
         keys("secondary-y", cx);
         assert_eq!(saved_tags(dir.path(), "Guest list.md"), ["Late"]);
+    }
+
+    fn panel(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> Vec<String> {
+        boards.read_with(cx, |boards, cx| {
+            let panel = boards.tag_panel.as_ref();
+            panel.map_or(Vec::new(), |panel| panel.read(cx).rows(cx))
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_panel_takes_to_the_tagged_cards_of_every_board(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let menu = dir.path().join("Menu");
+        let layout = r#"{ "cards": [{ "name": "Drinks.md", "x": 0, "y": 0, "tags": ["people"] }],
+            "columns": [{ "id": "c", "x": 900, "y": 0, "cards": [], "tags": ["People", "Idea"] }] }"#;
+        fs::write(menu.join("board.json"), layout).unwrap();
+        boards.update(cx, |boards, cx| {
+            boards.tags.update(cx, |it, cx| it.read(cx))
+        });
+        read_tags(cx);
+        click("browse-tags", cx);
+        assert_eq!(panel(&boards, cx), ["Idea 1", "People 3"]);
+        click("show People", cx);
+        let all = [":Guest list", "Menu:Drinks", "Menu:Untitled"];
+        assert_eq!(panel(&boards, cx), all);
+
+        click("card Menu/Drinks.md", cx);
+        assert_eq!(path(&boards, cx), "Menu");
+        assert_eq!(selected(&boards, cx)[0], ["Drinks.md"]);
+        assert_eq!(panel(&boards, cx), all);
+        click("column Menu/c", cx);
+        assert_eq!(selected(&boards, cx)[1], ["c"]);
+        click("card /Guest list.md", cx);
+        assert_eq!(path(&boards, cx), "");
+        assert_eq!(selected(&boards, cx)[0], ["Guest list.md"]);
+
+        select(&boards, &["Guest list.md"], cx);
+        click("Tags", cx);
+        click("tag People", cx);
+        read_tags(cx);
+        assert_eq!(panel(&boards, cx), all[1..]);
+        click("edit Idea", cx);
+        click("browse-tag", cx);
+        assert_eq!(panel(&boards, cx), ["Menu:Untitled"]);
+        click("all-tags", cx);
+        assert_eq!(panel(&boards, cx), ["Idea 1", "People 2"]);
+        click("close-tags", cx);
+        assert!(boards.read_with(cx, |boards, _| boards.tag_panel.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_tag_written_by_another_program_shows_up_in_the_panel(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        cx.executor().allow_parking();
+        boards.update_in(cx, |boards, window, cx| boards.watch(window, cx));
+        click("browse-tags", cx);
+        until("the tags are read", cx, |cx| {
+            panel(&boards, cx) == ["People 1"]
+        });
+        let file = dir.path().join("board.json");
+        let layout = fs::read_to_string(&file).unwrap();
+        fs::write(
+            &file,
+            layout.replace("\"People\"", "\"People\", \"Propuesta\""),
+        )
+        .unwrap();
+        until("the new tag", cx, |cx| {
+            panel(&boards, cx) == ["People 1", "Propuesta 1"]
+        });
+        fs::write(dir.path().join(".tags.json"), "{ broken").unwrap();
+        until("the damaged file is reported", cx, |cx| {
+            boards.read_with(cx, |boards, cx| boards.tags.read(cx).problem().is_some())
+        });
+        let kept = fs::read_to_string(dir.path().join(".tags.json")).unwrap();
+        assert_eq!(kept, "{ broken");
+        assert_eq!(panel(&boards, cx), ["People 1", "Propuesta 1"]);
     }
 }
