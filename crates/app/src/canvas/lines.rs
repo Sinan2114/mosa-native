@@ -14,7 +14,7 @@ use super::{
 use crate::geometry::{Area, Spot};
 use crate::history::Doomed;
 use crate::lines::{Badge, Curve, Path, Shape, Stroke, Tip, bend_through};
-use crate::theme::{Paper, palette};
+use crate::theme::{KNOB, KNOB_INK, Paper, palette};
 use crate::toolbar::{CardTools, LineEdit, LineTools};
 
 const BOARD_PADDING: f64 = 4.0;
@@ -32,7 +32,6 @@ const GRIP: Pixels = px(8.);
 const GRIP_EDGE: Pixels = px(1.5);
 const HOLD: Duration = Duration::from_millis(500);
 const CORNER_DOT: Pixels = px(18.);
-const DOT_INK: u32 = 0x323b4a;
 const DOT_STEP: f64 = 6.0;
 const DOT: f64 = 2.0;
 const FIELD_SIZE: Size = Size::XSmall;
@@ -1081,7 +1080,7 @@ impl Canvas {
         let arrow = Icon::default()
             .path("icons/arrow-up-right.svg")
             .size(px(12.))
-            .text_color(rgb(DOT_INK));
+            .text_color(rgb(KNOB_INK));
         let dot = div()
             .flex()
             .flex_none()
@@ -1089,7 +1088,7 @@ impl Canvas {
             .justify_center()
             .size(if is_over { CORNER_DOT } else { GRIP })
             .rounded_full()
-            .bg(white())
+            .bg(KNOB)
             .shadow(vec![shadow])
             .children(is_over.then_some(arrow));
         Some(self.centered(corner, dot))
@@ -1102,9 +1101,9 @@ impl Canvas {
             let dot = div().flex_none().size(GRIP).rounded_full();
             let dot = if grip == Grip::Middle {
                 let shadow = BoxShadow::new(px(0.), px(0.), shade).blur_radius(px(2.));
-                dot.bg(white()).shadow(vec![shadow])
+                dot.bg(KNOB).shadow(vec![shadow])
             } else {
-                let edge = BoxShadow::new(px(0.), px(0.), white()).spread_radius(GRIP_EDGE);
+                let edge = BoxShadow::new(px(0.), px(0.), KNOB).spread_radius(GRIP_EDGE);
                 dot.bg(color).shadow(vec![edge])
             };
             self.centered(spot, dot)

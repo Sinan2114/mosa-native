@@ -5,7 +5,7 @@ use gpui_kit::*;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
-use crate::theme::HEADING_FONT;
+use crate::theme::{HEADING_FONT, LOGO, LOGO_MARK};
 
 const PHOSPHOR: &str = include_str!("../assets/phosphor-duotone.tsv");
 const FOLDER: &str = "phosphor/";
@@ -195,6 +195,29 @@ fn are_letters(text: &str) -> bool {
 pub enum Glyph {
     Image(SharedString),
     Letters(SharedString),
+}
+
+pub fn logo(size: f32) -> Div {
+    let part = move |length: f32| px(length * size / 32.);
+    let square = |x: f32, y: f32, radius: f32, opacity: f32| {
+        div()
+            .absolute()
+            .left(part(x))
+            .top(part(y))
+            .size(part(7.))
+            .rounded(part(radius))
+            .bg(LOGO_MARK.opacity(opacity))
+    };
+    div()
+        .relative()
+        .flex_none()
+        .size(px(size))
+        .rounded(part(8.))
+        .bg(rgb(LOGO))
+        .child(square(8., 8., 2., 1.))
+        .child(square(17., 8., 3.5, 0.25))
+        .child(square(8., 17., 2., 0.75))
+        .child(square(17., 17., 2., 0.5))
 }
 
 impl Glyph {

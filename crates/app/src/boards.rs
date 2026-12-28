@@ -30,6 +30,7 @@ use crate::tags::TagList;
 use crate::theme::palette;
 use crate::toolbar::{self, Bar, CardTools, Kind, Menu, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
+use crate::view_menu;
 use crate::viewed::{self, Viewed};
 use crate::viewer::{CloseViewer, EditShown, Viewer};
 use crate::watcher::{self, Change};
@@ -1281,7 +1282,8 @@ impl Boards {
                     .ml_auto()
                     .child(self.render_search(cx))
                     .child(self.render_tags_button(cx))
-                    .children(self.render_travel(cx)),
+                    .children(self.render_travel(cx))
+                    .child(view_menu::draw(cx)),
             )
     }
 
@@ -1412,6 +1414,7 @@ impl Render for Boards {
             .flex_col()
             .capture_key_down(cx.listener(Self::close_menu))
             .child(listener.absolute().size_full())
+            .child(div().flex_none().h(windows::TITLE_BAR))
             .child(self.render_path(window, cx))
             .child(
                 div()
@@ -1435,6 +1438,15 @@ impl Render for Boards {
             .children(self.render_badge_menu(cx))
             .children(self.viewer.clone().filter(|_| self.image_editor.is_none()))
             .children(self.image_editor.clone())
+            .child(windows::title_bar(
+                &self.root,
+                cx.listener(|this, _, window, cx| {
+                    if this.close(window, cx) {
+                        window.remove_window();
+                    }
+                }),
+                cx,
+            ))
     }
 }
 
@@ -1450,6 +1462,7 @@ mod tests {
 
     use super::*;
     use crate::geometry::{Spot, View};
+    use crate::theme::{self, Choice};
 
     fn copy(from: &Path, to: &Path) {
         fs::create_dir_all(to).unwrap();
@@ -1515,7 +1528,10 @@ mod tests {
 
     fn click_path(x: f32, cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.render_frame(cx));
-        cx.simulate_click(point(px(x), px(22.)), Modifiers::default());
+        cx.simulate_click(
+            point(px(x), windows::TITLE_BAR + px(22.)),
+            Modifiers::default(),
+        );
     }
 
     fn go_home(cx: &mut VisualTestContext) {
@@ -2557,7 +2573,7 @@ mod tests {
             "Buy ñ"
         );
         let corner = before.0.corner;
-        let expected = (corner.x + 700. - 73. - 150., corner.y + 620. - 44. - 30.);
+        let expected = (corner.x + 700. - 73. - 150., corner.y + 620. - 80. - 30.);
         assert_eq!(spot(&boards, "Note.md", cx), expected);
         let cards = board::read(dir.path()).unwrap();
         let note = cards.iter().find(|card| card.name == "Note.md").unwrap();
@@ -3010,6 +3026,45 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_view_menu_chooses_the_theme(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        cx.update(|_, cx| theme::init(None, cx));
+        let before = shown(&boards, cx);
+        click("view", cx);
+        for (id, choice) in [
+            ("Dark", Choice::Dark),
+            ("Light", Choice::Light),
+            ("System", Choice::System),
+        ] {
+            click(id, cx);
+            assert_eq!(cx.update(|_, cx| theme::choice(cx)), choice);
+            let is_dark = cx.update(|_, cx| cx.theme().is_dark());
+            assert_eq!(is_dark, choice == Choice::Dark);
+        }
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(cx.update(|window, _| window.try_find("Dark").is_none()));
+        assert_eq!(shown(&boards, cx), before);
+    }
+
+    #[gpui_kit::test]
+    fn switching_the_theme_keeps_what_is_being_written(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        cx.update(|_, cx| theme::init(None, cx));
+        double_click(&boards, "Guest list.md", cx);
+        settle(cx);
+        cx.simulate_input("one ");
+        cx.simulate_keystrokes("ctrl-shift-d");
+        settle(cx);
+        assert!(cx.update(|_, cx| cx.theme().is_dark()));
+        cx.simulate_input("two ");
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        settle(cx);
+        let text = fs::read_to_string(dir.path().join("Guest list.md")).unwrap();
+        assert!(text.contains("one two "));
+    }
+
+    #[gpui_kit::test]
     fn the_trash_closes_with_its_button_and_escape(cx: &mut TestAppContext) {
         let (_dir, boards, cx) = open(cx);
         let is_open =
@@ -3044,7 +3099,7 @@ mod tests {
         drag_tool("Board", point(px(700.), px(620.)), cx);
         let expected = view.to_canvas(Spot {
             x: 700. - 73.,
-            y: 620. - 44.,
+            y: 620. - 80.,
         });
         let expected = ((expected.x - 72.).round(), (expected.y - 40.).round());
         assert_eq!(spot(&boards, "Untitled", cx), expected);

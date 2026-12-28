@@ -54,6 +54,7 @@ pub fn run() {
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::add_fonts(cx);
+            theme::init(theme::default_file(), cx);
             cx.spawn(async move |cx| {
                 finish(take(request.project, folder, &request.image, request.area, cx).await)
             })
@@ -287,7 +288,7 @@ fn open_hidden(
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
-        theme::follow_system(window, cx);
+        theme::follow(window, cx);
         let saver = cx.new(|_| Saver::default());
         cx.new(|cx| Canvas::new(root, folder, contents, saver, images, window, cx))
     })

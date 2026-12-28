@@ -8,8 +8,8 @@ use gpui_kit::*;
 
 use board::Weight;
 
-use crate::icons::Glyph;
-use crate::theme::{LOGO, Palette, palette};
+use crate::icons::{Glyph, logo};
+use crate::theme::{Palette, TOOL_NONE, TOOL_PINK, TOOL_TEAL, palette};
 
 pub const WIDTH: Pixels = px(73.);
 const LIFT: f32 = 5.0;
@@ -22,7 +22,6 @@ const SLIDE_EASING: Easing = Easing::CubicBezier {
     y2: 1.0,
 };
 const STRIKE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 28" fill="none" stroke="#000" stroke-width="1.8"><path d="M6.5 21.5 25.5 6.5"/></svg>"##;
-const NO_COLOR: u32 = 0xc8161d;
 const ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 16"><path d="M8 0 0 8l8 8z"/></svg>"##;
 const BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8h-9M6 5.5 3.5 8 6 10.5"/></svg>"##;
 const NOTE_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"><path d="M5.75 5.75h20.5M5.75 10.75h20.5M5.75 15.75h18.1"/></svg>"##;
@@ -31,8 +30,6 @@ const TAGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32
 const UPLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 6.75h-7.3A1.75 1.75 0 0 0 8.75 8.5v15a1.75 1.75 0 0 0 1.75 1.75h11a1.75 1.75 0 0 0 1.75-1.75V12.2z"/><path d="M17.8 6.75v5.45h5.45"/></svg>"##;
 const CHAIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(8.44 4.44) scale(.63)" stroke-width="2.35"><path d="M11 14a5 5 0 0 1-.54-7.54l3-3a5 5 0 0 1 7.07 7.07l-.9.9"/><path d="M13 10a5 5 0 0 1 .54 7.54l-3 3a5 5 0 0 1-7.07-7.07l.9-.9"/></g></svg>"##;
 
-const TEAL: u32 = 0x318295;
-const PINK: u32 = 0xe15678;
 const SWATCHES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(2 1) rotate(-3.2)" d="M1 0h16a1 1 0 0 1 1 1v21a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1z"/><path transform="translate(12.2 8) rotate(4)" d="M1 0h16a1 1 0 0 1 1 1v21a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1z"/></svg>"##;
 const BACK_SWATCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(2 1) rotate(-3.2)" d="M0 1a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v15H0z"/></svg>"##;
 const BACK_NAME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(2 1) rotate(-3.2)" d="M0 16h18v6a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1z"/></svg>"##;
@@ -778,7 +775,7 @@ fn draw_tool(
         Kind::Note => paper_icon(NOTE_LINES, lift, colors).into_any_element(),
         Kind::Link => paper_icon(CHAIN, lift, colors).into_any_element(),
         Kind::Line => line_icon(colors).into_any_element(),
-        Kind::Board => board_icon(lift, colors).into_any_element(),
+        Kind::Board => logo(32.).shadow(shadows(lift, colors)).into_any_element(),
         Kind::Column => column_icon(lift, colors).into_any_element(),
         Kind::Swatch => swatch_icon(lift, colors).into_any_element(),
         Kind::Heading => heading_icon(colors).into_any_element(),
@@ -862,28 +859,6 @@ fn line_icon(colors: &Palette) -> impl IntoElement + use<> {
         .child(svg().data(LINE).size_full().text_color(colors.line))
 }
 
-fn board_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
-    let square = |x: f32, y: f32, radius: f32, opacity: f32| {
-        div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .size(px(7.))
-            .rounded(px(radius))
-            .bg(white().opacity(opacity))
-    };
-    div()
-        .relative()
-        .size(px(32.))
-        .rounded(px(8.))
-        .bg(rgb(LOGO))
-        .shadow(shadows(lift, colors))
-        .child(square(8., 8., 2., 1.))
-        .child(square(17., 8., 3.5, 0.25))
-        .child(square(8., 17., 2., 0.75))
-        .child(square(17., 17., 2., 0.5))
-}
-
 fn column_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
     let strip = |top: f32, height: f32| {
         div()
@@ -924,9 +899,9 @@ fn swatch_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
         .relative()
         .size(px(32.))
         .child(layer(SWATCHES, shade).top(px(1.)))
-        .child(layer(BACK_SWATCH, rgb(TEAL).into()))
+        .child(layer(BACK_SWATCH, rgb(TOOL_TEAL).into()))
         .child(layer(BACK_NAME, colors.tool_paper))
-        .child(layer(FRONT_SWATCH, rgb(PINK).into()))
+        .child(layer(FRONT_SWATCH, rgb(TOOL_PINK).into()))
         .child(layer(FRONT_NAME, colors.tool_paper))
 }
 
@@ -988,7 +963,7 @@ fn color_icon(tools: &CardTools, is_open: bool, colors: &Palette) -> impl IntoEl
         )
         .when(has_none, |icon| {
             let strike = svg().data(STRIKE).absolute().inset_0().size_full();
-            icon.child(strike.text_color(rgb(NO_COLOR)))
+            icon.child(strike.text_color(rgb(TOOL_NONE)))
         })
 }
 

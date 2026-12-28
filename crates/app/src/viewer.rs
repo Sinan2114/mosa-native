@@ -11,6 +11,7 @@ use gpui_kit::*;
 use crate::canvas::Canvas;
 use crate::geometry::{Area, Spot};
 use crate::images::{self, Images, Picture, Want};
+use crate::theme::SCRIM;
 
 const SIDE: f64 = 60.0;
 const TOP: f64 = 48.0;
@@ -505,7 +506,7 @@ impl Render for Viewer {
             .absolute()
             .inset_0()
             .overflow_hidden()
-            .bg(black().opacity(0.7))
+            .bg(SCRIM.opacity(0.7))
             .child(listener.absolute().size_full())
             .children(shown)
     }

@@ -63,7 +63,6 @@ const HEADING_PADDING: (f64, f64) = (2.0, 4.0);
 const SWATCH_WIDTH: f64 = 144.0;
 const SWATCH_COLOR: f64 = 112.0;
 const SWATCH_NAME: f64 = 32.0;
-const NO_COLOR: u32 = 0xd5d9de;
 const PREVIEW_WIDTH: f64 = 200.0;
 const PADDING: f64 = 12.0;
 const BORDER: Pixels = px(1.);
@@ -3111,7 +3110,7 @@ fn draw_heading(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> 
 
 fn draw_swatch(card: &Placed, zoom: f64, cx: &App) -> Div {
     let scaled = |length: f64| px((length * zoom) as f32);
-    let color = board::parse_color(card.text.trim()).unwrap_or(NO_COLOR);
+    let color = board::parse_color(card.text.trim()).unwrap_or(theme::EMPTY_SWATCH);
     div()
         .w(scaled(card.width))
         .rounded(scaled(4.0))

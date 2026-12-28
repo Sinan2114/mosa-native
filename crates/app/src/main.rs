@@ -29,6 +29,7 @@ mod tags;
 mod theme;
 mod toolbar;
 mod trash;
+mod view_menu;
 mod viewed;
 mod viewer;
 mod watcher;
@@ -66,6 +67,7 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::add_fonts(cx);
+            theme::init(theme::default_file(), cx);
             windows::init(recent::default_file(), cx);
             cx.spawn(async move |cx| {
                 show(folder, cx).await;
