@@ -34,15 +34,6 @@ used the `.zip` of an earlier version, delete its folder. Your recent projects a
 On other systems, [run it from the code](#run-it-from-the-code). It has only been tried on
 Windows.
 
-## First goal: version 0.1
-
-- Open a folder and see its notes on a canvas.
-- Pan and zoom.
-- Move notes with the mouse and edit their text.
-- Keep everything in place after closing the app.
-
-Nested boards, images, lines and columns came after.
-
 ## How ideas are stored
 
 A board is a folder. Each Markdown file in it is a note, and any other file is a card. Positions, columns and
