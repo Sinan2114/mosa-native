@@ -227,8 +227,9 @@ when what you type no longer fits. Boards inside a board always have the same si
 
 PNG, JPG, WebP, SVG and GIF files show as images, and GIFs play while they are in view. Adding a
 file copies it into the folder of the board, with its own name or `photo 2.png` if that name is
-taken. The original stays where it was. An image keeps its proportions when you resize it. Its caption
-is the `title` of the card in `board.json`: for now, the app shows it but does not edit it.
+taken. The original stays where it was. An image keeps its proportions when you resize it. To add a
+caption, select the image and click **Caption**. Double-click a caption to change it, and leave it empty
+to remove it. It is the `title` of the card in `board.json`.
 
 Any other file, and an image that can't be read, shows its icon, name and size. A file that could run a
 program, such as `.exe`, `.bat` or `.lnk`, asks before it opens.
