@@ -75,6 +75,12 @@ Each folder has its own, with the position of **its** cards:
   code, such as `#A9CDF0`. Neither uses `color` or `h`. Any other style shows as a normal note.
 - `icon`, only for boards: a name from Phosphor Icons (`sword`, `crown`, `map-trifold`, `book-open`)
   or up to four capital letters or digits: `text:REC`. Give every new board an icon and a color.
+  A name that does not exist shows the default icon.
+
+**Cover of a board**, only if the user asks: copy a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` image
+into the folder of that board as `.portada.<ext>`, such as `Characters/.portada.jpg`. It is shown
+instead of the icon and the color, cut to a square. Keep only one: delete the previous `.portada`
+file when you replace it. It is not a card and does not go in `board.json`.
 
 The order of `cards` is the order of the layers: the last one is on top.
 
