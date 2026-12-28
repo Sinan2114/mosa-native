@@ -92,6 +92,7 @@ fn create_text(
         color: None,
         style,
         tags: Vec::new(),
+        comment: None,
     })
 }
 
@@ -114,6 +115,7 @@ pub fn create_board(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
         color: Some(color),
         style: None,
         tags: Vec::new(),
+        comment: None,
     })
 }
 
@@ -177,6 +179,7 @@ fn add_file(
         color: None,
         style: None,
         tags: Vec::new(),
+        comment: None,
     })
 }
 

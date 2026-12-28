@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 use edit::number;
+use image::read_text;
 
 use column::Names;
 pub use column::{Column, ColumnChange};
@@ -66,6 +67,7 @@ pub struct Card {
     pub color: Option<u32>,
     pub style: Option<Style>,
     pub tags: Vec<String>,
+    pub comment: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +124,7 @@ pub struct Place {
     pub icon: Option<String>,
     pub loops: bool,
     pub tags: Vec<String>,
+    pub comment: Option<String>,
 }
 
 impl Place {
@@ -146,6 +149,7 @@ impl Place {
             },
             loops: matches!(&card.content, Content::File(file) if file.loops),
             tags: card.tags.clone(),
+            comment: card.comment.clone(),
         }
     }
 
@@ -154,7 +158,7 @@ impl Place {
         [("x", x), ("y", y), ("w", self.width), ("h", self.height)]
     }
 
-    fn looks(&self) -> [(&'static str, Option<Value>); 9] {
+    fn looks(&self) -> [(&'static str, Option<Value>); 10] {
         let [crop, rotate, flip] = self.edit.values();
         let color = self.color.map(|color| write_color(color).into());
         let style = self.style.map(|style| style.name().into());
@@ -170,6 +174,7 @@ impl Place {
             ("icon", icon),
             ("loop", self.loops.then(|| true.into())),
             ("tags", write_tags(&self.tags)),
+            ("comment", self.comment.clone().map(Value::from)),
         ]
     }
 }
@@ -331,6 +336,7 @@ pub fn open(dir: &Path) -> Result<Contents, Error> {
             tags: entry
                 .filter(|_| takes_tags(&name))
                 .map_or_else(Vec::new, read_tags),
+            comment: entry.and_then(|entry| read_text(entry, "comment")),
             name,
         };
         found.push((index, card));
@@ -473,7 +479,7 @@ fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
     }
     if image::is_image(name) {
         let edit = entry.and_then(Value::as_object).map(Edit::read);
-        let title = entry.and_then(image::read_title);
+        let title = entry.and_then(|entry| read_text(entry, "title"));
         return image::read(path, title, edit.unwrap_or_default())
             .map_or_else(file, Content::Image);
     }
@@ -718,12 +724,13 @@ impl Layout {
         let value = Value::Object(entry.clone());
         let shown = Place {
             edit: Edit::read(entry),
-            title: image::read_title(&value),
+            title: read_text(&value, "title"),
             color: read_color(&value),
             style: Style::read(&value),
             icon: value.get("icon").and_then(Value::as_str).map(String::from),
             loops: loops(&value),
             tags: read_tags(&value),
+            comment: read_text(&value, "comment"),
             ..Place::default()
         };
         let looks = from.looks().into_iter().zip(to.looks());

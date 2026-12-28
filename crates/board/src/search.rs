@@ -12,7 +12,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 use crate::column::Names;
-use crate::image::read_title;
+use crate::image::read_text;
 use crate::tags::{read_tags, tag_key};
 use crate::{
     Cover, Layout, Link, entry_name, is_card, is_image, is_link, normalized, read_color,
@@ -339,7 +339,9 @@ fn read_card(path: &Path, name: &str, card: Option<&Value>) -> Entry {
     };
     let stem = Path::new(name).file_stem().filter(|_| kind != Kind::Board);
     let label = stem.map_or(name.into(), |stem| stem.to_string_lossy());
-    let title = card.and_then(read_title).filter(|_| kind == Kind::Image);
+    let title = card
+        .and_then(|card| read_text(card, "title"))
+        .filter(|_| kind == Kind::Image);
     Entry {
         place: Place::Card(name.into()),
         kind,
