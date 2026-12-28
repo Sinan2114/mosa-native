@@ -32,10 +32,17 @@ fn reads_the_example_board() {
         boards: 0,
         cards: 1,
         icon: Some("cooking-pot".into()),
-        color: Some(0x7fc8a9),
+        cover: None,
     };
     assert_eq!(cards[4].content, Content::Board(menu));
-    assert_eq!(cards[5].content, Content::Other);
+    assert_eq!(cards[4].color, Some(0x7fc8a9));
+    assert_eq!(cards[0].color, Some(0xffe08a));
+    let Content::Image(lantern) = &cards[5].content else {
+        panic!("{:?}", cards[5].content);
+    };
+    assert_eq!((lantern.width, lantern.height), (240.0, 200.0));
+    assert_eq!(lantern.title.as_deref(), Some("Paper lantern"));
+    assert!(lantern.is_vector);
 }
 
 #[test]

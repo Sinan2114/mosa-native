@@ -8,7 +8,9 @@ use gpui_kit::*;
 use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 
+use crate::boards::describe_left;
 use crate::canvas::Preview;
+use crate::images::Images;
 use crate::saver::Saver;
 use crate::theme::palette;
 use crate::toolbar;
@@ -21,6 +23,7 @@ pub enum TrashEvent {
 pub struct TrashPanel {
     root: PathBuf,
     saver: Entity<Saver>,
+    images: Entity<Images>,
     focus: FocusHandle,
     cards: Option<Vec<(Trashed, Preview)>>,
     notice: Option<SharedString>,
@@ -39,9 +42,12 @@ impl TrashPanel {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let images = cx.new(|_| Images::default());
+        cx.observe(&images, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             root,
             saver,
+            images,
             focus,
             cards: None,
             notice: None,
@@ -61,7 +67,7 @@ impl TrashPanel {
                 match cards {
                     Ok(cards) => {
                         let with_preview = |card: Trashed| {
-                            let preview = Preview::new(&card.name, &card.content);
+                            let preview = Preview::new(&card);
                             (card, preview)
                         };
                         this.cards = Some(cards.into_iter().map(with_preview).collect());
@@ -124,6 +130,7 @@ impl TrashPanel {
             } else {
                 format!(" as {}", restored.name)
             };
+            this.problem = describe_left(&restored.left).map(SharedString::from);
             this.notice = Some(format!("{gone}Restored to {place}{renamed}").into());
             cx.emit(TrashEvent::Restored);
         };
@@ -207,11 +214,12 @@ impl TrashPanel {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let (restored, deleted) = (card.clone(), card.clone());
+        let file = preview.picture_file(card.file(&self.root));
         div()
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(preview.draw(cx))
+            .child(preview.draw(self.images.read(cx).picture(&file), cx))
             .child(
                 div()
                     .text_size(px(11.))
@@ -290,7 +298,13 @@ fn day(card: &Trashed) -> String {
 }
 
 impl Render for TrashPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scale = window.scale_factor().into();
+        let cards = self.cards.iter().flatten();
+        let wants = cards.filter_map(|(card, preview)| preview.want(card.file(&self.root), scale));
+        let wants = wants.collect();
+        self.images
+            .update(cx, |images, cx| images.show(wants, false, cx));
         let colors = palette(cx);
         let is_empty = self.cards.as_ref().is_some_and(Vec::is_empty);
         let message = |text: SharedString, color| {

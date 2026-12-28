@@ -9,6 +9,8 @@ on:
       - .cargo/**
       - about.*
       - scripts/**
+      - installer/**
+      - crates/app/build.rs
 
 permissions:
   contents: read
@@ -56,17 +58,22 @@ jobs:
           tar xzf "$name.tar.gz"
           export PATH="$PWD/$name:$PATH"
           cd "$GITHUB_WORKSPACE"
-          bash scripts/third-party-licenses.sh THIRD-PARTY-LICENSES.txt
-      - name: Pack
+          bash scripts/third-party-licenses.sh target/release/THIRD-PARTY-LICENSES.txt
+      - name: Build the installer
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" /Qp installer/mosa-native.iss'
+      - name: Install it and take a picture of a board
         shell: pwsh
         run: |
-          New-Item -ItemType Directory mosa-native
-          Copy-Item target/release/mosa-native.exe, target/release/mosa.exe, LICENSE, THIRD-PARTY-LICENSES.txt mosa-native
-          Compress-Archive mosa-native mosa-native-windows-x64.zip
+          $setup = Start-Process target/release/mosa-native-setup.exe "/VERYSILENT /SUPPRESSMSGBOXES" -Wait -PassThru
+          if ($setup.ExitCode) { throw "The installer ended with $($setup.ExitCode)" }
+          $picture = "$env:RUNNER_TEMP/board.png"
+          & "$env:LOCALAPPDATA/Programs/Mosa Native/mosa.exe" picture "examples/Garden Party" $picture
+          if ($LASTEXITCODE -or -not (Test-Path $picture)) { throw "There is no picture" }
       - uses: actions/upload-artifact@v7
         with:
           name: windows
-          path: mosa-native-windows-x64.zip
+          path: target/release/mosa-native-setup.exe
           if-no-files-found: error
 
   draft:
@@ -84,5 +91,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" mosa-native-windows-x64.zip \
+          gh release create "$GITHUB_REF_NAME" mosa-native-setup.exe \
             --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

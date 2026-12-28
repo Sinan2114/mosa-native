@@ -1,16 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod boards;
 mod canvas;
+mod colors;
 mod create;
 mod editor;
 mod format;
 mod geometry;
 mod history;
+mod icon_picker;
 mod icons;
+mod image_editor;
+mod images;
 mod instructions;
+mod lines;
 mod note;
 mod picture;
+mod previews;
 mod recent;
 mod saver;
 mod single;
@@ -18,6 +25,7 @@ mod start;
 mod theme;
 mod toolbar;
 mod trash;
+mod viewer;
 mod watcher;
 mod windows;
 
@@ -52,6 +60,7 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::add_fonts(cx);
             windows::init(recent::default_file(), cx);
             cx.spawn(async move |cx| {
                 show(folder, cx).await;

@@ -8,7 +8,7 @@ Mosa Native rewrites this file: do not edit it. The user's own rules go in `.cla
 ## If `mosa.md` is next to this file
 
 It belongs to Mosa, another app that opens the same folders and can show more than this one:
-columns, lines, tags, images, colored notes. Its rules about files are valid too. When both files
+tags, comments, documents. Its rules about files are valid too. When both files
 are here, create only what both apps show, which is what this file describes, and use the rest
 only if the user asks for it. Take pictures of the board as explained here.
 
@@ -32,7 +32,15 @@ The user thinks out loud. Turn it into cards on a board, not into a long answer 
 - **Board:** a folder. Its name is the name of the board. This folder is the first board, "Home".
 - **Note:** a `.md` file. The name of the file is not shown on the card, so the text must make
   sense without it.
-- Any other file is a card that shows only its name, images included.
+- **Image:** a `.png`, `.jpg`, `.jpeg`, `.webp`, `.svg` or `.gif` file. To add one, copy it into the
+  folder of the board and leave the original where it was. If the name is taken, use `photo 2.png`.
+- **Link:** a `.link` file, a text with the address in a line: `URL=https://example.com/page`. Only
+  `http` and `https` work. When the user has the app open, it looks up the title, the image and the
+  description once and adds them as `Title=`, `Image=` and `Description=`. Write `Title=` or
+  `Description=` yourself only if you know them: the app keeps what is there. Never guess an address.
+- **Audio:** a `.mp3`, `.wav`, `.ogg`, `.m4a` or `.flac` file. It plays in its card.
+- Any other file, such as a PDF or a video, is a card with its icon, name and size. A double click
+  opens it in the program of the computer.
 - Not shown: names that start with `.`, `board.json`, `CLAUDE.md` and `CLAUDE.local.md`. Any other
   file you leave here becomes a card, so keep your working files out of this folder.
 - Names can have spaces and accents, but not `\ / : * ? " < > |`.
@@ -40,6 +48,16 @@ The user thinks out loud. Turn it into cards on a board, not into a long answer 
 Notes show headings (`#`, `##`), bold, italic, strikethrough, links, lists, and tasks (`- [ ]`,
 `- [x]`). Every line break is kept. Other Markdown, such as tables, quotes or code, shows as plain
 text with its symbols.
+
+**Links to a board or note** are Markdown links with a path relative to the folder of the note, with
+spaces and symbols encoded: `[The crew](../Characters/The%20crew)`.
+
+Two kinds of files made by Mosa point to something else by its path from the project folder. Here
+they are drawn as a file:
+
+- `.shortcut`: another way into a board, with a line `Board=Characters/Villains`.
+- `.synced`: a copy of a note that shares its text, with a line `Note=Characters/Ana.md`. To change
+  the text, edit the note it names.
 
 ## `board.json`
 
@@ -50,6 +68,12 @@ Each folder has its own, with the position of **its** cards:
   "cards": [
     { "name": "The old lighthouse.md", "x": 0, "y": 0, "w": 300 },
     { "name": "Characters", "x": 340, "y": 0, "icon": "users", "color": "#99D98C" }
+  ],
+  "columns": [
+    { "id": "clues", "title": "Clues", "x": 640, "y": 0, "cards": ["A wet key.md", "The letter.md"] }
+  ],
+  "lines": [
+    { "id": "keeper", "from": "The old lighthouse.md", "to": "Characters", "arrow": "end", "label": "lives in" }
   ]
 }
 ```
@@ -57,17 +81,68 @@ Each folder has its own, with the position of **its** cards:
 - `name`: the exact name of the file, with its extension, or of the folder.
 - `x`, `y`: the top left corner, in whole numbers. `x` grows to the right and `y` grows down. They
   can be negative. A card without them is drawn in any free spot, so always write them.
-- `w`: the width of a note. Without it, 300. The least is 160.
+- `w`: the width of a note or an image. Without it, 300. The least is 160, and 80 for an image.
+- `title`, only for images: an optional caption under the image, in plain text. `\n` starts a new line.
+- `crop`, `rotate` and `flip`, only for images: how the image looks. The file never changes.
+  `crop` is the visible part of the original, `{ "x", "y", "w", "h" }` from 0 to 1. `flip: true`
+  mirrors it left to right, and then `rotate` turns it 90, 180 or 270 degrees clockwise. To flip it
+  top to bottom, use `flip` and add 180 degrees.
 - `h`: a fixed height for a note, which cuts the text that does not fit. Leave it out, and the
-  note is as tall as its text.
-- `icon` and `color`, only for boards. Give every new board both. The icon is a name from Phosphor
-  Icons (`sword`, `crown`, `map-trifold`, `book-open`) or up to four capital letters or digits:
-  `text:REC`. The color is always `#rrggbb`.
+  note is as tall as its text. An image does not use it: its height follows its proportions.
+- `loop: true`, only for audio: it starts again at the end.
+- `color`: the background of a note, a link, a file or a board, always `#rrggbb`. In an image it shows
+  through the transparent parts. Use it with a meaning, such as a topic or a character, not as
+  decoration. The app picks a text color that can be read on it.
+- `style`, only for notes: `heading` or `swatch`. A `heading` is large text with no card behind it,
+  to name an area of the board. A `swatch` is a sample of a color: its `.md` file has only the hex
+  code, such as `#A9CDF0`. Neither uses `color` or `h`. Any other style shows as a normal note.
+- `icon`, only for boards: a name from Phosphor Icons (`sword`, `crown`, `map-trifold`, `book-open`)
+  or up to four capital letters or digits: `text:REC`. Give every new board an icon and a color.
+  A name that does not exist shows the default icon.
+
+**Cover of a board**, only if the user asks: copy a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` image
+into the folder of that board as `.portada.<ext>`, such as `Characters/.portada.jpg`. It is shown
+instead of the icon and the color, cut to a square. Keep only one: delete the previous `.portada`
+file when you replace it. It is not a card and does not go in `board.json`.
 
 The order of `cards` is the order of the layers: the last one is on top.
 
-**Keep everything else you find**, such as `columns`, `lines`, `tags` or `comment`, even though
-this app does not show it.
+**Columns** stack their cards under a title, all with the same width. Use one for a group of notes
+about the same thing: they line up on their own and never overlap.
+
+- `id`: letters, digits and hyphens, different for each column of the board.
+- `title`: a short name for the group.
+- `x`, `y`: the top left corner. `w`: the width. Without it, 338. The least is 200.
+- `cards`: the exact names of its files and folders, from top to bottom. A card is in one column at
+  most. It does not need an entry in `cards` of the board, only to have a color, a style or an icon,
+  and its own `x`, `y`, `w` and `h` are not used while it is there.
+- `collapsed: true`: shows only the title and how many cards it has.
+- `above`: the name of the card that the column is drawn over. Without it, it is below everything.
+- `color`: paints the frame, not its cards.
+- `locked: true`: the user locked it. Do not move it.
+
+**Lines** join two cards, and are drawn above them. Use one when the relation says something, such as
+a cause, a step or who knows whom, not to decorate.
+
+- `id`: letters, digits and hyphens, different for each line of the board.
+- `from` and `to`: the exact `name` of a card, and the line goes to its center. `{ "card": "Note.md",
+  "x": 1, "y": 0.5 }` pins it to a point of the card, from 0 to 1. `{ "x": 200, "y": 80 }` leaves it
+  loose on the board. Both ends can't be the same card, unless both are pinned.
+- An end can also be a column, by its `id`: `{ "column": "clues" }`, or with `x` and `y` to pin it.
+  Join the column when the relation is with the group. A line to a card inside a collapsed column is
+  not drawn.
+- `arrow`: `none`, `start`, `end` or `both`.
+- `label`: a short text in the middle of the line. `labelHidden: true` hides it.
+- `color`: `#rrggbb`. `weight`: `thin` or `thick`, and medium without it. `dashed: true`.
+- `bend`: curves the line. `{ "along": 0.5, "off": 60 }` puts its middle halfway and 60 pixels to one
+  side. A negative `off` goes to the other side. Use it to go around a card in the way.
+- `locked: true`: the user locked it. Do not move it.
+
+A line to a card or a column that does not exist is not drawn. Leave room for a label: 80 or more
+between the two cards.
+
+**Keep everything else you find**, such as `tags` or `comment`, even though this app does
+not show it.
 
 ## Arranging without overlaps
 
@@ -76,12 +151,23 @@ Work out the sizes before you write the positions:
 - **Note:** 24 of height plus 20 for each line on the card, 28 for a `#` heading and 24 for a `##`.
   Blank lines count too. With a width of 300 a line fits about 36 letters, and a longer one takes
   two or more: `ceil(letters / 36)`. For other widths, `(w - 24) / 7.5` letters.
+- **Heading:** 8 of height plus 36 for each line. With a width of 400 a line fits about 26 letters.
+- **Swatch:** 144 × 144, always.
 - **Board:** 144 × 124, always.
-- **Any other file:** `w` or 300 of width, 44 of height.
+- **Image:** `w × pixels high / pixels wide`, counting only the part that `crop` leaves and
+  swapping both if `rotate` is 90 or 270. With a `title`, add 36 plus 20 for each line of
+  `(w - 48) / 7.5` letters.
+- **Link:** `w` or 300 of width, and up to 120 of height. With an image, add `w / 1.91`: 280 in all
+  with a width of 300. Leave that room also when you create one, because the image comes later.
+- **Audio:** `w` or 338 of width, 140 of height.
+- **Any other file:** `w` or 300 of width, 68 of height.
+- **Column:** 78 of height, plus the height of each card and 8 more for each one. Collapsed, 78; empty,
+  178. Inside, a note fits about 41 letters in a line with the default width, and a board is 92 of
+  height. A swatch and a heading keep their height.
 
 Then:
 
-- Leave 40 or more between cards. Round heights up.
+- Leave 40 or more between cards and columns. Round heights up.
 - Put new cards in a block, to the right of what exists or below it.
 - For notes in rows, start each row below the tallest note of the previous one.
 
@@ -100,7 +186,8 @@ In PowerShell, write `&` before the command. Then open the image to look at it.
 - For a board inside, add `--board "Characters/Villains"`.
 - A big board is made smaller to fit. To read a part, add `--area "x,y,width,height"`, with the
   same numbers as `board.json`.
-- Fix what you added if it overlaps, is cut or is too far away, and look again.
+- Fix what you added if it overlaps, is cut or is too far away, or if a line crosses other cards, and
+  look again.
 - If the command is not found, read this file again: the path may have changed. If it still fails,
   tell the user that you could not check the picture, and that opening this folder in Mosa Native
   writes the right path here.
@@ -110,15 +197,21 @@ In PowerShell, write `&` before the command. Then open the image to look at it.
 1. Create the files first and write `board.json` last, so no card shows up out of place.
 2. **Read `board.json` again right before you write it.** The user may have moved something while
    you worked. Change only what is yours.
-3. Then check that it is valid JSON and that every `name` you wrote exists in the folder. If it is
+3. Then check that it is valid JSON and that every `name` you wrote exists in the folder, also in `lines`. If it is
    damaged, the board can't be opened: fix it right away.
 
 **Renaming or moving:** rename or move the file or the whole folder at once, never by copying it
 and deleting the old one. When you rename, change the name everywhere in `board.json`: `cards`,
-and also `columns` and `lines` if they are there. When you move a card to another board, take its
+`lines` and `columns`, where it can be in `cards` and in `above`. When you move a card to another board, take its
 entry in `cards` to that board's `board.json` with a new position.
 
-**Deleting**, only if the user asks: never delete for good. Move the file or folder to
+The app corrects what points to a board when the user renames it there, but not when you do it. After
+you rename or move something, look in every board and in `.trash` for links, `Board=` and `Note=`
+lines that lead to it or to anything inside it, and correct them. If you move a note, correct also
+the links inside it. In `.trash/index.json`, correct `path` if it goes through the board.
+
+**Deleting**, only if the user asks: never delete for good. To delete a column, take it out of
+`columns` and delete its cards too, or give them a position if they stay. For a file or folder, move it to
 `.trash/<id>/` in the project folder, with a new `id`, and take it out of `board.json`. Then add an
 entry to the list in `.trash/index.json` (create it with `[]` if it is not there), so the user can
 restore it from the app:
@@ -134,6 +227,9 @@ restore it from the app:
 }
 ```
 
-`type` is `note`, `board`, `image` or `file`. `path` is the list of folders from the project folder
+`type` is `note`, `board`, `image`, `link` or `file`. `path` is the list of folders from the project folder
 to the board, `[]` for Home. `layout` is the entry it had in `cards`. If `lines` had lines to that
 card, move them to a `lines` list in this entry.
+
+Before you delete a note that a `.synced` file names, or a board with such a note inside, tell the user
+to delete it in the app, which gives its text to a copy.

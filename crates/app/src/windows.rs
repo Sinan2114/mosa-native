@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use board::Card;
+use board::Contents;
 use gpui_kit::base::input::Redo;
 use gpui_kit::*;
 
@@ -124,7 +124,7 @@ pub async fn open_folder(folder: PathBuf, cx: &mut AsyncApp) -> Result<(), Share
     }
     let reading = cx.update(|cx| read_patiently(folder.clone(), cx));
     let shown = folder.display();
-    let cards = reading.await.map_err(|error| {
+    let contents = reading.await.map_err(|error| {
         if is_missing(&error) {
             format!("Folder not found: {shown}")
         } else {
@@ -132,7 +132,7 @@ pub async fn open_folder(folder: PathBuf, cx: &mut AsyncApp) -> Result<(), Share
         }
     })?;
     let (window, _) = cx
-        .update(|cx| open_board(folder.clone(), real, cards, cx))
+        .update(|cx| open_board(folder.clone(), real, contents, cx))
         .await
         .map_err(|error| format!("Could not open a window: {error}"))?;
     cx.update(|cx| bring_to_front(window, cx));
@@ -156,7 +156,7 @@ pub async fn open_folder(folder: PathBuf, cx: &mut AsyncApp) -> Result<(), Share
 fn open_board(
     folder: PathBuf,
     real: PathBuf,
-    cards: Vec<Card>,
+    contents: Contents,
     cx: &mut App,
 ) -> Task<Result<(AnyWindowHandle, Entity<Boards>)>> {
     let bounds = Bounds::centered(None, BOARD_SIZE, cx);
@@ -180,7 +180,7 @@ fn open_board(
         projects.retain(|(_, window)| open.contains(window));
         projects.push((real, window.window_handle()));
         cx.new(|cx| {
-            let mut boards = Boards::new(folder, cards, window, cx);
+            let mut boards = Boards::new(folder, contents, window, cx);
             if !cfg!(test) {
                 boards.watch(window, cx);
             }

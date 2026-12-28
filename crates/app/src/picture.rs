@@ -4,14 +4,16 @@ use std::fmt::Display;
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf, absolute};
 use std::process;
+use std::time::Duration;
 
-use board::Card;
+use board::Contents;
 use gpui_kit::*;
 use image::{ImageFormat, RgbaImage, imageops};
 
 use crate::boards::{is_missing, read_patiently};
 use crate::canvas::Canvas;
 use crate::geometry::{Area, Spot, View};
+use crate::images::Images;
 use crate::saver::Saver;
 use crate::{icons, theme};
 
@@ -19,6 +21,7 @@ pub const COMMAND: &str = "picture";
 const USAGE: &str = "Usage: mosa picture <project folder> <image.png> [--board \"Menu/Drinks\"] [--area \"x,y,width,height\"]";
 const MARGIN: f64 = 32.0;
 const MAX_SIDE: f64 = 2000.0;
+const WAIT: Duration = Duration::from_millis(5);
 
 #[derive(Debug, PartialEq)]
 struct Request {
@@ -42,7 +45,7 @@ pub fn run() {
         check_image(&request)?;
         Ok((folder, request))
     });
-    let (folder, Request { image, area, .. }) = match request {
+    let (folder, request) = match request {
         Ok(request) => request,
         Err(problem) => finish(Err(problem)),
     };
@@ -50,8 +53,11 @@ pub fn run() {
         .with_assets(icons::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            cx.spawn(async move |cx| finish(take(folder, &image, area, cx).await))
-                .detach();
+            theme::add_fonts(cx);
+            cx.spawn(async move |cx| {
+                finish(take(request.project, folder, &request.image, request.area, cx).await)
+            })
+            .detach();
         });
 }
 
@@ -229,6 +235,7 @@ fn undrawn(error: impl Display) -> String {
 }
 
 async fn take(
+    root: PathBuf,
     folder: PathBuf,
     image: &Path,
     area: Option<Area>,
@@ -236,25 +243,27 @@ async fn take(
 ) -> Result<String, String> {
     let shown = folder.display().to_string();
     let reading = cx.update(|cx| read_patiently(folder.clone(), cx));
-    let cards = reading.await.map_err(|error| {
+    let contents = reading.await.map_err(|error| {
         if is_missing(&error) {
             format!("Folder not found: {shown}")
         } else {
             format!("Could not open {shown}: {error}")
         }
     })?;
+    let images = cx.new(|_| Images::default());
     let (window, canvas) = cx
-        .update(|cx| open_hidden(folder, cards, cx))
+        .update(|cx| open_hidden(root, folder, contents, images.clone(), cx))
         .await
         .map_err(undrawn)?;
-    let (frame, picture) = window
+    let frame = window
         .update(cx, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            let frame = Frame::new(choose(area, &canvas.read(cx).areas())?);
-            let picture = draw(&frame, &canvas, window, cx).map_err(undrawn)?;
-            Ok::<_, String>((frame, picture))
+            draw_without_mouse(window, cx);
+            canvas.update(cx, |canvas, _| canvas.stack_cards());
+            choose(area, &canvas.read(cx).areas()).map(Frame::new)
         })
         .map_err(undrawn)??;
+    let drawing = draw(&frame, window, &canvas, &images, cx);
+    let picture = drawing.await.map_err(undrawn)?;
     let mut bytes = Cursor::new(Vec::new());
     picture
         .write_to(&mut bytes, ImageFormat::Png)
@@ -265,8 +274,10 @@ async fn take(
 }
 
 fn open_hidden(
+    root: PathBuf,
     folder: PathBuf,
-    cards: Vec<Card>,
+    contents: Contents,
+    images: Entity<Images>,
     cx: &mut App,
 ) -> Task<Result<(AnyWindowHandle, Entity<Canvas>)>> {
     let options = WindowOptions {
@@ -278,18 +289,29 @@ fn open_hidden(
     gpui_kit::open_window(options, cx, move |window, cx| {
         theme::follow_system(window, cx);
         let saver = cx.new(|_| Saver::default());
-        cx.new(|cx| Canvas::new(folder.clone(), folder, cards, saver, window, cx))
+        cx.new(|cx| Canvas::new(root, folder, contents, saver, images, window, cx))
     })
 }
 
-fn draw(
+fn draw_without_mouse(window: &mut Window, cx: &mut App) {
+    let outside = MouseMoveEvent {
+        position: point(px(-1.), px(-1.)),
+        ..Default::default()
+    };
+    window.dispatch_event(PlatformInput::MouseMove(outside), cx);
+    window.draw(cx).clear(cx);
+}
+
+async fn draw(
     frame: &Frame,
+    window: AnyWindowHandle,
     canvas: &Entity<Canvas>,
-    window: &mut Window,
-    cx: &mut App,
+    images: &Entity<Images>,
+    cx: &mut AsyncApp,
 ) -> Result<RgbaImage> {
     let mut picture = RgbaImage::new(frame.width, frame.height);
-    let zoom = frame.scale / f64::from(window.scale_factor());
+    let scale_factor = window.update(cx, |_, window, _| window.scale_factor())?;
+    let zoom = frame.scale / f64::from(scale_factor);
     let mut top = 0;
     while top < frame.height {
         let (mut left, mut row) = (0, 0);
@@ -298,9 +320,18 @@ fn draw(
                 x: frame.area.x + f64::from(left) / frame.scale,
                 y: frame.area.y + f64::from(top) / frame.scale,
             };
-            canvas.update(cx, |canvas, cx| canvas.look_from(View { corner, zoom }, cx));
-            window.draw(cx).clear(cx);
-            let tile = window.render_to_image()?;
+            let tile = loop {
+                let tile = window.update(cx, |_, window, cx| {
+                    canvas.update(cx, |canvas, cx| canvas.look_from(View { corner, zoom }, cx));
+                    draw_without_mouse(window, cx);
+                    let is_settled = images.read(cx).is_settled() && canvas.read(cx).is_settled();
+                    is_settled.then(|| window.render_to_image()).transpose()
+                })??;
+                match tile {
+                    Some(tile) => break tile,
+                    None => cx.background_executor().timer(WAIT).await,
+                }
+            };
             imageops::replace(&mut picture, &tile, left.into(), top.into());
             left += tile.width();
             row = tile.height();
@@ -448,5 +479,36 @@ mod tests {
         let frame = Frame::new(area(0.0, 0.0, 8000.0, 1000.0));
         assert_eq!((frame.scale, frame.width, frame.height), (0.25, 2000, 250));
         assert!(frame.describe(Path::new("a.png")).contains("25%"));
+    }
+
+    #[gpui_kit::test]
+    fn the_mouse_leaves_nothing_in_the_picture(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_path_buf();
+        fs::write(folder.join("A.md"), "A note").unwrap();
+        let layout = r#"{"cards": [{"name": "A.md"}],
+            "columns": [{"id": "1", "title": "One", "x": 0, "y": 0, "w": 300, "cards": ["A.md"]}]}"#;
+        fs::write(folder.join("board.json"), layout).unwrap();
+        let contents = board::open(&folder).unwrap();
+        let (_canvas, cx) = cx.add_window_view(|window, cx| {
+            let saver = cx.new(|_| Saver::default());
+            let images = cx.new(|_| Images::default());
+            Canvas::new(folder.clone(), folder, contents, saver, images, window, cx)
+        });
+        let painted = |window: &Window| format!("{:?}", window.painted_quads());
+        let clean = cx.update(|window, cx| {
+            draw_without_mouse(window, cx);
+            draw_without_mouse(window, cx);
+            painted(window)
+        });
+        let toggle = point(px(320.), px(60.));
+        cx.simulate_mouse_move(toggle, None, Modifiers::default());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_ne!(painted(window), clean);
+            draw_without_mouse(window, cx);
+            assert_eq!(painted(window), clean);
+        });
     }
 }

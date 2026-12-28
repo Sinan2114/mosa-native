@@ -4,22 +4,31 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Card, Error};
-use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
+use board::{Contents, Error};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::canvas::{Canvas, OpenBoard, Released, RenamedBoard, TrashedCard, draw_draft};
+use crate::canvas::{
+    Canvas, Crumb, OpenBoard, OpenImage, OpenSwatch, Released, RenamedBoard, TrashedCard,
+    draw_draft,
+};
+use crate::colors::{ColorEvent, ColorPanel};
 use crate::history::Way;
+use crate::icon_picker::{IconEvent, IconPicker};
+use crate::image_editor::{CloseImageEditor, ImageEditor};
+use crate::images::{self, Images, Picture};
 use crate::saver::{Saver, moved_path};
-use crate::toolbar::{self, Kind, Tool, ToolEvent};
+use crate::theme::palette;
+use crate::toolbar::{self, Bar, CardTools, Kind, Menu, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
+use crate::viewer::{CloseViewer, EditShown, Viewer};
 use crate::watcher::{self, Change};
 use crate::windows;
 
 const HOME: &str = "Home";
+const CRUMB: f64 = 14.0;
 const DRAG_START: f64 = 3.0;
 const PAUSE: Duration = Duration::from_millis(150);
 const RETRY: Duration = Duration::from_millis(500);
@@ -37,6 +46,15 @@ struct Visit {
     settled: Option<u64>,
 }
 
+enum Open {
+    Colors(Entity<ColorPanel>),
+    Icons(Entity<IconPicker>),
+    CardMore,
+    Weight,
+    CreateMore,
+    Swatch(String, Entity<ColorPanel>),
+}
+
 pub struct Boards {
     root: PathBuf,
     path: Vec<String>,
@@ -48,15 +66,22 @@ pub struct Boards {
     watching: Option<Task<()>>,
     unwatched: Option<SharedString>,
     saver: Entity<Saver>,
+    images: Entity<Images>,
+    crumbs: Entity<Images>,
     tool: Option<Tool>,
     hovered: Option<Kind>,
+    card_tools: CardTools,
+    open: Option<Open>,
     trash: Option<Entity<TrashPanel>>,
+    viewer: Option<Entity<Viewer>>,
+    image_editor: Option<Entity<ImageEditor>>,
+    _quit: Subscription,
 }
 
 impl Boards {
     pub fn new(
         root: PathBuf,
-        cards: Vec<Card>,
+        contents: Contents,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -65,8 +90,19 @@ impl Boards {
             this.update(cx, |this, cx| this.close(window, cx))
                 .unwrap_or(true)
         });
+        let (this, open) = (cx.weak_entity(), window.window_handle());
+        let quit = App::on_app_quit(cx, move |cx| {
+            let _ = open.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.save_now(window, cx))
+            });
+            async {}
+        });
         let saver = cx.new(|_| Saver::default());
-        let home = Self::canvas(root.clone(), root.clone(), cards, &saver, window, cx);
+        let images = cx.new(|_| Images::default());
+        let crumbs = cx.new(|_| Images::default());
+        cx.observe(&crumbs, |_, _, cx| cx.notify()).detach();
+        let shared = (&saver, &images);
+        let home = Self::canvas(root.clone(), root.clone(), contents, shared, window, cx);
         Self {
             visited: HashMap::from([(root.clone(), home.clone())]),
             root,
@@ -78,25 +114,50 @@ impl Boards {
             watching: None,
             unwatched: None,
             saver,
+            images,
+            crumbs,
             tool: None,
             hovered: None,
+            card_tools: CardTools::default(),
+            open: None,
             trash: None,
+            viewer: None,
+            image_editor: None,
+            _quit: quit,
         }
     }
 
     fn canvas(
         root: PathBuf,
         folder: PathBuf,
-        cards: Vec<Card>,
-        saver: &Entity<Saver>,
+        contents: Contents,
+        (saver, images): (&Entity<Saver>, &Entity<Images>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Canvas> {
-        let canvas = cx.new(|cx| Canvas::new(root, folder, cards, saver.clone(), window, cx));
+        let (saver, images) = (saver.clone(), images.clone());
+        let canvas = cx.new(|cx| {
+            let mut canvas = Canvas::new(root, folder, contents, saver, images, window, cx);
+            if !cfg!(test) {
+                canvas.look_up_links();
+            }
+            canvas
+        });
         cx.subscribe_in(&canvas, window, |this, _, OpenBoard(name), window, cx| {
             let mut path = this.path.clone();
             path.push(name.clone());
             this.go(path, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&canvas, window, |this, canvas, event, window, cx| {
+            let OpenImage(name) = event;
+            this.open_image(canvas, name.clone(), window, cx);
+        })
+        .detach();
+        cx.observe_in(&canvas, window, Self::sync_panel).detach();
+        cx.subscribe_in(&canvas, window, |this, canvas, event, window, cx| {
+            let OpenSwatch(name) = event;
+            this.open_swatch(canvas, name.clone(), window, cx);
         })
         .detach();
         cx.subscribe(&canvas, |this, _, event, cx| this.follow(event, cx))
@@ -135,6 +196,11 @@ impl Boards {
         self.saver.update(cx, |saver, cx| saver.close(window, cx))
     }
 
+    fn save_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx);
+        Saver::save_now(&self.saver, window, cx);
+    }
+
     fn leave(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Page::Board(canvas) = &self.page {
             canvas.update(cx, |canvas, cx| canvas.leave(window, cx));
@@ -143,6 +209,11 @@ impl Boards {
 
     fn show(&mut self, path: Vec<String>, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
+        if let Page::Board(old) = &self.page
+            && !matches!(&page, Page::Board(new) if new == old)
+        {
+            old.update(cx, |canvas, _| canvas.silence());
+        }
         if self.path != path {
             self.trash = None;
             if let Page::Board(canvas) = &page {
@@ -151,6 +222,10 @@ impl Boards {
         }
         self.path = path;
         self.page = page;
+        self.open = None;
+        if self.viewer.take().is_some() | self.image_editor.take().is_some() {
+            self.focus_page(window, cx);
+        }
         cx.notify();
     }
 
@@ -164,8 +239,10 @@ impl Boards {
         let visit = self.visit(path, cx);
         let reading = read_patiently(folder, cx);
         self.reading = Some(cx.spawn_in(window, async move |this, cx| {
-            let cards = reading.await;
-            let _ = this.update_in(cx, |this, window, cx| this.arrive(visit, cards, window, cx));
+            let contents = reading.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.arrive(visit, contents, window, cx)
+            });
         }));
     }
 
@@ -219,10 +296,10 @@ impl Boards {
                 }) else {
                     return;
                 };
-                let cards = reading.await;
+                let contents = reading.await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     if this.path == visit.path {
-                        this.arrive(visit, cards, window, cx);
+                        this.arrive(visit, contents, window, cx);
                     }
                     this.is_looking = this.look_after.is_some();
                 });
@@ -234,7 +311,7 @@ impl Boards {
     fn arrive(
         &mut self,
         visit: Visit,
-        cards: Result<Vec<Card>, Error>,
+        contents: Result<Contents, Error>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -244,7 +321,7 @@ impl Boards {
             settled,
         } = visit;
         let visited = self.visited.get(&folder).cloned();
-        let (canvas, trouble) = match (cards, visited) {
+        let (canvas, trouble) = match (contents, visited) {
             (Err(error), None) => {
                 if !is_missing(&error) {
                     self.look(RETRY, window, cx);
@@ -256,16 +333,17 @@ impl Boards {
                 let problem = describe(&folder, &error);
                 return self.show(path, Page::Problem(problem), window, cx);
             }
-            (Ok(cards), None) => {
+            (Ok(contents), None) => {
                 let root = self.root.clone();
-                let canvas = Self::canvas(root, folder.clone(), cards, &self.saver, window, cx);
+                let shared = (&self.saver, &self.images);
+                let canvas = Self::canvas(root, folder.clone(), contents, shared, window, cx);
                 self.visited.insert(folder, canvas.clone());
                 self.look(PAUSE, window, cx);
                 (canvas, self.unwatched.clone())
             }
-            (Ok(cards), Some(canvas)) => {
+            (Ok(contents), Some(canvas)) => {
                 if settled.is_some() && self.saver.read(cx).settled(&folder) == settled {
-                    canvas.update(cx, |canvas, cx| canvas.refresh(cards, window, cx));
+                    canvas.update(cx, |canvas, cx| canvas.refresh(contents, window, cx));
                 } else {
                     self.look(RETRY, window, cx);
                 }
@@ -285,7 +363,54 @@ impl Boards {
     }
 
     fn on_tool(&mut self, event: ToolEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let is_hover = matches!(event, ToolEvent::Hover(..));
+        let was_open = if is_hover { None } else { self.open.take() };
         match event {
+            ToolEvent::Color => match was_open {
+                Some(Open::Colors(_)) => self.focus_page(window, cx),
+                _ => self.open_colors(window, cx),
+            },
+            ToolEvent::Icon => match was_open {
+                Some(Open::Icons(_)) => self.focus_page(window, cx),
+                _ => self.open_icons(window, cx),
+            },
+            ToolEvent::CreateMore => {
+                let was_open = matches!(was_open, Some(Open::CreateMore));
+                self.finish_editing(window, cx);
+                self.open = (!was_open).then_some(Open::CreateMore);
+            }
+            ToolEvent::CardMore => {
+                let was_open = matches!(was_open, Some(Open::CardMore));
+                self.finish_editing(window, cx);
+                self.focus_page(window, cx);
+                self.open = (!was_open).then_some(Open::CardMore);
+            }
+            ToolEvent::Weight => {
+                let was_open = matches!(was_open, Some(Open::Weight));
+                self.finish_editing(window, cx);
+                self.focus_page(window, cx);
+                self.open = (!was_open).then_some(Open::Weight);
+            }
+            ToolEvent::Line(edit) => {
+                if let Page::Board(canvas) = &self.page {
+                    canvas.update(cx, |canvas, cx| canvas.edit_line(edit, window, cx));
+                }
+            }
+            ToolEvent::LockColumns => {
+                if let Page::Board(canvas) = &self.page {
+                    canvas.update(cx, |canvas, cx| canvas.lock_columns(window, cx));
+                }
+            }
+            ToolEvent::Loop => {
+                if let Page::Board(canvas) = &self.page {
+                    canvas.update(cx, |canvas, cx| canvas.toggle_loop(window, cx));
+                }
+            }
+            ToolEvent::Convert(convert) => {
+                if let Page::Board(canvas) = &self.page {
+                    canvas.update(cx, |canvas, cx| canvas.convert(convert, window, cx));
+                }
+            }
             ToolEvent::Hover(kind, true) => self.hovered = Some(kind),
             ToolEvent::Hover(kind, false) if self.hovered == Some(kind) => self.hovered = None,
             ToolEvent::Hover(..) => {}
@@ -303,9 +428,292 @@ impl Boards {
                 self.trash = None;
                 self.create(kind, None, window, cx);
             }
+            ToolEvent::Upload => self.choose_files(window, cx),
+            ToolEvent::EditImage => {
+                self.finish_editing(window, cx);
+                if let Page::Board(canvas) = &self.page
+                    && let Some(name) = canvas.read(cx).selected_image(cx)
+                {
+                    self.edit_image(name, window, cx);
+                }
+            }
+            ToolEvent::Caption => {
+                if let Page::Board(canvas) = &self.page {
+                    canvas.update(cx, |canvas, cx| canvas.write_caption(window, cx));
+                }
+            }
+            ToolEvent::Back => {
+                self.leave(window, cx);
+                self.focus_page(window, cx);
+            }
             ToolEvent::Trash => self.toggle_trash(window, cx),
         }
         cx.notify();
+    }
+
+    fn finish_editing(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Page::Board(canvas) = &self.page {
+            canvas.update(cx, |canvas, cx| canvas.finish_editing(window, cx));
+        }
+    }
+
+    fn open_colors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_editing(window, cx);
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let canvas = canvas.clone();
+        let Some(tools) = canvas.read(cx).card_tools(cx) else {
+            return;
+        };
+        let panel = cx.new(|cx| ColorPanel::new(tools.color, true, window, cx));
+        cx.subscribe_in(&panel, window, move |this, _, event, window, cx| {
+            match event {
+                ColorEvent::Pick(color) => {
+                    canvas.update(cx, |canvas, cx| canvas.recolor(*color, window, cx));
+                }
+                ColorEvent::Close => {
+                    this.open = None;
+                    this.focus_page(window, cx);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.open = Some(Open::Colors(panel));
+    }
+
+    fn open_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_editing(window, cx);
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let canvas = canvas.clone();
+        let Some(choice) = canvas.read(cx).board_choice() else {
+            return;
+        };
+        let picker = cx.new(|cx| IconPicker::new(choice, window, cx));
+        cx.subscribe_in(&picker, window, move |this, _, event, window, cx| {
+            match event {
+                IconEvent::Pick(icon) => {
+                    canvas.update(cx, |canvas, cx| canvas.change_icon(icon, window, cx));
+                }
+                IconEvent::Upload => this.choose_cover(window, cx),
+                IconEvent::RemoveCover => {
+                    canvas.update(cx, |canvas, cx| canvas.remove_cover(window, cx));
+                }
+                IconEvent::Close => {
+                    this.open = None;
+                    this.focus_page(window, cx);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.open = Some(Open::Icons(picker));
+    }
+
+    fn sync_panel(&mut self, canvas: Entity<Canvas>, window: &mut Window, cx: &mut Context<Self>) {
+        let (panel, color) = match &self.open {
+            Some(Open::Icons(picker)) => {
+                if let Some(choice) = canvas.read(cx).board_choice() {
+                    picker.update(cx, |picker, cx| picker.show(choice, cx));
+                }
+                return;
+            }
+            Some(Open::Colors(panel)) => {
+                let tools = canvas.read(cx).card_tools(cx);
+                (panel, tools.map(|tools| tools.color))
+            }
+            Some(Open::Swatch(name, panel)) => {
+                let swatch = canvas.read(cx).swatch(name);
+                (panel, swatch.map(|(color, _)| color))
+            }
+            _ => return,
+        };
+        if let Some(color) = color {
+            panel.update(cx, |panel, cx| panel.show(color, window, cx));
+        }
+    }
+
+    fn open_swatch(
+        &mut self,
+        canvas: &Entity<Canvas>,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_shown = matches!(&self.page, Page::Board(page) if page == canvas);
+        let Some((color, _)) = canvas.read(cx).swatch(&name).filter(|_| is_shown) else {
+            return;
+        };
+        let panel = cx.new(|cx| ColorPanel::new(color, false, window, cx));
+        let (canvas, dyed) = (canvas.clone(), name.clone());
+        cx.subscribe_in(&panel, window, move |this, _, event, window, cx| {
+            match event {
+                ColorEvent::Pick(Some(color)) => {
+                    canvas.update(cx, |canvas, cx| {
+                        canvas.dye_swatch(&dyed, *color, window, cx)
+                    });
+                }
+                ColorEvent::Pick(None) => {}
+                ColorEvent::Close => {
+                    this.open = None;
+                    this.focus_page(window, cx);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.open = Some(Open::Swatch(name, panel));
+        cx.notify();
+    }
+
+    fn render_swatch_panel(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (Some(Open::Swatch(name, panel)), Page::Board(canvas)) = (&self.open, &self.page)
+        else {
+            return None;
+        };
+        let (_, corner) = canvas.read(cx).swatch(name)?;
+        let popover = toolbar::popover(false, cx)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.open = None;
+                cx.notify();
+            }))
+            .child(panel.clone());
+        let popover = anchored()
+            .position(corner + point(px(12.), px(0.)))
+            .snap_to_window_with_margin(px(8.))
+            .child(popover);
+        Some(deferred(popover))
+    }
+
+    fn close_menu(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.open.take().is_some() {
+            cx.stop_propagation();
+            self.focus_page(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn render_menu(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Menu, AnyElement)> {
+        let this = cx.weak_entity();
+        let on_event = move |event, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.on_tool(event, window, cx));
+        };
+        let (menu, content) = match self.open.as_ref()? {
+            Open::Swatch(..) => return None,
+            Open::CreateMore => {
+                let menu = toolbar::create_menu(self.hovered, on_event, window, cx);
+                (Menu::CreateMore, menu)
+            }
+            Open::Colors(panel) => (Menu::Color, panel.clone().into_any_element()),
+            Open::Icons(picker) => (Menu::Icon, picker.clone().into_any_element()),
+            Open::Weight => {
+                let weight = self.card_tools.line?.weight;
+                let menu = toolbar::weight_menu(weight, on_event, cx);
+                (Menu::Weight, menu.into_any_element())
+            }
+            Open::CardMore => {
+                let menu = toolbar::card_menu(&self.card_tools, on_event, cx)?;
+                (Menu::CardMore, menu.into_any_element())
+            }
+        };
+        Some((
+            menu,
+            div()
+                .absolute()
+                .left(toolbar::WIDTH - px(5.))
+                .top_0()
+                .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if event.position.x > toolbar::WIDTH {
+                        this.open = None;
+                        cx.notify();
+                    }
+                }))
+                .child(toolbar::popover(true, cx).child(content))
+                .into_any_element(),
+        ))
+    }
+
+    fn edit_image(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let Some((_, image)) = canvas.read(cx).image(&name) else {
+            return;
+        };
+        let editor = cx.new(|cx| ImageEditor::new(canvas.clone(), name, image.edit, window, cx));
+        cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, _: &CloseImageEditor, window, cx| {
+                this.image_editor = None;
+                match this.viewer.clone() {
+                    Some(viewer) => viewer.update(cx, |viewer, cx| viewer.focus(window, cx)),
+                    None => this.focus_page(window, cx),
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        self.image_editor = Some(editor);
+        cx.notify();
+    }
+
+    fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx);
+        self.trash = None;
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let canvas = canvas.downgrade();
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Upload".into()),
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let answer = answer.await;
+            let _ = canvas.update_in(cx, |canvas, window, cx| match answer {
+                Ok(Ok(Some(files))) => canvas.add_files(files, canvas.center(), window, cx),
+                Ok(Err(error)) => canvas.warn(format!("Could not choose a file: {error}"), cx),
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    fn choose_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let names = canvas.read(cx).selected_boards();
+        let canvas = canvas.downgrade();
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Upload".into()),
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let answer = answer.await;
+            let _ = canvas.update_in(cx, |canvas, window, cx| match answer {
+                Ok(Ok(Some(mut files))) => {
+                    if let Some(file) = files.pop() {
+                        canvas.choose_cover(names, file, window, cx);
+                    }
+                }
+                Ok(Err(error)) => canvas.warn(format!("Could not choose an image: {error}"), cx),
+                _ => {}
+            });
+        })
+        .detach();
     }
 
     fn toggle_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -326,6 +734,28 @@ impl Boards {
         })
         .detach();
         self.trash = Some(trash);
+    }
+
+    fn open_image(
+        &mut self,
+        canvas: &Entity<Canvas>,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let viewer = cx.new(|cx| Viewer::new(canvas.clone(), name, window, cx));
+        cx.subscribe_in(&viewer, window, |this, _, _: &CloseViewer, window, cx| {
+            this.viewer = None;
+            this.focus_page(window, cx);
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&viewer, window, |this, _, EditShown(name), window, cx| {
+            this.edit_image(name.clone(), window, cx);
+        })
+        .detach();
+        self.viewer = Some(viewer);
+        cx.notify();
     }
 
     fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -423,21 +853,87 @@ impl Boards {
         Some(buttons.child(undo).child(redo))
     }
 
-    fn render_path(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn crumbs(&self, scale: f64, cx: &App) -> Vec<Option<Crumb>> {
+        let mut folder = self.root.clone();
+        let look = |name: &String| {
+            let canvas = self.visited.get(&folder);
+            folder.push(name);
+            canvas?.read(cx).crumb(name, CRUMB, scale)
+        };
+        self.path.iter().map(look).collect()
+    }
+
+    fn render_square(&self, crumb: &Crumb, cx: &App) -> impl IntoElement + use<> {
+        let radius = px(3.);
+        let picture = match crumb.want {
+            Some(_) => self.crumbs.read(cx).picture(&crumb.file),
+            None => Picture::Failed,
+        };
+        let square = div().flex_none().size(px(CRUMB as f32)).rounded(radius);
+        match picture {
+            Picture::Ready(data) => square.child(images::draw_cover(data, radius)),
+            Picture::Loading => square,
+            Picture::Failed => square.bg(rgb(crumb.color)),
+        }
+    }
+
+    fn render_path(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let crumbs = self.crumbs(window.scale_factor().into(), cx);
+        let wants = crumbs.iter().flatten();
+        let wants = wants.filter_map(|crumb| crumb.want.clone()).collect();
+        self.crumbs
+            .update(cx, |images, cx| images.show(wants, false, cx));
         let names = [HOME]
             .into_iter()
             .chain(self.path.iter().map(String::as_str));
-        let items = names.enumerate().map(|(level, name)| {
-            let item = BreadcrumbItem::new(name.to_string())
-                .when(level > 0, |item| item.min_w_0().truncate());
-            if level == self.path.len() {
-                return item;
-            }
-            let path = self.path[..level].to_vec();
-            item.on_click(cx.listener(move |this, _, window, cx| {
-                this.go(path.clone(), window, cx);
-            }))
+        let looks = [None].into_iter().chain(crumbs);
+        let items = names.zip(looks).enumerate().map(|(level, (name, look))| {
+            let is_last = level == self.path.len();
+            let (colors, path) = (palette(cx), self.path[..level].to_vec());
+            let separator = (level > 0).then(|| {
+                Icon::new(IconName::ChevronRight)
+                    .flex_none()
+                    .size(px(14.))
+                    .text_color(colors.muted)
+            });
+            let item = div()
+                .id(level)
+                .role(if is_last { Role::ListItem } else { Role::Link })
+                .aria_label(name.to_string())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .map(|item| {
+                    if level > 0 {
+                        item.min_w_0()
+                    } else {
+                        item.flex_none()
+                    }
+                })
+                .text_color(if is_last { colors.text } else { colors.muted })
+                .when(!is_last, |item| {
+                    item.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.go(path.clone(), window, cx);
+                        }))
+                })
+                .children(look.map(|look| self.render_square(&look, cx)))
+                .child(div().min_w_0().truncate().child(name.to_string()));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .map(|step| {
+                    if level > 0 {
+                        step.min_w_0()
+                    } else {
+                        step.flex_none()
+                    }
+                })
+                .children(separator)
+                .child(item)
         });
+        let items: Vec<_> = items.collect();
         let another = Button::new("open-another")
             .ghost()
             .flex_none()
@@ -458,7 +954,17 @@ impl Boards {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(another)
-            .child(Breadcrumb::new().id("path").min_w_0().children(items))
+            .child(
+                div()
+                    .id("path")
+                    .role(Role::Navigation)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .text_sm()
+                    .children(items),
+            )
             .children(self.render_travel(cx))
     }
 
@@ -491,17 +997,26 @@ impl Boards {
     }
 }
 
-pub fn read_patiently(folder: PathBuf, cx: &App) -> Task<Result<Vec<Card>, Error>> {
+pub fn read_patiently(folder: PathBuf, cx: &App) -> Task<Result<Contents, Error>> {
     let executor = cx.background_executor().clone();
     cx.background_spawn(async move {
         for _ in 0..EXTRA_READS {
-            match board::read(&folder) {
+            match board::open(&folder) {
                 Err(error) if !is_missing(&error) => executor.timer(READ_AGAIN).await,
                 result => return result,
             }
         }
-        board::read(&folder)
+        board::open(&folder)
     })
+}
+
+pub fn describe_left(left: &[String]) -> Option<String> {
+    let (first, others) = left.split_first()?;
+    let more = match others.len() {
+        0 => String::new(),
+        count => format!(" and {count} more"),
+    };
+    Some(format!("Couldn't correct the links in {first}{more}"))
 }
 
 pub fn is_missing(error: &Error) -> bool {
@@ -526,11 +1041,40 @@ impl Render for Boards {
                 };
                 let draft = self.render_draft(canvas, cx);
                 let page = canvas.clone().into_any_element();
-                let toolbar = toolbar::draw(self.hovered, on_event, window, cx);
+                let cards = canvas.read(cx).card_tools(cx);
+                if let Some(cards) = &cards {
+                    self.card_tools = cards.clone();
+                }
+                let fits = match &self.open {
+                    Some(Open::Colors(_) | Open::CardMore) => cards.is_some(),
+                    Some(Open::Icons(_)) => {
+                        let mut cards = cards.iter();
+                        cards.any(|cards| cards.board_icon.is_some())
+                    }
+                    Some(Open::Weight) => {
+                        let mut cards = cards.iter();
+                        cards.any(|cards| cards.line.is_some())
+                    }
+                    Some(Open::CreateMore) => cards.is_none(),
+                    Some(Open::Swatch(name, _)) => canvas.read(cx).swatch(name).is_some(),
+                    None => true,
+                };
+                if !fits {
+                    self.open = None;
+                }
+                let bar = Bar {
+                    cards,
+                    last_cards: self.card_tools.clone(),
+                    hovered: self.hovered,
+                    open: self.render_menu(window, cx),
+                };
+                let toolbar = toolbar::draw(bar, on_event, window, cx);
                 (page, Some(toolbar), draft)
             }
             Page::Problem(problem) => {
                 let page = self.render_problem(problem.clone(), cx);
+                self.images
+                    .update(cx, |images, cx| images.show(Vec::new(), false, cx));
                 (page.into_any_element(), None, None)
             }
         };
@@ -545,19 +1089,29 @@ impl Render for Boards {
             .overflow_hidden()
             .flex()
             .flex_col()
+            .capture_key_down(cx.listener(Self::close_menu))
             .child(listener.absolute().size_full())
-            .child(self.render_path(cx))
+            .child(self.render_path(window, cx))
             .child(
-                div().flex_1().min_h_0().flex().children(toolbar).child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .child(page)
-                        .children(self.trash.clone()),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .children(toolbar)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(page)
+                            .children(self.trash.clone()),
+                    ),
             )
             .children(draft)
+            .children(self.render_swatch_panel(cx))
+            .children(self.viewer.clone().filter(|_| self.image_editor.is_none()))
+            .children(self.image_editor.clone())
     }
 }
 
@@ -592,10 +1146,10 @@ mod tests {
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/Garden Party");
         copy(&example, dir.path());
         let root = dir.path().to_path_buf();
-        let cards = board::read(&root).unwrap();
+        let contents = board::open(&root).unwrap();
         let mut boards = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| Boards::new(root, cards, window, cx));
+            let view = cx.new(|cx| Boards::new(root, contents, window, cx));
             boards = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -694,6 +1248,194 @@ mod tests {
         board::save_moves(folder, &[moved]).unwrap();
     }
 
+    fn open_lantern(boards: &Entity<Boards>, cx: &mut VisualTestContext) {
+        enter(boards, "Lantern.svg", cx);
+        settle(cx);
+    }
+
+    fn add_photo(
+        dir: &TempDir,
+        name: &str,
+        (width, height): (u32, u32),
+        (x, y): (i64, i64),
+        boards: &Entity<Boards>,
+        cx: &mut VisualTestContext,
+    ) {
+        let photo = image::RgbImage::new(width, height);
+        photo.save(dir.path().join(name)).unwrap();
+        let moved = board::Move {
+            name: name.into(),
+            x,
+            y,
+            ..Default::default()
+        };
+        board::save_moves(dir.path(), &[moved]).unwrap();
+        look(boards, cx);
+        wait(cx);
+    }
+
+    fn is_viewing(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> bool {
+        settle(cx);
+        boards.read_with(cx, |boards, _| boards.viewer.is_some())
+    }
+
+    fn scroll(at: Point<Pixels>, y: f32, control: bool, cx: &mut VisualTestContext) {
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+            modifiers: Modifiers {
+                control,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn an_image_opens_large_and_the_board_stays_as_it_was(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        scroll(point(px(300.), px(300.)), -40., true, cx);
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
+        assert!(!is_viewing(&boards, cx));
+        drag(&boards, "Lantern.svg", (30., 10.), cx);
+        assert!(!is_viewing(&boards, cx));
+        let before = shown(&boards, cx);
+
+        open_lantern(&boards, cx);
+        assert!(is_viewing(&boards, cx));
+        let area = cx.update(|window, _| window.find("large-image").bounds());
+        let size = cx.update(|window, _| window.viewport_size());
+        assert!(area.size.width > px(300.) || area.size.height > px(300.));
+        assert!((area.center().x - size.width / 2.).abs() < px(1.));
+        assert!(area.top() >= px(47.) && area.bottom() <= size.height - px(79.));
+        for control in [true, false] {
+            scroll(point(px(200.), px(200.)), -60., control, cx);
+        }
+        cx.simulate_keystrokes("delete right");
+        cx.simulate_click(area.center(), Modifiers::default());
+        assert!(is_viewing(&boards, cx));
+        assert_eq!(shown(&boards, cx), before);
+
+        cx.simulate_keystrokes("escape");
+        assert!(!is_viewing(&boards, cx));
+        assert_eq!(shown(&boards, cx), before);
+        open_lantern(&boards, cx);
+        cx.simulate_click(point(px(10.), px(300.)), Modifiers::default());
+        assert!(!is_viewing(&boards, cx));
+        assert_eq!(shown(&boards, cx), before);
+        cx.simulate_keystrokes("right");
+        assert_ne!(shown(&boards, cx), before);
+    }
+
+    #[gpui_kit::test]
+    fn the_large_image_zooms_and_moves(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        add_photo(&dir, "photo.png", (1200, 900), (300, 600), &boards, cx);
+        enter(&boards, "photo.png", cx);
+        let before = shown(&boards, cx);
+        let area =
+            |cx: &mut VisualTestContext| cx.update(|window, _| window.find("large-image").bounds());
+        let click = |id: &'static str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.click(id, cx));
+            settle(cx);
+        };
+        let fitted = area(cx);
+        let middle = fitted.center();
+        let pull = |cx: &mut VisualTestContext| {
+            let to = middle + point(px(40.), px(30.));
+            cx.update(|window, cx| window.drag(middle, to, cx));
+            settle(cx);
+        };
+        pull(cx);
+        assert_eq!(area(cx), fitted);
+
+        for _ in 0..4 {
+            scroll(middle, 200., false, cx);
+        }
+        let zoomed = area(cx);
+        assert!(zoomed.size.width > fitted.size.width * 4.);
+        pull(cx);
+        let moved = area(cx);
+        assert!((moved.left() - zoomed.left() - px(40.)).abs() < px(1.));
+        assert!((moved.top() - zoomed.top() - px(30.)).abs() < px(1.));
+        assert!(is_viewing(&boards, cx));
+
+        click("fit", cx);
+        assert_eq!(area(cx), fitted);
+        click("zoom-in", cx);
+        assert!(area(cx).size.width > fitted.size.width * 1.4);
+        click("zoom-out", cx);
+        assert_eq!(area(cx), fitted);
+        scroll(middle, 200., true, cx);
+        assert!(area(cx).size.width > fitted.size.width);
+        click("real-size", cx);
+        assert_eq!(area(cx), fitted);
+        assert_eq!(shown(&boards, cx), before);
+    }
+
+    #[gpui_kit::test]
+    fn the_arrows_go_through_the_images(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        add_photo(&dir, "last.png", (40, 30), (100, 700), &boards, cx);
+        add_photo(&dir, "first.png", (40, 30), (100, -9000), &boards, cx);
+        fs::write(dir.path().join("Broken.png"), "not an image").unwrap();
+        look(&boards, cx);
+        wait(cx);
+        let before = shown(&boards, cx);
+        enter(&boards, "last.png", cx);
+        let name = |cx: &mut VisualTestContext| {
+            settle(cx);
+            boards.read_with(cx, |boards, cx| {
+                boards.viewer.as_ref().unwrap().read(cx).name().to_string()
+            })
+        };
+        assert_eq!(name(cx), "last.png");
+        let steps = [
+            ("right", "last.png"),
+            ("left", "Lantern.svg"),
+            ("left", "first.png"),
+            ("left", "first.png"),
+            ("right", "Lantern.svg"),
+        ];
+        cx.update(|window, cx| window.click("zoom-in", cx));
+        for (key, shown) in steps {
+            cx.simulate_keystrokes(key);
+            assert_eq!(name(cx), shown);
+        }
+        boards.read_with(cx, |boards, cx| {
+            assert!(!boards.viewer.as_ref().unwrap().read(cx).is_zoomed());
+        });
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(&boards, cx), before);
+    }
+
+    #[gpui_kit::test]
+    fn the_large_image_closes_when_its_file_is_gone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        settle(cx);
+        open_lantern(&boards, cx);
+        fs::remove_file(dir.path().join("Lantern.svg")).unwrap();
+        look(&boards, cx);
+        wait(cx);
+        assert!(!is_viewing(&boards, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_small_image_keeps_its_size(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        add_photo(&dir, "icon.png", (60, 40), (300, 600), &boards, cx);
+        enter(&boards, "icon.png", cx);
+        settle(cx);
+        let (area, pixels) = cx.update(|window, _| {
+            let area = window.find("large-image").bounds();
+            (area, window.scale_factor())
+        });
+        assert_eq!(area.size.width * pixels, px(60.));
+        assert_eq!(area.size.height * pixels, px(40.));
+    }
+
     #[gpui_kit::test]
     fn a_board_opens_and_home_is_as_it_was_left(cx: &mut TestAppContext) {
         let (_dir, boards, cx) = open(cx);
@@ -754,10 +1496,10 @@ mod tests {
             folder: dir.path().into(),
             settled: boards.saver.read(cx).settled(dir.path()),
         });
-        let cards = board::read(dir.path());
+        let contents = board::open(dir.path());
         between(cx);
         boards.update_in(cx, |boards, window, cx| {
-            boards.arrive(visit, cards, window, cx);
+            boards.arrive(visit, contents, window, cx);
         });
     }
 
@@ -1109,6 +1851,367 @@ mod tests {
         })
     }
 
+    #[gpui_kit::test]
+    fn the_image_tool_adds_what_was_chosen_in_the_middle(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let outside = tempfile::tempdir().unwrap();
+        let photo = outside.path().join("photo.png");
+        image::RgbImage::new(60, 40).save(&photo).unwrap();
+        let at = tool("Upload", cx);
+        cx.simulate_click(at, Modifiers::default());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.multiple && options.files && !options.directories);
+            Some(vec![photo.clone()])
+        });
+        settle(cx);
+        assert!(dir.path().join("photo.png").exists());
+        let center = boards.read_with(cx, |boards, cx| match &boards.page {
+            Page::Board(canvas) => {
+                let canvas = canvas.read(cx);
+                canvas.center() - canvas.grip("photo.png") + point(px(10.), px(10.))
+            }
+            Page::Problem(problem) => panic!("{problem}"),
+        });
+        assert!(
+            (center - point(px(150.), px(40.))).magnitude() < 1.5,
+            "{center:?}"
+        );
+    }
+
+    fn lantern(dir: &TempDir) -> board::Image {
+        let cards = board::read(dir.path()).unwrap();
+        let mut images = cards.into_iter().filter_map(|card| match card.content {
+            board::Content::Image(image) => Some(image),
+            _ => None,
+        });
+        images.next().unwrap()
+    }
+
+    fn has_tool(label: &'static str, cx: &mut VisualTestContext) -> bool {
+        slide(cx);
+        cx.update(|window, _| window.try_find(label).is_some())
+    }
+
+    fn slide(cx: &mut VisualTestContext) {
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        settle(cx);
+    }
+
+    fn use_tool(label: &'static str, cx: &mut VisualTestContext) {
+        slide(cx);
+        let at = tool(label, cx);
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+    }
+
+    fn pull(id: &'static str, by: (f32, f32), cx: &mut VisualTestContext) {
+        settle(cx);
+        cx.update(|window, cx| {
+            let from = window.find(id).bounds().center();
+            window.drag(from, from + point(px(by.0), px(by.1)), cx);
+        });
+        settle(cx);
+    }
+
+    fn press(id: &'static str, cx: &mut VisualTestContext) {
+        settle(cx);
+        cx.update(|window, cx| window.click(id, cx));
+        settle(cx);
+    }
+
+    fn is_editing(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> bool {
+        settle(cx);
+        boards.read_with(cx, |boards, _| boards.image_editor.is_some())
+    }
+
+    #[gpui_kit::test]
+    fn the_bar_offers_to_edit_only_one_image(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        assert!(!has_tool("Edit", cx));
+        let at = grip(&boards, "Welcome.md", cx);
+        cx.simulate_click(at, Modifiers::default());
+        assert!(!has_tool("Edit", cx) && has_tool("Color", cx));
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
+        assert!(has_tool("Edit", cx) && !has_tool("Note", cx));
+        use_tool("Back", cx);
+        assert!(!has_tool("Edit", cx) && has_tool("Note", cx));
+        cx.simulate_keystrokes("secondary-a");
+        assert!(!has_tool("Edit", cx));
+    }
+
+    fn colors(dir: &TempDir) -> Vec<Option<u32>> {
+        let cards = board::read(dir.path()).unwrap();
+        let color = |name| cards.iter().find(|card| card.name == name).unwrap().color;
+        ["Welcome.md", "Guest list.md", "Lantern.svg", "Menu"]
+            .map(color)
+            .to_vec()
+    }
+
+    fn select(boards: &Entity<Boards>, names: &[&str], cx: &mut VisualTestContext) {
+        for (index, name) in names.iter().enumerate() {
+            let at = grip(boards, name, cx);
+            let modifiers = Modifiers {
+                shift: index > 0,
+                ..Modifiers::default()
+            };
+            cx.simulate_click(at, modifiers);
+        }
+        slide(cx);
+    }
+
+    #[gpui_kit::test]
+    fn the_selected_cards_change_color_together(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = layout(&dir);
+        select(
+            &boards,
+            &["Welcome.md", "Guest list.md", "Lantern.svg", "Menu"],
+            cx,
+        );
+        use_tool("Color", cx);
+        press("Teal", cx);
+        let teal = Some(0x62dbc8);
+        assert_eq!(colors(&dir), [teal, teal, teal, teal]);
+        assert!(has_tool("Teal", cx));
+
+        let shown = |cx: &mut VisualTestContext| {
+            boards.read_with(cx, |boards, cx| match &boards.open {
+                Some(Open::Colors(panel)) => panel.read(cx).current(),
+                _ => panic!("the colors are closed"),
+            })
+        };
+        assert_eq!(shown(cx), teal);
+        keys("secondary-z", cx);
+        assert_eq!((layout(&dir), shown(cx)), (before, None));
+        keys("secondary-y", cx);
+        assert_eq!(colors(&dir), [teal, teal, teal, teal]);
+        press("No color", cx);
+        assert_eq!(colors(&dir), [None, None, None, None]);
+
+        keys("escape", cx);
+        assert!(!has_tool("Teal", cx) && has_tool("Color", cx));
+        keys("escape", cx);
+        assert!(!has_tool("Color", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_color_is_written_as_a_hex_code(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        select(&boards, &["Guest list.md"], cx);
+        use_tool("Color", cx);
+        cx.simulate_input("blue");
+        keys("enter", cx);
+        assert_eq!(colors(&dir)[1], None);
+        assert!(has_tool("Teal", cx));
+        keys("secondary-a", cx);
+        cx.simulate_input("A9CDF0");
+        keys("enter", cx);
+        assert_eq!(colors(&dir)[1], Some(0xa9cdf0));
+        assert!(!has_tool("Teal", cx) && has_tool("Color", cx));
+
+        use_tool("Color", cx);
+        assert!(has_tool("Teal", cx));
+        use_tool("Color", cx);
+        assert!(!has_tool("Teal", cx));
+        use_tool("Color", cx);
+        let at = grip(&boards, "Piñata.md", cx);
+        cx.simulate_click(at, Modifiers::default());
+        assert!(!has_tool("Teal", cx));
+    }
+
+    #[gpui_kit::test]
+    fn notes_become_headings_and_come_back_the_same(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let read = |name| fs::read(dir.path().join(name)).unwrap();
+        let (before, text) = (layout(&dir), read("Welcome.md"));
+        let headings = || {
+            let cards = board::read(dir.path()).unwrap();
+            let heading = Some(board::Style::Heading);
+            cards.iter().filter(|card| card.style == heading).count()
+        };
+        select(&boards, &["Welcome.md", "Guest list.md"], cx);
+        use_tool("More options", cx);
+        press("Convert to Heading", cx);
+        assert_eq!(headings(), 2);
+        assert!(!has_tool("Color", cx) && !has_tool("Convert to Note", cx));
+        use_tool("More options", cx);
+        press("Convert to Note", cx);
+        assert_eq!((layout(&dir), read("Welcome.md")), (before.clone(), text));
+
+        keys("secondary-z", cx);
+        assert_eq!(headings(), 2);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+
+        select(&boards, &["Welcome.md", "Lantern.svg"], cx);
+        assert!(has_tool("Color", cx) && !has_tool("More options", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_heading_is_dropped_and_ready_to_write(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        use_tool("More", cx);
+        let to = point(px(400.), px(300.));
+        drag_tool("Heading", to, cx);
+        settle(cx);
+        cx.simulate_input("Plans");
+        keys("escape", cx);
+        settle(cx);
+        let text = fs::read_to_string(dir.path().join("Heading.md")).unwrap();
+        assert_eq!(text, "Plans");
+        let cards = board::read(dir.path()).unwrap();
+        let heading = cards.iter().find(|card| card.name == "Heading.md").unwrap();
+        assert_eq!(heading.style, Some(board::Style::Heading));
+        assert!(!has_tool("Heading", cx));
+        keys("secondary-z", cx);
+        assert!(!names(&boards, cx).contains(&"Heading.md".to_string()));
+    }
+
+    #[gpui_kit::test]
+    fn a_swatch_is_created_from_a_hex_code_and_changed(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let text = || fs::read_to_string(dir.path().join("Color.md")).unwrap();
+        use_tool("More", cx);
+        use_tool("Color", cx);
+        assert_eq!(text(), "#A9CDF0\n");
+        assert!(has_tool("Teal", cx) && !has_tool("No color", cx));
+        cx.simulate_input("#ff8800");
+        keys("enter", cx);
+        assert_eq!(text(), "#FF8800\n");
+        assert!(!has_tool("Teal", cx));
+
+        double_click(&boards, "Color.md", cx);
+        press("Teal", cx);
+        assert_eq!(text(), "#62DBC8\n");
+        keys("escape", cx);
+        keys("secondary-z secondary-z", cx);
+        assert_eq!(text(), "#A9CDF0\n");
+        keys("secondary-y", cx);
+        assert_eq!(text(), "#FF8800\n");
+
+        fs::write(dir.path().join("Color.md"), "#123456").unwrap();
+        keys("secondary-z", cx);
+        assert_eq!(text(), "#123456");
+        assert!(notice(&boards, cx).unwrap().contains("another program"));
+    }
+
+    #[gpui_kit::test]
+    fn the_text_being_written_is_saved_before_changing_color(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        double_click(&boards, "Guest list.md", cx);
+        cx.simulate_input("New ");
+        use_tool("Color", cx);
+        press("Red", cx);
+        assert_eq!(colors(&dir)[1], Some(0xff5757));
+        let text = fs::read_to_string(dir.path().join("Guest list.md")).unwrap();
+        assert!(text.contains("New "), "{text}");
+    }
+
+    #[gpui_kit::test]
+    fn an_image_is_edited_and_saved_at_once(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        let (layout, original) = (read("board.json"), read("Lantern.svg"));
+        let bounds = |id: &'static str, cx: &mut VisualTestContext| {
+            settle(cx);
+            cx.update(|window, _| window.find(id).bounds())
+        };
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
+
+        use_tool("Edit", cx);
+        press("rotate-left", cx);
+        cx.simulate_keystrokes("delete secondary-z left");
+        press("edit-cancel", cx);
+        assert!(!is_editing(&boards, cx));
+        use_tool("Edit", cx);
+        press("flip-vertical", cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!is_editing(&boards, cx));
+        use_tool("Edit", cx);
+        press("edit-save", cx);
+        assert!(is_editing(&boards, cx));
+        assert_eq!(read("board.json"), layout);
+
+        press("crop", cx);
+        let whole = bounds("edited-image", cx);
+        assert_eq!(bounds("crop-selection", cx), whole);
+        let half = |length: Pixels| f32::from(length) / 2.;
+        let (across, down) = (half(whole.size.width), half(whole.size.height));
+        pull("crop-top-left", (across, down), cx);
+        press("rotate-left", cx);
+        let (image, selection) = (bounds("edited-image", cx), bounds("crop-selection", cx));
+        assert!((selection.right() - image.right()).abs() < px(1.));
+        assert!((selection.top() - image.top()).abs() < px(1.));
+        press("flip-horizontal", cx);
+        press("crop", cx);
+        assert!(cx.update(|window, _| window.try_find("crop-selection").is_none()));
+        assert_eq!(read("board.json"), layout);
+
+        press("edit-save", cx);
+        assert!(!is_editing(&boards, cx));
+        let edit = lantern(&dir).edit;
+        assert_eq!((edit.rotate, edit.flip), (90, true));
+        let crop = edit.crop.unwrap();
+        for part in [crop.x, crop.y, crop.w, crop.h] {
+            assert!((part - 0.5).abs() < 0.001, "{crop:?}");
+        }
+        cx.simulate_keystrokes("secondary-z");
+        settle(cx);
+        assert_eq!(read("board.json"), layout);
+        cx.simulate_keystrokes("secondary-y");
+        settle(cx);
+        assert_eq!(lantern(&dir).edit, edit);
+        assert_eq!(read("Lantern.svg"), original);
+    }
+
+    #[gpui_kit::test]
+    fn the_large_image_is_edited_and_shown_again(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        add_photo(&dir, "photo.png", (120, 80), (300, 600), &boards, cx);
+        open_lantern(&boards, cx);
+        cx.simulate_keystrokes("right");
+        let rotate = |name: &str| {
+            let cards = board::read(dir.path()).unwrap();
+            let card = cards.into_iter().find(|card| card.name == name).unwrap();
+            board::Place::of(&card).edit.rotate
+        };
+        let is_large = |cx: &mut VisualTestContext| {
+            settle(cx);
+            cx.update(|window, _| window.try_find("large-image").is_some())
+        };
+        press("edit-shown", cx);
+        assert!(is_editing(&boards, cx) && !is_large(cx));
+        press("rotate-left", cx);
+        press("edit-save", cx);
+        assert!(!is_editing(&boards, cx) && is_large(cx));
+        assert_eq!((rotate("photo.png"), rotate("Lantern.svg")), (270, 0));
+
+        press("edit-shown", cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!is_editing(&boards, cx) && is_large(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!is_viewing(&boards, cx));
+        cx.simulate_keystrokes("secondary-z");
+        settle(cx);
+        assert_eq!(rotate("photo.png"), 0);
+    }
+
+    #[gpui_kit::test]
+    fn editing_an_image_ends_when_the_image_is_gone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let at = grip(&boards, "Lantern.svg", cx);
+        cx.simulate_click(at, Modifiers::default());
+        use_tool("Edit", cx);
+        fs::remove_file(dir.path().join("Lantern.svg")).unwrap();
+        look(&boards, cx);
+        wait(cx);
+        settle(cx);
+        assert!(boards.read_with(cx, |boards, _| boards.image_editor.is_none()));
+    }
+
     fn drag_tool(label: &'static str, to: Point<Pixels>, cx: &mut VisualTestContext) {
         let from = tool(label, cx);
         cx.update(|window, cx| window.drag(from, to, cx));
@@ -1194,7 +2297,7 @@ mod tests {
     }
 
     fn click_board_name(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) {
-        let at = grip(boards, name, cx) + point(px(62.), px(84.));
+        let at = grip(boards, name, cx) + point(px(0.), px(54.));
         cx.simulate_click(at, Modifiers::default());
         settle(cx);
     }
@@ -1363,6 +2466,182 @@ mod tests {
         settle(cx);
     }
 
+    fn menu(dir: &TempDir) -> board::Card {
+        let mut cards = board::read(dir.path()).unwrap().into_iter();
+        cards.find(|card| card.name == "Menu").unwrap()
+    }
+
+    fn look_of_menu(dir: &TempDir) -> (Option<u32>, Option<String>) {
+        let place = board::Place::of(&menu(dir));
+        (place.color, place.icon)
+    }
+
+    #[gpui_kit::test]
+    fn a_board_takes_a_color_and_an_icon_and_they_are_undone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = look_of_menu(&dir);
+        select(&boards, &["Menu"], cx);
+        use_tool("Color", cx);
+        press("Teal", cx);
+        assert_eq!(look_of_menu(&dir), (Some(0x62dbc8), before.1.clone()));
+
+        use_tool("Icon", cx);
+        press("text:MEN", cx);
+        assert_eq!(look_of_menu(&dir).1.as_deref(), Some("text:MEN"));
+        press("Letters & numbers", cx);
+        press("text:7", cx);
+        assert_eq!(look_of_menu(&dir).1.as_deref(), Some("text:7"));
+        use_tool("Icon", cx);
+        use_tool("Icon", cx);
+        cx.simulate_input("stew");
+        press("cooking-pot", cx);
+        let after = (Some(0x62dbc8), Some("cooking-pot".into()));
+        assert_eq!(look_of_menu(&dir), after);
+
+        for _ in 0..4 {
+            keys("secondary-z", cx);
+        }
+        assert_eq!(look_of_menu(&dir), before);
+        for _ in 0..4 {
+            keys("secondary-y", cx);
+        }
+        assert_eq!(look_of_menu(&dir), after);
+    }
+
+    #[gpui_kit::test]
+    fn a_cover_is_set_removed_and_undone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let outside = tempfile::tempdir().unwrap();
+        let photo = outside.path().join("Photo.PNG");
+        image::RgbImage::new(90, 30).save(&photo).unwrap();
+        let cover = || match menu(&dir).content {
+            board::Content::Board(board) => board.cover.map(|cover| cover.file),
+            _ => None,
+        };
+        let png = Some(".portada.png".to_string());
+        let pick = |file: PathBuf, cx: &mut VisualTestContext| {
+            use_tool("Icon", cx);
+            press("Upload an image", cx);
+            press("Upload image", cx);
+            cx.simulate_path_prompt_response(|_| Some(vec![file]));
+            settle(cx);
+        };
+        select(&boards, &["Menu"], cx);
+        pick(photo.clone(), cx);
+        assert_eq!(cover(), png);
+        assert!(has_tool("Remove image", cx));
+        use_tool("Icon", cx);
+
+        let text = outside.path().join("Text.png");
+        fs::write(&text, "text").unwrap();
+        let notice = |cx: &mut VisualTestContext| {
+            boards.read_with(cx, |boards, cx| match &boards.page {
+                Page::Board(canvas) => canvas.read(cx).notice(),
+                Page::Problem(_) => None,
+            })
+        };
+        pick(text, cx);
+        assert_eq!(cover(), png);
+        assert!(notice(cx).unwrap().contains("Text.png"));
+        use_tool("Icon", cx);
+        pick(photo.clone(), cx);
+        assert_eq!(notice(cx), None);
+
+        keys("secondary-z", cx);
+        assert_eq!(cover(), None);
+        keys("secondary-y", cx);
+        assert_eq!(cover(), png);
+        press("Remove image", cx);
+        assert_eq!(cover(), None);
+        assert!(!has_tool("Remove image", cx));
+        keys("secondary-z", cx);
+        assert_eq!(cover(), png);
+        let saved = fs::read(dir.path().join("Menu/.portada.png")).unwrap();
+        assert_eq!(saved, fs::read(&photo).unwrap());
+        keys("secondary-z", cx);
+        assert_eq!(cover(), None);
+        keys("secondary-y", cx);
+        assert_eq!(cover(), png);
+
+        fs::write(dir.path().join("Menu/.portada.png"), "theirs").unwrap();
+        keys("secondary-z", cx);
+        let left = fs::read(dir.path().join("Menu/.portada.png")).unwrap();
+        assert_eq!(left, b"theirs");
+        assert!(fs::exists(&photo).unwrap());
+    }
+
+    #[gpui_kit::test]
+    fn the_path_shows_the_look_of_each_board(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let crumbs = |cx: &mut VisualTestContext| {
+            boards.read_with(cx, |boards, cx| {
+                let crumbs = boards.crumbs(1.0, cx).into_iter().flatten();
+                let look = |crumb: Crumb| (crumb.color, crumb.want.is_some());
+                crumbs.map(look).collect::<Vec<_>>()
+            })
+        };
+        assert!(crumbs(cx).is_empty());
+        select(&boards, &["Menu"], cx);
+        use_tool("Color", cx);
+        press("Teal", cx);
+        fs::create_dir(dir.path().join("Menu/Deep")).unwrap();
+        let cover = dir.path().join("Menu/Deep/.portada.png");
+        image::RgbImage::new(30, 30).save(cover).unwrap();
+        enter(&boards, "Menu", cx);
+        assert_eq!(crumbs(cx), [(0x62dbc8, false)]);
+        enter(&boards, "Deep", cx);
+        assert_eq!(crumbs(cx), [(0x62dbc8, false), (0xa6dba0, true)]);
+    }
+
+    #[gpui_kit::test]
+    fn the_look_of_a_line_changes_from_the_toolbar(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let at = boards.read_with(cx, |boards, cx| match &boards.page {
+            Page::Board(canvas) => canvas.read(cx).line_middle("line-1"),
+            Page::Problem(_) => panic!("the board is not open"),
+        });
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+        for tool in ["Start", "End", "Dashed", "Weight"] {
+            use_tool(tool, cx);
+        }
+        press("Thick", cx);
+        use_tool("Color", cx);
+        press("Red", cx);
+        use_tool("More options", cx);
+        press("Lock Position", cx);
+        let line = || board::open(dir.path()).unwrap().lines.remove(0);
+        let changed = line();
+        assert_eq!(changed.arrow, board::Arrow::Start);
+        assert_eq!(changed.weight, board::Weight::Thick);
+        assert_eq!(changed.color, Some(0xff5757));
+        assert!(changed.is_dashed && changed.is_locked);
+        use_tool("More options", cx);
+        press("Unlock Position", cx);
+        assert!(!line().is_locked);
+        for _ in 0..7 {
+            cx.simulate_keystrokes("secondary-z");
+            settle(cx);
+        }
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/Garden Party");
+        assert_eq!(line(), board::open(&example).unwrap().lines[0]);
+    }
+
+    #[gpui_kit::test]
+    fn only_boards_take_an_icon(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        select(&boards, &["Menu"], cx);
+        use_tool("Icon", cx);
+        assert!(has_tool("Recommended", cx));
+        keys("escape", cx);
+        assert!(!has_tool("Recommended", cx) && has_tool("Icon", cx));
+        select(&boards, &["Menu", "Welcome.md"], cx);
+        assert!(!has_tool("Icon", cx) && has_tool("Color", cx));
+        select(&boards, &["Welcome.md"], cx);
+        assert!(!has_tool("Icon", cx));
+    }
+
     #[gpui_kit::test]
     fn the_trash_gives_a_board_back_to_its_place(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
@@ -1457,7 +2736,7 @@ mod tests {
         let long = "Menu for the summer garden party";
         let start = |boards: &Entity<Boards>, name: &str, x: f32, cx: &mut VisualTestContext| {
             for _ in 0..2 {
-                let at = grip(boards, name, cx) + point(px(x), px(84.));
+                let at = grip(boards, name, cx) + point(px(x - 62.), px(54.));
                 cx.simulate_click(at, Modifiers::default());
                 settle(cx);
                 wait_for_double_click(cx);
@@ -1553,6 +2832,39 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_copy_keeps_the_text_of_a_deleted_note_until_it_is_undone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        fs::write(dir.path().join("Twin.synced"), "Note=Welcome.md\n").unwrap();
+        let look_again = |cx: &mut VisualTestContext| {
+            enter(&boards, "Menu", cx);
+            go_home(cx);
+            settle(cx);
+        };
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        let text = read("Welcome.md");
+        look_again(cx);
+        let before = names(&boards, cx);
+        click_card(&boards, "Welcome.md", cx);
+        for key in ["delete", "secondary-shift-z"] {
+            keys(key, cx);
+            assert_eq!(read("Twin.md"), text);
+            assert!(!dir.path().join("Welcome.md").exists());
+
+            keys("secondary-z", cx);
+            assert_eq!(read("Welcome.md"), text);
+            assert_eq!(read("Twin.synced"), "Note=Welcome.md\n");
+            assert_eq!(notice(&boards, cx), None);
+        }
+        look_again(cx);
+        assert_eq!(names(&boards, cx), before);
+
+        click_card(&boards, "Welcome.md", cx);
+        keys("delete", cx);
+        look_again(cx);
+        assert!(names(&boards, cx).contains(&"Twin.md".into()));
+    }
+
+    #[gpui_kit::test]
     fn the_text_of_an_undone_note_is_in_the_trash(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         let before = layout(&dir);
@@ -1639,7 +2951,8 @@ mod tests {
         delete(&boards, "Menu", cx);
         click("Trash", cx);
         click(("restore", 0usize), cx);
-        let restored = layout(&dir);
+        let restored = board::open(dir.path()).unwrap();
+        assert!(!restored.lines.iter().any(|line| line.touches("Menu")));
         cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
         keys("secondary-z", cx);
         assert!(
@@ -1647,7 +2960,9 @@ mod tests {
                 .unwrap()
                 .contains("no longer in the trash")
         );
-        assert_eq!(layout(&dir), restored);
+        let undone = board::open(dir.path()).unwrap();
+        assert_eq!(undone.cards, restored.cards);
+        assert!(undone.lines.iter().any(|line| line.touches("Menu")));
         let menus = names(&boards, cx);
         assert_eq!(menus.iter().filter(|name| *name == "Menu").count(), 1);
     }
@@ -1723,5 +3038,41 @@ mod tests {
             keys("escape", cx);
             assert_eq!(read().matches('#').count(), before.matches('#').count() + 1);
         }
+    }
+
+    #[gpui_kit::test]
+    fn quitting_saves_what_was_just_typed_in_every_window(cx: &mut TestAppContext) {
+        let (one, boards, cx) = open(cx);
+        enter(&boards, "Welcome.md", cx);
+        cx.simulate_input("last words");
+        let (two, boards, cx) = open(cx);
+        enter(&boards, "Rain plan.md", cx);
+        cx.simulate_input("more words");
+        let read = |dir: &TempDir, name| fs::read_to_string(dir.path().join(name)).unwrap();
+        assert!(!read(&one, "Welcome.md").contains("last words"));
+        assert!(!read(&two, "Rain plan.md").contains("more words"));
+
+        cx.quit();
+        assert!(read(&one, "Welcome.md").contains("last words"));
+        assert!(read(&two, "Rain plan.md").contains("more words"));
+    }
+
+    #[gpui_kit::test]
+    fn quitting_saves_nothing_after_closing_without_saving(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        enter(&boards, "Welcome.md", cx);
+        fs::write(dir.path().join("Welcome.md"), "theirs").unwrap();
+        cx.simulate_input("mine");
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Close without saving");
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        let count = || fs::read_dir(dir.path()).unwrap().count();
+        let before = count();
+
+        cx.quit();
+        let text = fs::read_to_string(dir.path().join("Welcome.md")).unwrap();
+        assert_eq!((&*text, count()), ("theirs", before));
     }
 }

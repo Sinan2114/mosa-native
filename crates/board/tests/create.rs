@@ -32,7 +32,7 @@ fn new_cards_never_take_a_name_in_use() {
     assert_eq!(layout(&dir), expected);
     assert_eq!(fs::read(dir.path().join("note.MD")).unwrap(), b"mine");
     let cards = read(dir.path()).unwrap();
-    assert!(matches!(&cards[2].content, Content::Board(board) if board.color.is_some()));
+    assert!(matches!(cards[2].content, Content::Board(_)) && cards[2].color.is_some());
     assert_eq!(cards[2], board);
 }
 
@@ -46,7 +46,7 @@ fn a_damaged_layout_creates_and_renames_nothing() {
         Err(Error::Damaged(_))
     ));
     assert!(create_board(dir.path(), 0, 0).is_err());
-    assert!(rename_board(dir.path(), "Menu", "Food").is_err());
+    assert!(rename_board(dir.path(), &[], "Menu", "Food").is_err());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     assert!(dir.path().join("Menu").exists());
 }
@@ -68,13 +68,15 @@ fn renaming_a_board_follows_it_everywhere_in_its_layout() {
     };
     fs::write(dir.path().join("board.json"), with("Menu").to_string()).unwrap();
 
-    let name = rename_board(dir.path(), "Menu", " Música y luces ").unwrap();
+    let name = rename_board(dir.path(), &[], "Menu", " Música y luces ")
+        .unwrap()
+        .name;
     assert_eq!(name, "Música y luces");
     assert_eq!(layout(&dir), with("Música y luces"));
     let drinks = dir.path().join("Música y luces/Drinks.md");
     assert_eq!(fs::read(drinks).unwrap(), b"tea");
 
-    rename_board(dir.path(), &name, "música Y LUCES").unwrap();
+    rename_board(dir.path(), &[], &name, "música Y LUCES").unwrap();
     assert_eq!(layout(&dir), with("música Y LUCES"));
 }
 
@@ -103,12 +105,27 @@ fn a_bad_or_taken_name_changes_nothing() {
         assert_eq!(clean_name(good).as_deref(), Some(good));
     }
     assert!(matches!(
-        rename_board(dir.path(), "Menu", "a?"),
+        rename_board(dir.path(), &[], "Menu", "a?"),
         Err(Error::BadName)
     ));
     assert!(matches!(
-        rename_board(dir.path(), "Menu", "PLAN"),
+        rename_board(dir.path(), &[], "Menu", "PLAN"),
         Err(Error::Taken)
     ));
     assert!(dir.path().join("Menu").exists() && !dir.path().join("board.json").exists());
+}
+
+#[test]
+fn my_version_is_kept_beside_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+    fs::write(dir.path().join("Plan.md"), "theirs").unwrap();
+    let keep = |text| board::keep_my_version(dir.path(), "Plan.md", text).unwrap();
+
+    assert_eq!(keep("mine").as_deref(), Some("Plan (my version).md"));
+    assert_eq!(keep("later").as_deref(), Some("Plan (my version) 2.md"));
+    assert_eq!(keep("theirs"), None);
+    assert_eq!(read("Plan.md"), "theirs");
+    assert_eq!(read("Plan (my version).md"), "mine");
+    assert_eq!(read("Plan (my version) 2.md"), "later");
 }

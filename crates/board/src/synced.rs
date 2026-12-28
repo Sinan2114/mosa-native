@@ -1,0 +1,187 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+
+use crate::create::names_in;
+use crate::references::{Copy, find_copies, follow, inside, read_copy, write_copy};
+use crate::trash::{board_dir, find_in_trash, is_plain, rename_entry};
+use crate::{Error, Layout, entry_name, replace};
+
+pub(crate) const EXTENSION: &str = ".synced";
+const NOTE: &str = ".md";
+const LOOK: [&str; 5] = ["color", "style", "tags", "w", "h"];
+
+#[derive(Default)]
+pub(crate) struct Handed {
+    pub(crate) copies: Vec<Vec<String>>,
+    pub(crate) left: Vec<String>,
+}
+
+struct Taken {
+    name: String,
+    copy: String,
+    left: Vec<String>,
+}
+
+pub(crate) fn hand_over(
+    root: &Path,
+    path: &[String],
+    name: &str,
+    leaving: &[String],
+) -> Result<Handed, Error> {
+    let at = |name: &String| [path, std::slice::from_ref(name)].concat();
+    let here = at(&name.into());
+    let leaving: Vec<_> = leaving.iter().map(at).collect();
+    let mut handed = Handed::default();
+    let mut given = HashSet::new();
+    for Copy { at, target } in find_copies(root) {
+        let leaves = |board: &Vec<String>| inside(&at, board).is_some();
+        if inside(&target, &here).is_none()
+            || leaves(&here)
+            || leaving.iter().any(leaves)
+            || !is_note(root, &target)
+            || !given.insert(target.clone())
+        {
+            continue;
+        }
+        if let Some(taken) = take_original(root, &at)? {
+            let mut copy = target[path.len()..].to_vec();
+            copy.pop();
+            copy.push(taken.copy);
+            handed.copies.push(copy);
+            handed.left.extend(taken.left);
+        }
+    }
+    Ok(handed)
+}
+
+pub(crate) fn reclaim(
+    root: &Path,
+    item: &[String],
+    handed: Option<&Value>,
+    is_undo: bool,
+    left: &mut Vec<String>,
+) -> Option<String> {
+    let handed: Vec<Vec<String>> = handed
+        .and_then(|handed| serde_json::from_value(handed.clone()).ok())
+        .unwrap_or_default();
+    let is_handed = |at: &[String]| {
+        let inside = &at[item.len()..];
+        handed.iter().any(|copy| copy.get(1..) == Some(inside))
+    };
+    let mut name = None;
+    for Copy { at, target } in find_copies(root) {
+        if inside(&at, item).is_none() || (!is_handed(&at) && (is_undo || is_note(root, &target))) {
+            continue;
+        }
+        match take_original(root, &at) {
+            Ok(Some(taken)) => {
+                left.extend(taken.left);
+                if at.len() == item.len() {
+                    name = Some(taken.name);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => left.push(at.join("/")),
+        }
+    }
+    name
+}
+
+fn is_note(root: &Path, target: &[String]) -> bool {
+    let is_shown = |name: &String| is_plain(name) && !name.starts_with('.');
+    let has_name = |name: &String| name.to_lowercase().ends_with(NOTE);
+    target.last().is_some_and(has_name)
+        && target.iter().all(is_shown)
+        && board_dir(root, target).is_file()
+}
+
+fn take_original(root: &Path, copy: &[String]) -> Result<Option<Taken>, Error> {
+    let Some((name, path)) = copy.split_last() else {
+        return Ok(None);
+    };
+    let dir = board_dir(root, path);
+    let pointer = dir.join(name);
+    let target = read_copy(&pointer)?;
+    let Some((old, _)) = target.split_last() else {
+        return Ok(None);
+    };
+    let (note, trashed) = if is_note(root, &target) {
+        (board_dir(root, &target), None)
+    } else {
+        match find_in_trash(root, &target) {
+            Some((note, entry)) if note.is_file() => (note, entry),
+            _ => return Ok(None),
+        }
+    };
+    let there = note.parent().map(PathBuf::from).unwrap_or_default();
+    Layout::read(&dir)?;
+    let mut layout = Layout::read(&there)?;
+
+    let taken = free_note(&dir, name, NOTE)?;
+    let left_name = free_note(&there, old, EXTENSION)?;
+    let now = [path, std::slice::from_ref(&taken)].concat();
+    replace(&note, &dir.join(&taken))?;
+    write_copy(&there.join(&left_name), &now)?;
+    fs::remove_file(&pointer)?;
+
+    let look = match &trashed {
+        Some(id) => rename_entry(root, id, &left_name)?,
+        None => {
+            layout.rename(old, &left_name);
+            let look = layout.card(&left_name).map(take_look);
+            layout.write(&there)?;
+            look.unwrap_or_default()
+        }
+    };
+    let mut layout = Layout::read(&dir)?;
+    layout.rename(name, &taken);
+    layout.wear(&taken, look);
+    layout.write(&dir)?;
+    Ok(Some(Taken {
+        left: follow(root, &target, &now, true),
+        name: taken,
+        copy: left_name,
+    }))
+}
+
+pub(crate) fn take_look(card: &mut Map<String, Value>) -> Map<String, Value> {
+    let take = |key: &str| Some((key.to_string(), card.shift_remove(key)?));
+    LOOK.into_iter().filter_map(take).collect()
+}
+
+fn free_note(dir: &Path, own: &str, extension: &str) -> Result<String, Error> {
+    let mut taken = names_in(dir)?;
+    taken.remove(&own.to_lowercase());
+    let stem = own.rfind('.').map_or(own, |dot| &own[..dot]);
+    let is_free = |stem: &String| {
+        let mut names = [NOTE, EXTENSION].into_iter();
+        names.all(|extension| !taken.contains(&format!("{stem}{extension}").to_lowercase()))
+    };
+    let numbered = (2..).map(|number| format!("{stem} {number}"));
+    let mut stems = std::iter::once(stem.to_string()).chain(numbered);
+    let stem = stems.find(is_free).unwrap_or_default();
+    Ok(stem + extension)
+}
+
+impl Layout {
+    fn card(&mut self, name: &str) -> Option<&mut Map<String, Value>> {
+        let mut cards = self.list("cards");
+        let card = cards.find(|card| entry_name(card).as_deref() == Some(name));
+        card?.as_object_mut()
+    }
+
+    fn wear(&mut self, name: &str, look: Map<String, Value>) {
+        if look.is_empty() {
+            return;
+        }
+        if self.card(name).is_none() {
+            self.add(json!({ "name": name }));
+        }
+        if let Some(card) = self.card(name) {
+            card.extend(look);
+        }
+    }
+}

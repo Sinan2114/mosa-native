@@ -1,16 +1,60 @@
 use std::time::Duration;
 
-use gpui_kit::base::motion::{Transition, transition};
+use gpui_kit::base::motion::{Easing, Transition, transition};
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use board::Weight;
+
+use crate::icons::Glyph;
 use crate::theme::{LOGO, Palette, palette};
 
 pub const WIDTH: Pixels = px(73.);
 const LIFT: f32 = 5.0;
 const LIFT_TIME: Duration = Duration::from_millis(100);
+const SLIDE_TIME: Duration = Duration::from_millis(350);
+const SLIDE_EASING: Easing = Easing::CubicBezier {
+    x1: 0.2,
+    y1: 0.65,
+    x2: 0.3,
+    y2: 1.0,
+};
+const STRIKE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 28" fill="none" stroke="#000" stroke-width="1.8"><path d="M6.5 21.5 25.5 6.5"/></svg>"##;
+const NO_COLOR: u32 = 0xc8161d;
+const ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 16"><path d="M8 0 0 8l8 8z"/></svg>"##;
+const BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8h-9M6 5.5 3.5 8 6 10.5"/></svg>"##;
 const NOTE_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"><path d="M5.75 5.75h20.5M5.75 10.75h20.5M5.75 15.75h18.1"/></svg>"##;
+
+const UPLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 6.75h-7.3A1.75 1.75 0 0 0 8.75 8.5v15a1.75 1.75 0 0 0 1.75 1.75h11a1.75 1.75 0 0 0 1.75-1.75V12.2z"/><path d="M17.8 6.75v5.45h5.45"/></svg>"##;
+const CHAIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(8.44 4.44) scale(.63)" stroke-width="2.35"><path d="M11 14a5 5 0 0 1-.54-7.54l3-3a5 5 0 0 1 7.07 7.07l-.9.9"/><path d="M13 10a5 5 0 0 1 .54 7.54l-3 3a5 5 0 0 1-7.07-7.07l.9-.9"/></g></svg>"##;
+
+const TEAL: u32 = 0x318295;
+const PINK: u32 = 0xe15678;
+const SWATCHES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(2 1) rotate(-3.2)" d="M1 0h16a1 1 0 0 1 1 1v21a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1z"/><path transform="translate(12.2 8) rotate(4)" d="M1 0h16a1 1 0 0 1 1 1v21a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1z"/></svg>"##;
+const BACK_SWATCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(2 1) rotate(-3.2)" d="M0 1a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v15H0z"/></svg>"##;
+const BACK_NAME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(2 1) rotate(-3.2)" d="M0 16h18v6a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1z"/></svg>"##;
+const FRONT_SWATCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(12.2 8) rotate(4)" d="M0 1a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v15H0z"/></svg>"##;
+const FRONT_NAME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(12.2 8) rotate(4)" d="M0 16h18v6a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1z"/></svg>"##;
+const DASHES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000"><rect x=".5" y=".5" width="31" height="23" stroke-dasharray="2 1.5"/></svg>"##;
+const LETTER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><path d="M10 9.7V6h12v3.7h-1.2c-.3-1.5-.8-2.2-2-2.2h-1.2v8.2c0 .6.3.8 1.7.9V18h-6.6v-1.4c1.4-.1 1.7-.3 1.7-.9V7.5h-1.2c-1.2 0-1.7.7-2 2.2z"/></svg>"##;
+const MORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16"><circle cx="9" cy="8" r="2"/><circle cx="16" cy="8" r="2"/><circle cx="23" cy="8" r="2"/></svg>"##;
+
+const EDIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.75 11.75v10.5h10.5M6.75 14.25h12v11"/><path d="M17 8.75h3.5a4 4 0 0 1 4 4v3M19.25 6 16.5 8.75l2.75 2.75"/></svg>"##;
+
+const CAPTION: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.75 23.25h18.5M6.75 26.25h16.5"/></svg>"##;
+const CAPTION_EDGE: f32 = 18.0;
+
+const LINE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 28"><path d="M3.3 27.1 25.5 4.9" stroke="#000" stroke-width="1.8" stroke-linecap="round"/><path d="M30.4 0 27.3 8.3 25.4 5 22.1 3.1z"/></svg>"##;
+const START: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M8.5 16 15 12v3.1h8.2a.9.9 0 0 1 0 1.8H15V20z"/></svg>"##;
+const END: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M23.5 16 17 12v3.1H8.8a.9.9 0 0 0 0 1.8H17V20z"/></svg>"##;
+const LABEL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16h2.5M23.5 16H26"/><rect x="9.25" y="13.25" width="13.5" height="5.5" rx="1.5" stroke-width="2.5"/></svg>"##;
+const DASHED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="2.5 3"><path d="M7 25 25 7"/></svg>"##;
+const WEIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-linecap="round"><path d="M8 8.75h16" stroke-width="1"/><path d="M8 15h16" stroke-width="2"/><path d="M8 22.25h16" stroke-width="3.2"/></svg>"##;
+const THIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" stroke="#000"><path d="M2 10h16" stroke-width="1"/></svg>"##;
+const MEDIUM: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" stroke="#000"><path d="M2 10h16" stroke-width="2"/></svg>"##;
+const THICK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" stroke="#000"><path d="M2 10h16" stroke-width="4"/></svg>"##;
 
 const CAN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M3.5 4h25l-2.2 24.2a2 2 0 0 1-2 1.8H7.7a2 2 0 0 1-2-1.8z"/></svg>"##;
 const CAN_SHADE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M3.4 6h25.2l-.2 2L4 10.4z"/></svg>"##;
@@ -19,16 +63,33 @@ const CAN_LID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Note,
+    Link,
+    Line,
     Board,
+    Column,
+    Swatch,
+    Heading,
 }
 
 impl Kind {
-    const ALL: [Kind; 2] = [Kind::Note, Kind::Board];
+    const FIRST: [Kind; 5] = [
+        Kind::Note,
+        Kind::Link,
+        Kind::Line,
+        Kind::Board,
+        Kind::Column,
+    ];
+    const MORE: [Kind; 2] = [Kind::Swatch, Kind::Heading];
 
     pub fn label(self) -> &'static str {
         match self {
             Kind::Note => "Note",
+            Kind::Link => "Link",
+            Kind::Line => "Line",
             Kind::Board => "Board",
+            Kind::Column => "Column",
+            Kind::Swatch => "Color",
+            Kind::Heading => "Heading",
         }
     }
 }
@@ -40,42 +101,137 @@ pub struct Tool {
     pub is_dragged: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Convert {
+    ToHeading,
+    ToNote,
+}
+
+impl Convert {
+    fn label(self) -> &'static str {
+        match self {
+            Convert::ToHeading => "Convert to Heading",
+            Convert::ToNote => "Convert to Note",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Convert::ToHeading => "icons/heading.svg",
+            Convert::ToNote => "icons/sticky-note.svg",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineEdit {
+    Start,
+    End,
+    Label,
+    Dashed,
+    Weight(Weight),
+    Lock,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineTools {
+    pub has_start: bool,
+    pub has_end: bool,
+    pub shows_label: Option<bool>,
+    pub is_dashed: bool,
+    pub weight: Weight,
+    pub is_locked: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CardTools {
+    pub line: Option<LineTools>,
+    pub locks_columns: Option<bool>,
+    pub takes_color: bool,
+    pub convert: Option<Convert>,
+    pub color: Option<u32>,
+    pub board_icon: Option<Glyph>,
+    pub has_only_images: bool,
+    pub can_edit_image: bool,
+    pub loops: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Menu {
+    Color,
+    Icon,
+    CardMore,
+    CreateMore,
+    Weight,
+}
+
+pub struct Bar {
+    pub cards: Option<CardTools>,
+    pub last_cards: CardTools,
+    pub hovered: Option<Kind>,
+    pub open: Option<(Menu, AnyElement)>,
+}
+
+impl Bar {
+    fn popover(&mut self, menu: Menu) -> Option<Deferred> {
+        let (_, content) = self.open.take_if(|(open, _)| *open == menu)?;
+        Some(deferred(content))
+    }
+}
+
 pub enum ToolEvent {
     Hover(Kind, bool),
     Press(Kind, Point<Pixels>),
     Create(Kind),
+    Upload,
+    Loop,
+    CreateMore,
+    Color,
+    Icon,
+    CardMore,
+    Convert(Convert),
+    Line(LineEdit),
+    LockColumns,
+    Weight,
+    EditImage,
+    Caption,
+    Back,
     Trash,
 }
 
 pub fn draw(
-    hovered: Option<Kind>,
+    mut bar: Bar,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let colors = palette(cx);
-    let tools: Vec<_> = Kind::ALL
-        .into_iter()
-        .map(|kind| {
-            let target = if hovered == Some(kind) { 1.0 } else { 0.0 };
-            let id = SharedString::from(format!("lift-{}", kind.label()));
-            let lift = transition(id, target, Transition::new(LIFT_TIME), window, cx);
-            draw_tool(kind, lift, &colors, on_event.clone())
-        })
-        .collect();
+    let slide = Transition::new(SLIDE_TIME).easing(SLIDE_EASING);
+    let target = if bar.cards.is_some() { 1.0 } else { 0.0 };
+    let slide = transition("slide", target, slide, window, cx);
+    let create = (slide < 1.0).then(|| {
+        create_tools(&mut bar, &colors, on_event.clone(), window, cx).left(-WIDTH * slide)
+    });
+    let cards = (slide > 0.0)
+        .then(|| card_tools(&mut bar, &colors, on_event.clone()).left(WIDTH * (1.0 - slide)));
     div()
         .flex_none()
         .w(WIDTH)
         .h_full()
         .flex()
         .flex_col()
-        .pt(px(10.))
         .pb(px(20.))
         .border_r_1()
         .border_color(colors.tool_rule)
         .bg(colors.canvas)
-        .children(tools)
-        .child(div().flex_1())
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .when(slide > 0.0 && slide < 1.0, |tools| tools.overflow_hidden())
+                .children(create)
+                .children(cards),
+        )
         .child(
             button("Trash", &colors)
                 .test_support()
@@ -91,6 +247,495 @@ pub fn draw(
         )
 }
 
+fn more_button(
+    label: &'static str,
+    popover: Option<Deferred>,
+    colors: &Palette,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let is_open = popover.is_some();
+    let more = button(label, colors)
+        .test_support()
+        .aria_expanded(is_open)
+        .when(!is_open, |more| {
+            more.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        })
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(
+            div().flex().justify_center().child(
+                div()
+                    .w(px(32.))
+                    .h(px(16.))
+                    .rounded(px(4.))
+                    .bg(tile_color(is_open, colors))
+                    .child(svg().data(MORE).size_full().text_color(colors.text)),
+            ),
+        );
+    div().relative().child(more).children(popover)
+}
+
+fn tile_color(is_open: bool, colors: &Palette) -> Hsla {
+    if is_open {
+        colors.tool_tile_open
+    } else {
+        colors.tool_tile
+    }
+}
+
+pub fn card_menu(
+    tools: &CardTools,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Option<Stateful<Div>> {
+    let convert = |convert: Convert| (convert.label(), convert.icon());
+    let lines_lock = tools.line.map(|line| line.is_locked);
+    let (label, icon) = match lines_lock.or(tools.locks_columns) {
+        Some(true) => ("Unlock Position", "icons/lock-open.svg"),
+        Some(false) => ("Lock Position", "icons/lock.svg"),
+        None => convert(tools.convert?),
+    };
+    let convert = tools.convert;
+    let (hover, focus) = (cx.theme().accent, palette(cx).focus);
+    let item = div()
+        .id(label)
+        .role(Role::MenuItem)
+        .aria_label(label)
+        .tab_index(0)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .py(px(6.))
+        .pl(px(8.))
+        .pr(px(12.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(move |item| item.border_color(focus))
+        .hover(move |item| item.bg(hover))
+        .cursor_pointer()
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .on_click(move |_, window, cx| {
+            let lock = match lines_lock {
+                Some(_) => ToolEvent::Line(LineEdit::Lock),
+                None => ToolEvent::LockColumns,
+            };
+            let event = convert.map_or(lock, ToolEvent::Convert);
+            on_event(event, window, cx);
+        })
+        .child(
+            Icon::default()
+                .path(icon)
+                .size(px(16.))
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(label)
+        .test_support();
+    let menu = div()
+        .id("card-menu")
+        .role(Role::Menu)
+        .aria_label("More options")
+        .min_w(px(224.))
+        .p(px(8.));
+    Some(menu.child(item))
+}
+
+pub fn weight_menu(
+    current: Weight,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let (hover, colors) = (cx.theme().accent, palette(cx));
+    let weights = [
+        ("Thin", Weight::Thin, THIN),
+        ("Medium", Weight::Medium, MEDIUM),
+        ("Thick", Weight::Thick, THICK),
+    ];
+    let weights = weights.map(|(label, weight, icon)| {
+        let on_event = on_event.clone();
+        let edge = if weight == current {
+            colors.text
+        } else {
+            transparent_black()
+        };
+        div()
+            .id(label)
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_toggled(Toggled::from(weight == current))
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(36.))
+            .rounded(px(6.))
+            .border(px(1.5))
+            .border_color(edge)
+            .focus_visible({
+                let focus = colors.focus;
+                move |button| button.border_color(focus)
+            })
+            .hover(move |button| button.bg(hover))
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .on_click(move |_, window, cx| {
+                on_event(ToolEvent::Line(LineEdit::Weight(weight)), window, cx);
+            })
+            .child(svg().data(icon).size(px(20.)).text_color(colors.text))
+    });
+    div()
+        .id("weights")
+        .role(Role::Group)
+        .aria_label("Weight")
+        .flex()
+        .gap(px(4.))
+        .p(px(8.))
+        .children(weights)
+}
+
+pub fn popover(has_arrow: bool, cx: &App) -> Div {
+    let color = cx.theme().popover;
+    let arrow = svg()
+        .data(ARROW)
+        .absolute()
+        .left(px(-8.))
+        .top(px(18.))
+        .w(px(8.))
+        .h(px(16.))
+        .text_color(color);
+    div()
+        .relative()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .rounded(px(8.))
+        .bg(color)
+        .text_color(cx.theme().popover_foreground)
+        .shadow_lg()
+        .children(has_arrow.then_some(arrow))
+}
+
+fn create_tools(
+    bar: &mut Bar,
+    colors: &Palette,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let tools = kinds(
+        Kind::FIRST,
+        bar.hovered,
+        colors,
+        on_event.clone(),
+        window,
+        cx,
+    );
+    let more = on_event.clone();
+    let more = more_button(
+        "More",
+        bar.popover(Menu::CreateMore),
+        colors,
+        move |window, cx| more(ToolEvent::CreateMore, window, cx),
+    );
+    div()
+        .absolute()
+        .top_0()
+        .w_full()
+        .pt(px(10.))
+        .children(tools)
+        .child(more)
+        .child(
+            div()
+                .mx(px(20.))
+                .mt(px(11.))
+                .mb(px(10.))
+                .border_t_1()
+                .border_color(colors.tool_rule),
+        )
+        .child(
+            button("Upload", colors)
+                .test_support()
+                .tooltip(|window, cx| {
+                    let text = "Upload a file (you can also drag it from your computer)";
+                    Tooltip::new(text).build(window, cx)
+                })
+                .on_click(move |_, window, cx| on_event(ToolEvent::Upload, window, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(tile(UPLOAD, colors))
+                        .child(name("Upload", colors)),
+                ),
+        )
+}
+
+fn kinds<const COUNT: usize>(
+    kinds: [Kind; COUNT],
+    hovered: Option<Kind>,
+    colors: &Palette,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> [AnyElement; COUNT] {
+    kinds.map(|kind| {
+        let target = if hovered == Some(kind) { 1.0 } else { 0.0 };
+        let id = SharedString::from(format!("lift-{}", kind.label()));
+        let lift = transition(id, target, Transition::new(LIFT_TIME), window, cx);
+        draw_tool(kind, lift, colors, on_event.clone())
+    })
+}
+
+pub fn create_menu(
+    hovered: Option<Kind>,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let colors = palette(cx);
+    let tools = kinds(Kind::MORE, hovered, &colors, on_event, window, cx);
+    div()
+        .flex()
+        .px(px(8.))
+        .py(px(12.))
+        .children(tools.map(|tool| div().w(px(64.)).child(tool)))
+        .into_any_element()
+}
+
+fn card_tools(
+    bar: &mut Bar,
+    colors: &Palette,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    let tools = bar.cards.as_ref().unwrap_or(&bar.last_cards).clone();
+    let color = on_event.clone();
+    let popover = bar.popover(Menu::Color);
+    let is_open = popover.is_some();
+    let color = button("Color", colors)
+        .test_support()
+        .aria_expanded(is_open)
+        .when(!is_open, |color| {
+            color.tooltip(|window, cx| Tooltip::new("Color").build(window, cx))
+        })
+        .on_click(move |_, window, cx| color(ToolEvent::Color, window, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(color_icon(&tools, is_open, colors))
+                .child(name("Color", colors)),
+        );
+    let icon = tools.board_icon.as_ref().map(|glyph| {
+        let popover = bar.popover(Menu::Icon);
+        let is_open = popover.is_some();
+        let icon = on_event.clone();
+        let button = button("Icon", colors)
+            .test_support()
+            .aria_expanded(is_open)
+            .when(!is_open, |button| {
+                button.tooltip(|window, cx| Tooltip::new("Icon").build(window, cx))
+            })
+            .on_click(move |_, window, cx| icon(ToolEvent::Icon, window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(32.))
+                            .rounded(px(4.))
+                            .bg(tile_color(is_open, colors))
+                            .child(glyph.draw(px(20.), colors.text)),
+                    )
+                    .child(name("Icon", colors)),
+            );
+        div().relative().child(button).children(popover)
+    });
+    let more = on_event.clone();
+    let edit = on_event.clone();
+    let edit = button("Edit", colors)
+        .test_support()
+        .tooltip(|window, cx| Tooltip::new("Edit").build(window, cx))
+        .on_click(move |_, window, cx| edit(ToolEvent::EditImage, window, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(tile(EDIT, colors))
+                .child(name("Edit", colors)),
+        );
+    let caption = on_event.clone();
+    let caption = button("Caption", colors)
+        .test_support()
+        .tooltip(|window, cx| Tooltip::new("Caption").build(window, cx))
+        .on_click(move |_, window, cx| caption(ToolEvent::Caption, window, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(caption_icon(colors))
+                .child(name("Caption", colors)),
+        );
+    let line = tools
+        .line
+        .map(|line| line_tools(line, bar, colors, on_event.clone()));
+    let repeat = tools.loops.map(|is_on| {
+        let on_event = on_event.clone();
+        let icon = Icon::default()
+            .path("icons/repeat.svg")
+            .size(px(20.))
+            .text_color(colors.text);
+        let icon = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(32.))
+            .rounded(px(4.))
+            .bg(colors.tool_tile)
+            .child(icon);
+        toggle_tool("Loop", icon, is_on, colors, move |window, cx| {
+            on_event(ToolEvent::Loop, window, cx);
+        })
+    });
+    let has_more = tools.convert.is_some() || tools.line.is_some() || tools.locks_columns.is_some();
+    let (focus, text) = (colors.focus, colors.text);
+    div()
+        .absolute()
+        .top_0()
+        .w_full()
+        .child(
+            div()
+                .id("Back")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Back")
+                .tab_index(0)
+                .group("back")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(25.))
+                .mb(px(10.))
+                .border_b_1()
+                .border_color(colors.tool_rule)
+                .focus_visible(move |button| button.border_color(focus))
+                .cursor_pointer()
+                .tooltip(|window, cx| Tooltip::new("Back").build(window, cx))
+                .on_click(move |_, window, cx| on_event(ToolEvent::Back, window, cx))
+                .child(
+                    svg()
+                        .data(BACK)
+                        .size(px(16.))
+                        .text_color(colors.muted)
+                        .group_hover("back", move |icon| icon.text_color(text)),
+                ),
+        )
+        .children(
+            tools
+                .takes_color
+                .then(|| div().relative().child(color).children(popover)),
+        )
+        .children(icon)
+        .children(tools.can_edit_image.then_some(edit))
+        .children(tools.can_edit_image.then_some(caption))
+        .children(repeat)
+        .children(line.into_iter().flatten())
+        .children(has_more.then(|| {
+            let popover = bar.popover(Menu::CardMore);
+            more_button("More options", popover, colors, move |window, cx| {
+                more(ToolEvent::CardMore, window, cx);
+            })
+        }))
+}
+
+fn toggle_tool(
+    label: &'static str,
+    icon: impl IntoElement,
+    is_on: bool,
+    colors: &Palette,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let ring = div()
+        .absolute()
+        .inset_0()
+        .rounded(px(4.))
+        .border_2()
+        .border_color(colors.text);
+    let tool = button(label, colors)
+        .test_support()
+        .aria_toggled(Toggled::from(is_on))
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(div().relative().child(icon).children(is_on.then_some(ring)))
+                .child(name(label, colors)),
+        );
+    div().child(tool)
+}
+
+fn line_tools(
+    line: LineTools,
+    bar: &mut Bar,
+    colors: &Palette,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+) -> Vec<Div> {
+    let text = colors.text;
+    let toggle = |label: &'static str, icon, is_on: bool, edit| {
+        let on_event = on_event.clone();
+        let on_click = move |window: &mut Window, cx: &mut App| {
+            on_event(ToolEvent::Line(edit), window, cx);
+        };
+        toggle_tool(label, tile(icon, colors), is_on, colors, on_click)
+    };
+    let popover = bar.popover(Menu::Weight);
+    let is_open = popover.is_some();
+    let open = on_event.clone();
+    let weight = button("Weight", colors)
+        .test_support()
+        .aria_expanded(is_open)
+        .when(!is_open, |weight| {
+            weight.tooltip(|window, cx| Tooltip::new("Weight").build(window, cx))
+        })
+        .on_click(move |_, window, cx| open(ToolEvent::Weight, window, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    div()
+                        .size(px(32.))
+                        .rounded(px(4.))
+                        .bg(tile_color(is_open, colors))
+                        .child(svg().data(WEIGHT).size_full().text_color(text)),
+                )
+                .child(name("Weight", colors)),
+        );
+    let label = line.shows_label;
+    [
+        Some(toggle("Start", START, line.has_start, LineEdit::Start)),
+        Some(toggle("End", END, line.has_end, LineEdit::End)),
+        label.map(|is_on| toggle("Label", LABEL, is_on, LineEdit::Label)),
+        Some(toggle("Dashed", DASHED, line.is_dashed, LineEdit::Dashed)),
+        Some(div().relative().child(weight).children(popover)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 fn draw_tool(
     kind: Kind,
     lift: f32,
@@ -99,8 +744,13 @@ fn draw_tool(
 ) -> AnyElement {
     let (hover, press, create) = (on_event.clone(), on_event.clone(), on_event);
     let icon = match kind {
-        Kind::Note => note_icon(lift, colors).into_any_element(),
+        Kind::Note => paper_icon(NOTE_LINES, lift, colors).into_any_element(),
+        Kind::Link => paper_icon(CHAIN, lift, colors).into_any_element(),
+        Kind::Line => line_icon(colors).into_any_element(),
         Kind::Board => board_icon(lift, colors).into_any_element(),
+        Kind::Column => column_icon(lift, colors).into_any_element(),
+        Kind::Swatch => swatch_icon(lift, colors).into_any_element(),
+        Kind::Heading => heading_icon(colors).into_any_element(),
     };
     let label = kind.label();
     button(label, colors)
@@ -163,7 +813,7 @@ fn shadows(lift: f32, colors: &Palette) -> Vec<BoxShadow> {
     ]
 }
 
-fn note_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
+fn paper_icon(marks: &'static [u8], lift: f32, colors: &Palette) -> impl IntoElement + use<> {
     div()
         .my(px(2.))
         .w(px(32.))
@@ -171,12 +821,14 @@ fn note_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
         .rounded(px(2.))
         .bg(colors.tool_paper)
         .shadow(shadows(lift, colors))
-        .child(
-            svg()
-                .data(NOTE_LINES)
-                .size_full()
-                .text_color(colors.tool_mark),
-        )
+        .child(svg().data(marks).size_full().text_color(colors.tool_mark))
+}
+
+fn line_icon(colors: &Palette) -> impl IntoElement + use<> {
+    div()
+        .w(px(32.))
+        .h(px(28.))
+        .child(svg().data(LINE).size_full().text_color(colors.line))
 }
 
 fn board_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
@@ -199,6 +851,114 @@ fn board_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
         .child(square(17., 8., 3.5, 0.25))
         .child(square(8., 17., 2., 0.75))
         .child(square(17., 17., 2., 0.5))
+}
+
+fn column_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
+    let strip = |top: f32, height: f32| {
+        div()
+            .absolute()
+            .left(px(3.))
+            .top(px(top))
+            .w(px(26.))
+            .h(px(height))
+            .bg(colors.tool_strip)
+    };
+    div()
+        .relative()
+        .size(px(32.))
+        .rounded(px(2.))
+        .bg(colors.tool_paper)
+        .shadow(shadows(lift, colors))
+        .child(
+            div()
+                .absolute()
+                .left(px(7.))
+                .top(px(4.))
+                .w(px(18.))
+                .h(px(1.5))
+                .rounded(px(0.75))
+                .bg(colors.text),
+        )
+        .child(strip(9., 9.5))
+        .child(strip(19.5, 9.5))
+}
+
+fn swatch_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
+    let layer = |data, color: Hsla| {
+        let layer = svg().data(data).absolute().inset_0().size_full();
+        layer.text_color(color)
+    };
+    let shade = colors.tool_shadow.blend(colors.tool_lift.opacity(lift));
+    div()
+        .relative()
+        .size(px(32.))
+        .child(layer(SWATCHES, shade).top(px(1.)))
+        .child(layer(BACK_SWATCH, rgb(TEAL).into()))
+        .child(layer(BACK_NAME, colors.tool_paper))
+        .child(layer(FRONT_SWATCH, rgb(PINK).into()))
+        .child(layer(FRONT_NAME, colors.tool_paper))
+}
+
+fn heading_icon(colors: &Palette) -> impl IntoElement + use<> {
+    let layer = |data, color: Hsla| {
+        let layer = svg().data(data).absolute().inset_0().size_full();
+        layer.text_color(color)
+    };
+    div()
+        .relative()
+        .my(px(4.))
+        .w(px(32.))
+        .h(px(24.))
+        .child(layer(DASHES, colors.subtle))
+        .child(layer(LETTER, colors.tool_mark))
+}
+
+fn tile(icon: &'static [u8], colors: &Palette) -> impl IntoElement + use<> {
+    div()
+        .size(px(32.))
+        .rounded(px(4.))
+        .bg(colors.tool_tile)
+        .child(svg().data(icon).size_full().text_color(colors.text))
+}
+
+fn caption_icon(colors: &Palette) -> impl IntoElement + use<> {
+    let edge = div()
+        .absolute()
+        .top(px(CAPTION_EDGE))
+        .w_full()
+        .h(px(1.))
+        .bg(colors.canvas.opacity(0.5));
+    div().relative().child(tile(CAPTION, colors)).child(edge)
+}
+
+fn color_icon(tools: &CardTools, is_open: bool, colors: &Palette) -> impl IntoElement + use<> {
+    let has_none = tools.color.is_none() && tools.has_only_images;
+    let color = tools.color.map(|color| rgb(color).into());
+    let plain = if tools.line.is_some() {
+        colors.line
+    } else {
+        colors.tool_paper
+    };
+    div()
+        .relative()
+        .w(px(32.))
+        .h(px(28.))
+        .rounded(px(4.))
+        .bg(tile_color(is_open, colors))
+        .child(
+            div()
+                .absolute()
+                .left(px(6.))
+                .top(px(6.))
+                .w(px(20.))
+                .h(px(16.))
+                .rounded(px(1.5))
+                .bg(color.unwrap_or(plain)),
+        )
+        .when(has_none, |icon| {
+            let strike = svg().data(STRIKE).absolute().inset_0().size_full();
+            icon.child(strike.text_color(rgb(NO_COLOR)))
+        })
 }
 
 fn trash_icon(colors: &Palette) -> impl IntoElement + use<> {

@@ -1,16 +1,23 @@
 use std::collections::HashSet;
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 use serde_json::json;
 
-use crate::{Board, Card, Content, Error, IGNORED, Layout, normalized, replace};
+use crate::references::follow;
+use crate::trash::board_dir;
+use crate::{
+    Board, Card, Content, Error, IGNORED, Layout, Style, link, normalized, read_content, read_note,
+    replace, temporary_beside, write_color,
+};
 
 const FORBIDDEN: &str = r#"\/:*?"<>|"#;
 const LONGEST_NAME: usize = 120;
 const NOTE_WIDTH: i64 = 300;
+const HEADING_WIDTH: i64 = 400;
+const SWATCH: u32 = 0xa9cdf0;
 const COLORS: [u32; 7] = [
     0xd9ed92, 0x99d98c, 0x52b69a, 0x4aaba2, 0x5e9cb9, 0x95acbd, 0xb8c7d1,
 ];
@@ -39,20 +46,51 @@ fn is_reserved(name: &str) -> bool {
 }
 
 pub fn create_note(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
+    create_text(dir, "Note", String::new(), Some(NOTE_WIDTH), None, x, y)
+}
+
+pub fn create_heading(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
+    let (text, style) = ("Heading".into(), Some(Style::Heading));
+    create_text(dir, "Heading", text, Some(HEADING_WIDTH), style, x, y)
+}
+
+pub fn create_swatch(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
+    let text = format!("{}\n", write_color(SWATCH).to_uppercase());
+    create_text(dir, "Color", text, None, Some(Style::Swatch), x, y)
+}
+
+fn create_text(
+    dir: &Path,
+    base: &str,
+    text: String,
+    width: Option<i64>,
+    style: Option<Style>,
+    x: i64,
+    y: i64,
+) -> Result<Card, Error> {
     let mut layout = Layout::read(dir)?;
-    let name = claim(dir, "Note", ".md", |path| {
-        fs::File::create_new(path).map(|_| ())
+    let name = claim(dir, base, ".md", |path| {
+        fs::File::create_new(path)?.write_all(text.as_bytes())
     })?;
-    layout.add(json!({ "name": name, "x": x, "y": y, "w": NOTE_WIDTH }));
+    let mut entry = json!({ "name": name, "x": x, "y": y });
+    if let Some(width) = width {
+        entry["w"] = width.into();
+    }
+    if let Some(style) = style {
+        entry["style"] = style.name().into();
+    }
+    layout.add(entry);
     layout.write(dir).inspect_err(|_| {
         let _ = fs::remove_file(dir.join(&name));
     })?;
     Ok(Card {
         name,
-        content: Content::Note(String::new()),
+        content: Content::Note(text),
         position: Some((x as f64, y as f64)),
-        width: Some(NOTE_WIDTH as f64),
+        width: width.map(|width| width as f64),
         height: None,
+        color: None,
+        style,
     })
 }
 
@@ -68,21 +106,92 @@ pub fn create_board(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
     })?;
     Ok(Card {
         name,
-        content: Content::Board(Board {
-            color: Some(color),
-            ..Default::default()
-        }),
+        content: Content::Board(Board::default()),
         position: Some((x as f64, y as f64)),
         width: None,
         height: None,
+        color: Some(color),
+        style: None,
     })
 }
 
-pub fn rename_board(dir: &Path, from: &str, to: &str) -> Result<String, Error> {
+pub fn copy_file(dir: &Path, from: &Path, x: i64, y: i64) -> Result<Card, Error> {
+    let name = from.file_name().unwrap_or_default().to_string_lossy();
+    add_file(dir, &name, x, y, |to| fs::copy(from, to).map(|_| ()))
+}
+
+pub fn save_image(dir: &Path, name: &str, bytes: &[u8], x: i64, y: i64) -> Result<Card, Error> {
+    add_file(dir, name, x, y, |to| fs::write(to, bytes))
+}
+
+pub fn create_link(dir: &Path, url: &str, x: i64, y: i64) -> Result<Card, Error> {
+    let site = link::site(url).unwrap_or_default();
+    let name = clean_name(&site).unwrap_or_else(|| "Link".into()) + link::EXTENSION;
+    let text = format!("[InternetShortcut]\r\nURL={url}\r\n");
+    add_file(dir, &name, x, y, |to| fs::write(to, text))
+}
+
+fn add_file(
+    dir: &Path,
+    name: &str,
+    x: i64,
+    y: i64,
+    fill: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<Card, Error> {
+    let mut layout = Layout::read(dir)?;
+    let name = normalized(name.trim_start_matches('.'));
+    let (base, extension) = name.split_at(name.rfind('.').unwrap_or(name.len()));
+    let extension = match extension {
+        _ if extension.eq_ignore_ascii_case(".url") => link::EXTENSION,
+        _ => extension,
+    };
+    let is_ignored = IGNORED.iter().any(|it| it.eq_ignore_ascii_case(&name));
+    let numbered = format!("{base} 2");
+    let base = if is_ignored { &numbered } else { base };
+    let temporary = temporary_beside(&dir.join(&name));
+    let claimed = fill(&temporary).and_then(|()| {
+        claim(dir, base, extension, |path| {
+            fs::File::create_new(path).map(|_| ())
+        })
+    });
+    let name = claimed.inspect_err(|_| {
+        let _ = fs::remove_file(&temporary);
+    })?;
+    let path = dir.join(&name);
+    layout.add(json!({ "name": name, "x": x, "y": y }));
+    replace(&temporary, &path)
+        .map_err(Error::from)
+        .and_then(|()| layout.write(dir))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+            let _ = fs::remove_file(&path);
+        })?;
+    Ok(Card {
+        content: read_content(&path, &name, None),
+        name,
+        position: Some((x as f64, y as f64)),
+        width: None,
+        height: None,
+        color: None,
+        style: None,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Renamed {
+    pub name: String,
+    pub left: Vec<String>,
+}
+
+pub fn rename_board(root: &Path, path: &[String], from: &str, to: &str) -> Result<Renamed, Error> {
+    let dir = &board_dir(root, path);
     let name = clean_name(to).ok_or(Error::BadName)?;
     let old = normalized(from);
     if name == old {
-        return Ok(from.into());
+        return Ok(Renamed {
+            name: from.into(),
+            left: Vec::new(),
+        });
     }
     let mut layout = Layout::read(dir)?;
     let mut taken = names_in(dir)?;
@@ -96,10 +205,15 @@ pub fn rename_board(dir: &Path, from: &str, to: &str) -> Result<String, Error> {
     layout.write(dir).inspect_err(|_| {
         let _ = replace(&after, &before);
     })?;
-    Ok(name)
+    let at = |name: &str| {
+        let names = path.iter().map(String::as_str).chain([name]);
+        names.map(normalized).collect::<Vec<_>>()
+    };
+    let left = follow(root, &at(&old), &at(&name), true);
+    Ok(Renamed { name, left })
 }
 
-fn names_in(dir: &Path) -> io::Result<HashSet<String>> {
+pub(crate) fn names_in(dir: &Path) -> io::Result<HashSet<String>> {
     fs::read_dir(dir)?
         .map(|file| Ok(normalized(&file?.file_name().to_string_lossy()).to_lowercase()))
         .collect()
@@ -114,6 +228,23 @@ pub(crate) fn free_name(dir: &Path, base: &str, extension: &str) -> io::Result<S
         number += 1;
     }
     Ok(name)
+}
+
+pub fn keep_my_version(dir: &Path, name: &str, text: &str) -> Result<Option<String>, Error> {
+    let text = text.replace("\r\n", "\n");
+    if read_note(dir, name).is_ok_and(|note| note.text() == text) {
+        return Ok(None);
+    }
+    fs::create_dir_all(dir)?;
+    let base = name.strip_suffix(".md").unwrap_or(name);
+    let name = claim(dir, &format!("{base} (my version)"), ".md", |path| {
+        let mut file = fs::File::create_new(path)?;
+        let written = file.write_all(text.as_bytes());
+        written.and_then(|()| file.sync_all()).inspect_err(|_| {
+            let _ = fs::remove_file(path);
+        })
+    })?;
+    Ok(Some(name))
 }
 
 fn claim(

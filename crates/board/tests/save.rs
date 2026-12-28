@@ -137,8 +137,8 @@ fn leaves_no_temporary_files() {
 fn back(shift: &Shift) -> Shift {
     Shift {
         name: shift.name.clone(),
-        from: shift.to,
-        to: shift.from,
+        from: shift.to.clone(),
+        to: shift.from.clone(),
     }
 }
 
@@ -153,12 +153,15 @@ fn a_shift_goes_and_comes_back() {
             from: Place {
                 position: Some((80.0, 60.0)),
                 width: Some(340.0),
-                height: None,
+                color: Some(0xffe08a),
+                ..Default::default()
             },
             to: Place {
                 position: Some((-5.0, 60.5)),
                 width: Some(200.0),
                 height: Some(90.0),
+                color: Some(0xffe08a),
+                ..Default::default()
             },
         },
         Shift {
@@ -201,7 +204,7 @@ fn a_shift_writes_nothing_if_a_card_was_changed() {
     save_moves(dir.path(), &[move_to("Piñata.md", 840, 101)]).unwrap();
     let theirs = layout(&dir);
     let error = shift(dir.path(), &steps).unwrap_err();
-    assert!(error.to_string().starts_with("Piñata.md was moved"));
+    assert!(error.to_string().starts_with("Piñata.md was changed"));
     assert_eq!(layout(&dir), theirs);
 
     fs::remove_file(dir.path().join("Piñata.md")).unwrap();

@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use board::{Place, Removed, Shift};
+use board::{ColumnChange, CoverFile, LineChange, Place, Removed, Shift};
 
 use crate::geometry::Spot;
 
@@ -10,7 +10,7 @@ pub enum Way {
     Redo,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Seat {
     pub spot: Spot,
     pub place: Place,
@@ -35,10 +35,81 @@ impl Moved {
     pub fn shift(&self) -> Shift {
         Shift {
             name: self.name.clone(),
-            from: self.from.place,
-            to: self.to.place,
+            from: self.from.place.clone(),
+            to: self.to.place.clone(),
         }
     }
+}
+
+#[derive(Clone, Default)]
+pub struct Changes {
+    pub cards: Vec<Moved>,
+    pub columns: Vec<ColumnChange>,
+    pub lines: Vec<LineChange>,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        self.cards.is_empty() && self.columns.is_empty() && self.lines.is_empty()
+    }
+
+    pub fn back(self) -> Self {
+        Self {
+            cards: self.cards.into_iter().map(Moved::back).collect(),
+            columns: self.columns.into_iter().map(ColumnChange::back).collect(),
+            lines: self.lines.into_iter().map(LineChange::back).collect(),
+        }
+    }
+
+    fn rename(&mut self, from: &str, to: &str) {
+        let cards = self.cards.iter_mut().filter(|card| card.name == from);
+        cards.for_each(|card| card.name = to.into());
+        self.columns.iter_mut().for_each(|it| it.rename(from, to));
+        self.lines.iter_mut().for_each(|it| it.rename(from, to));
+    }
+}
+
+impl From<Vec<Moved>> for Changes {
+    fn from(cards: Vec<Moved>) -> Self {
+        Self {
+            cards,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<Vec<String>> for Doomed {
+    fn from(cards: Vec<String>) -> Self {
+        Self {
+            cards,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<Vec<ColumnChange>> for Changes {
+    fn from(columns: Vec<ColumnChange>) -> Self {
+        Self {
+            columns,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<Vec<LineChange>> for Changes {
+    fn from(lines: Vec<LineChange>) -> Self {
+        Self {
+            lines,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Doomed {
+    pub cards: Vec<String>,
+    pub columns: Vec<String>,
+    pub lines: Vec<String>,
 }
 
 pub struct Gone {
@@ -47,11 +118,27 @@ pub struct Gone {
     pub spot: Spot,
 }
 
+#[derive(Clone)]
+pub struct Dyed {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone)]
+pub struct Covered {
+    pub name: String,
+    pub from: Vec<CoverFile>,
+    pub to: Vec<CoverFile>,
+}
+
 pub enum Step {
-    Move(Vec<Moved>),
+    Move(Changes),
     Rename { from: String, to: String },
-    Trash(Vec<String>),
-    Restore(Vec<Gone>),
+    Swatch(Dyed),
+    Cover(Vec<Covered>),
+    Trash(Doomed),
+    Restore(Vec<Gone>, Changes),
 }
 
 #[derive(Default)]
@@ -112,9 +199,11 @@ impl History {
         };
         for step in self.steps(way).iter_mut().rev() {
             match step {
-                Step::Move(moved) => moved.iter_mut().for_each(|moved| follow(&mut moved.name)),
-                Step::Trash(names) => names.iter_mut().for_each(follow),
-                Step::Restore(_) => {}
+                Step::Move(changes) => changes.rename(from, to),
+                Step::Trash(doomed) => doomed.cards.iter_mut().for_each(follow),
+                Step::Cover(covered) => covered.iter_mut().for_each(|it| follow(&mut it.name)),
+                Step::Swatch(dyed) => follow(&mut dyed.name),
+                Step::Restore(_, changes) => changes.rename(from, to),
                 Step::Rename { from: name, .. } => {
                     if name == from {
                         *name = to.into();

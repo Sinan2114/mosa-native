@@ -1,0 +1,305 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use regex::{Captures, Regex};
+
+use crate::trash::{Entry, board_dir, is_plain, move_entries, read_entries};
+use crate::{is_card, normalized, write_file};
+
+const KEPT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'');
+
+static LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?s)```.*?```|`[^`\n]*`|(\]\()(?:<([^>\n]*)>|([^)\s]+))").unwrap()
+});
+static ABSOLUTE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:[a-z][\w+.-]*:|[/\\#?])").unwrap());
+static BOARD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)^Board=([^\r\n]*)").unwrap());
+static NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)^Note=([^\r\n]*)").unwrap());
+
+struct Holder {
+    file: PathBuf,
+    at: Vec<String>,
+}
+
+pub(crate) struct Copy {
+    pub(crate) at: Vec<String>,
+    pub(crate) target: Vec<String>,
+}
+
+pub(crate) fn find_copies(root: &Path) -> Vec<Copy> {
+    let mut holders = Vec::new();
+    find_holders(root, Vec::new(), &mut holders, &mut Vec::new());
+    holders.retain(|holder| is_synced(&holder.file));
+    holders.sort_by(|a, b| a.at.cmp(&b.at));
+    let copy = |Holder { file, at }| {
+        let target = read_copy(&file).ok()?;
+        Some(Copy { at, target })
+    };
+    holders.into_iter().filter_map(copy).collect()
+}
+
+fn is_synced(file: &Path) -> bool {
+    let extension = file.extension().unwrap_or_default();
+    extension.eq_ignore_ascii_case("synced")
+}
+
+pub(crate) fn read_copy(file: &Path) -> io::Result<Vec<String>> {
+    let bytes = fs::read(file)?;
+    Ok(read_target(&NOTE, &String::from_utf8_lossy(&bytes)))
+}
+
+pub(crate) fn write_copy(file: &Path, target: &[String]) -> io::Result<()> {
+    write_file(file, format!("Note={}\n", target.join("/")).as_bytes())
+}
+
+pub(crate) fn follow(root: &Path, from: &[String], to: &[String], everywhere: bool) -> Vec<String> {
+    if from == to {
+        return Vec::new();
+    }
+    let mut left = Vec::new();
+    if everywhere && move_entries(root, |path| swapped(path, from, to)).is_err() {
+        left.push("the trash".into());
+    }
+    let entries = read_entries(root);
+    let find = |target: &[String]| {
+        let moved = swapped(target, from, to);
+        let target = moved.unwrap_or_else(|| target.to_vec());
+        exists(root, &entries, &target).then_some(target)
+    };
+    let mut holders = Vec::new();
+    find_holders(root, Vec::new(), &mut holders, &mut left);
+    for entry in &entries {
+        let (file, at) = (entry.file(root), entry.at());
+        if is_folder(&file) {
+            find_holders(&file, at, &mut holders, &mut left);
+        } else {
+            holders.push(Holder { file, at });
+        }
+    }
+    for Holder { file, at } in holders {
+        let before = swapped(&at, to, from);
+        if !everywhere && before.is_none() {
+            continue;
+        }
+        let before = before.as_ref().unwrap_or(&at);
+        let corrected = correct(&file, |text| match kind(&file)? {
+            Kind::Note => rebase(text, folder(before), folder(&at), find),
+            Kind::Pointer(line) => {
+                let target = read_target(line, text);
+                swapped(&target, from, to)?;
+                write_target(line, text, &find(&target)?)
+            }
+        });
+        if corrected.is_err() {
+            left.push(at.join("/"));
+        }
+    }
+    left
+}
+
+enum Kind {
+    Note,
+    Pointer(&'static Regex),
+}
+
+fn kind(file: &Path) -> Option<Kind> {
+    let extension = file.extension()?.to_string_lossy().to_lowercase();
+    match extension.as_str() {
+        "md" => Some(Kind::Note),
+        "shortcut" => Some(Kind::Pointer(&BOARD)),
+        "synced" => Some(Kind::Pointer(&NOTE)),
+        _ => None,
+    }
+}
+
+fn correct(file: &Path, change: impl FnOnce(&str) -> Option<String>) -> io::Result<()> {
+    if kind(file).is_none() {
+        return Ok(());
+    }
+    let Ok(text) = String::from_utf8(fs::read(file)?) else {
+        return Ok(());
+    };
+    match change(&text) {
+        Some(new) if new != text => write_file(file, new.as_bytes()),
+        _ => Ok(()),
+    }
+}
+
+fn find_holders(dir: &Path, at: Vec<String>, found: &mut Vec<Holder>, left: &mut Vec<String>) {
+    let Ok(files) = fs::read_dir(dir) else {
+        left.push(at.join("/"));
+        return;
+    };
+    for file in files.flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        if !is_card(&name) {
+            continue;
+        }
+        let mut at = at.clone();
+        at.push(normalized(&name));
+        let file = file.path();
+        if is_folder(&file) {
+            find_holders(&file, at, found, left);
+        } else if kind(&file).is_some() {
+            found.push(Holder { file, at });
+        }
+    }
+}
+
+fn is_folder(file: &Path) -> bool {
+    fs::symlink_metadata(file).is_ok_and(|file| file.is_dir())
+}
+
+fn exists(root: &Path, entries: &[Entry], target: &[String]) -> bool {
+    if !target.iter().all(|name| is_plain(name)) {
+        return false;
+    }
+    let mut trashed = entries.iter().filter_map(|entry| entry.find(root, target));
+    board_dir(root, target).exists() || trashed.any(|file| file.exists())
+}
+
+pub(crate) fn inside<'a>(target: &'a [String], board: &[String]) -> Option<&'a [String]> {
+    let (start, inside) = target.split_at_checked(board.len())?;
+    let mut names = start.iter().zip(board);
+    names
+        .all(|(name, board)| normalized(name) == normalized(board))
+        .then_some(inside)
+}
+
+fn swapped(target: &[String], from: &[String], to: &[String]) -> Option<Vec<String>> {
+    Some([to, inside(target, from)?].concat())
+}
+
+fn folder(at: &[String]) -> &[String] {
+    at.split_last().map_or(&[], |(_, folder)| folder)
+}
+
+fn read_target(line: &Regex, text: &str) -> Vec<String> {
+    let value = line.captures(text).map_or("", |found| {
+        found.get(1).map_or("", |value| value.as_str().trim())
+    });
+    let names = value.split('/').filter(|name| !name.is_empty());
+    names.map(normalized).collect()
+}
+
+fn write_target(line: &Regex, text: &str, target: &[String]) -> Option<String> {
+    let value = line.captures(text)?.get(1)?;
+    let (before, after) = (&text[..value.start()], &text[value.end()..]);
+    Some(format!("{before}{}{after}", target.join("/")))
+}
+
+fn rebase(
+    text: &str,
+    from: &[String],
+    to: &[String],
+    find: impl Fn(&[String]) -> Option<Vec<String>>,
+) -> Option<String> {
+    let link = |found: &Captures| {
+        let whole = || found[0].to_string();
+        let Some(href) = found.get(2).or(found.get(3)).map(|href| href.as_str()) else {
+            return whole();
+        };
+        let Some(target) = resolve(from, href).and_then(|target| find(&target)) else {
+            return whole();
+        };
+        if resolve(to, href).as_ref() == Some(&target) {
+            return whole();
+        }
+        let end = href.find(['?', '#']).unwrap_or(href.len());
+        format!("{}{}{}", &found[1], relative(to, &target), &href[end..])
+    };
+    Some(LINK.replace_all(text, link).into_owned())
+}
+
+fn resolve(from: &[String], href: &str) -> Option<Vec<String>> {
+    if href.is_empty() || ABSOLUTE.is_match(href) {
+        return None;
+    }
+    let mut path = from.to_vec();
+    for part in href.split(['?', '#']).next()?.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                path.pop()?;
+            }
+            name => path.push(percent_decode_str(name).decode_utf8().ok()?.into_owned()),
+        }
+    }
+    Some(path)
+}
+
+fn relative(from: &[String], to: &[String]) -> String {
+    let shared = from.iter().zip(to).take_while(|(a, b)| a == b).count();
+    let mut parts = vec!["..".to_string(); from.len() - shared];
+    if parts.is_empty() {
+        parts.push(".".into());
+    }
+    let names = to[shared..].iter();
+    parts.extend(names.map(|name| utf8_percent_encode(name, KEPT).to_string()));
+    parts.join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path(text: &str) -> Vec<String> {
+        text.split_terminator('/').map(String::from).collect()
+    }
+
+    #[test]
+    fn a_link_keeps_its_target_when_the_note_changes_board() {
+        let find = |target: &[String]| Some(target.to_vec());
+        let moved = |text: &str| rebase(text, &path("A/B"), &path("C"), find).unwrap();
+        assert_eq!(
+            moved("[x](../D%20d) and [y](<E e>)"),
+            "[x](../A/D%20d) and [y](../A/B/E%20e)"
+        );
+        for same in [
+            "[x](https://a.b/c)",
+            "[x](#top)",
+            "[x](/D)",
+            "[x](../../../D)",
+            "[x](%ff)",
+            "- [ ] (../D)",
+            "```\n[x](../D)\n```",
+        ] {
+            assert_eq!(moved(same), same);
+        }
+        assert_eq!(moved("`[x](../D)` [x](../D)"), "`[x](../D)` [x](../A/D)");
+    }
+
+    #[test]
+    fn only_a_link_that_leads_somewhere_else_is_written_again() {
+        let find = |target: &[String]| (target[0] == "D").then(|| path("E (1)/Ñ"));
+        let text = "[x](../D#a) [y](../G)\r\n";
+        let new = rebase(text, &path("A"), &path("A"), find).unwrap();
+        assert_eq!(new, "[x](../E%20%281%29/%C3%91#a) [y](../G)\r\n");
+        assert_eq!(
+            resolve(&path("A"), "../E%20%281%29/%C3%91#a"),
+            Some(path("E (1)/Ñ"))
+        );
+        let same = |target: &[String]| Some(target.to_vec());
+        let text = "[x](./D) [y](D/../D)";
+        assert_eq!(rebase(text, &path("A"), &path("A"), same).unwrap(), text);
+    }
+
+    #[test]
+    fn a_pointer_keeps_the_rest_of_its_file() {
+        let text = "[x]\r\nboard=/A/B/ \r\nOther=1";
+        assert_eq!(read_target(&BOARD, text), path("A/B"));
+        let new = write_target(&BOARD, text, &path("C/B")).unwrap();
+        assert_eq!(new, "[x]\r\nboard=C/B\r\nOther=1");
+        assert!(read_target(&NOTE, text).is_empty());
+    }
+}

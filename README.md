@@ -6,23 +6,30 @@ Mosa Native is written in Rust and draws its own interface: there is no browser 
 Your ideas stay in plain files that you can open, move and back up without the app. No
 account, no database, no cloud.
 
-![The example board, with formatted notes](docs/board.png)
+![The example board, with formatted notes and an image](docs/board.png)
 
 > **Status:** early. You can open a board and the boards inside it, move, resize, create
-> and delete cards, and edit notes.
+> and delete cards, add images, GIFs, links and any other file, play audio, see images large, edit notes, use colors
+> and headings, stack cards in columns, join them with lines, and give boards an icon or a cover.
 
 ## Download
 
 For Windows 10 or 11, 64 bits:
 
-1. Download `mosa-native-windows-x64.zip` from the
-   [latest version](https://github.com/esteban-abanto-2709/mosa-native/releases).
-2. Extract it and open `mosa-native.exe`. There is nothing to install.
-   Keep `mosa.exe` next to it: it is the command for the terminal.
+1. Download [`mosa-native-setup.exe`](https://github.com/esteban-abanto-2709/mosa-native/releases/latest/download/mosa-native-setup.exe).
+2. Open it. It installs the app in a few seconds, without administrator permission, and opens it.
+   After that, **Mosa Native** is in the Start menu.
 
-The app is not signed, so Windows may warn about an unknown publisher the first time. To open
-it, choose **More info** and then **Run anyway**. Each download is built on GitHub from the
-code of its version.
+The app is not signed, so Windows may warn about an unknown publisher. To go on, choose **More
+info** and then **Run anyway**. Each installer is built on GitHub from the code of its version.
+
+To update, download the new installer and open it: it replaces the previous version. If the app is
+open, it asks you to close it first, so nothing you are writing is lost. To uninstall, use
+**Installed apps** in the Windows settings. Neither of them touches the folders with your ideas or the
+list of recent projects.
+
+It can be installed next to Mosa, the web version: each one has its own folder, data and icon. If you
+used the `.zip` of an earlier version, delete its folder. Your recent projects are kept.
 
 On other systems, [run it from the code](#run-it-from-the-code). It has only been tried on
 Windows.
@@ -34,18 +41,20 @@ Windows.
 - Move notes with the mouse and edit their text.
 - Keep everything in place after closing the app.
 
-Nested boards came right after. Images, lines and columns come later.
+Nested boards, images, lines and columns came after.
 
 ## How ideas are stored
 
-A board is a folder, and each Markdown file in it is a note. Positions are saved in a
-`board.json` file next to them. A folder inside a board is another board, with the name of the
+A board is a folder. Each Markdown file in it is a note, and any other file is a card. Positions, columns and
+lines are saved in a `board.json` file next to them. A folder inside a board is another board, with the name of the
 folder.
 
 ```text
 Ideas/
-├── board.json      where each card is
+├── board.json      where each card is, the columns and the lines
 ├── Note.md         a note
+├── photo.jpg       an image
+├── example.link    a web page
 └── StoryBoard/     another board
 ```
 
@@ -97,12 +106,16 @@ On a board:
 | Wheel                            | Moves around the board                      |
 | `Ctrl` + wheel                   | Zooms at the cursor                         |
 | Drag a card                      | Moves it, or all the selected ones          |
-| Drag Note or Board from the left | Creates it where it is dropped              |
-| Click Note or Board              | Creates it in the middle of the view        |
+| Drag a tool from the left        | Creates a note, link, line, board or column |
+| Click a tool                     | Creates it in the middle of the view        |
+| Click the dots under Board       | Offers a color swatch and a heading         |
+| Click Upload                     | Chooses files from the computer             |
+| Drop files on the board          | Adds them where they are dropped            |
+| `Ctrl` + `V`                     | Adds the copied image, files or web address |
 | Click a card                     | Selects it                                  |
 | `Shift` + click a card           | Adds it to the selection, or takes it off   |
-| Drag on an empty spot            | Selects the cards that the box touches      |
-| `Ctrl` + `A`                     | Selects every card                          |
+| Drag on an empty spot            | Selects what the box touches                |
+| `Ctrl` + `A`                     | Selects every card, column and line         |
 | `Escape`, or click an empty spot | Clears the selection                        |
 | Arrow keys, `Shift` for more     | Move the selected cards                     |
 | Drag the edge of a card          | Changes its size and saves it               |
@@ -110,12 +123,61 @@ On a board:
 | `Ctrl` + `Z`                     | Undoes the last change                      |
 | `Ctrl` + `Shift` + `Z`, or `Y`   | Repeats what was undone                     |
 | Click a selected board's name    | Renames it and its folder                   |
+| Drag a column by its title       | Moves it with its cards                     |
+| Drag a card over a column        | Puts it where the gap opens                 |
+| Drag a card out of a column      | Takes it back to the board                  |
+| Drag the right edge of a column  | Changes its width                           |
+| Click a selected column's title  | Edits it                                    |
+| Click the corner of a column     | Collapses it to its title, or expands it    |
+| `Delete` on a selected column    | Sends it and its cards to the trash         |
+| Drag the dot of a selected card  | Draws a line to where it is dropped         |
+| Click a line                     | Selects it, with its tools at the left      |
+| Drag a line                      | Moves it with its cards                     |
+| Drag the middle dot of a line    | Curves it. A double click makes it straight |
+| Drag an end of a line            | Takes it to another card, column or spot    |
+| Click a selected line's label    | Edits it. `Shift` + `Enter` adds a line     |
 | Double click a note              | Edits its text                              |
+| Double click a swatch            | Changes its color                           |
 | Double click a board             | Opens it                                    |
+| Double click an image            | Shows it large                              |
+| Double click a link              | Opens it in the browser                     |
+| Double click any other file      | Opens it in the program of the computer     |
+| Select an audio, click **Loop**  | Makes it start again at the end             |
+| Select cards, click **Color**    | Changes their color, or takes it off        |
+| Select a column, click the dots  | Locks its position, or unlocks it           |
+| Select boards, click **Icon**    | Changes their icon, or gives them a cover   |
+| Select notes, click the dots     | Turns them into headings, and back          |
+| Select an image, click **Edit**  | Opens it to crop, rotate or flip it         |
 | Click a name in the path         | Goes back to that board                     |
 | `Ctrl` + `O`, or the folder icon | Opens another project                       |
 | `Enter`, while naming a board    | Keeps the new name. `Escape` discards it    |
 | `Escape`, or a click outside it  | Stops editing                               |
+
+On a large image:
+
+| Control                          | What it does                                |
+| -------------------------------- | ------------------------------------------- |
+| Wheel, or the buttons below      | Zooms in and out                            |
+| Drag                             | Moves the image when it is zoomed in        |
+| **Edit**                         | Crops, rotates or flips it, and comes back  |
+| Click the percentage             | Shows it at its real size                   |
+| Left and right arrows            | Go to the previous and next image           |
+| Right click, **Copy image**      | Copies it at full size                      |
+| `Escape`, or click outside       | Goes back to the board                      |
+
+While you edit an image:
+
+| Control                          | What it does                                |
+| -------------------------------- | ------------------------------------------- |
+| **Crop**                         | Shows the whole image and the part to keep  |
+| Drag a handle or an edge         | Changes the part that stays                 |
+| Drag inside, or arrow keys       | Moves that part. `Shift` moves it more      |
+| Drag outside of it               | Starts a new one                            |
+| **Rotate left**, or a **Flip**   | Turns or mirrors the image                  |
+| **Save**                         | Applies everything, as one step to undo     |
+| `Escape`, or **Cancel**          | Leaves the image as it was                  |
+
+Editing an image never changes its file: the crop, the rotation and the flip are saved in `board.json`.
 
 The path at the top, such as `Home / Menu`, starts at the folder that was opened. The app never
 goes above it. A board that was already visited keeps its position and zoom until the app closes.
@@ -124,8 +186,8 @@ The trash, at the bottom left, lists what was deleted. **Restore** returns a car
 position, or to Home if that board no longer exists. **Delete forever** and **Empty trash** ask
 first. Deleted cards are kept in the `.trash` folder of the project.
 
-Undo and redo cover creating, deleting, moving, resizing and renaming, and change the files back too.
-They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
+Undo and redo cover creating, deleting, moving, resizing, renaming, changing colors, styles,
+icons, covers, lines or loop and editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
 program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
 the board is open. While you edit a note, the shortcuts act on its text.
 
@@ -134,12 +196,55 @@ Zoom, position and selection stay as they are, and a card that you are dragging,
 is left alone until you finish. If the folder of the open board is renamed or deleted, the app says so.
 While a project is open, Windows does not let you rename the folders above it.
 
+A board has an icon and a color. The icon is one of the 1512 [Phosphor](https://phosphoricons.com)
+icons, which are part of the app, or up to four letters. **Search icons** finds them by name or by a
+related word: `food` finds a carrot. An image can be the cover of a board, in place of its icon and
+color: a PNG, JPG, GIF or WebP file, copied into the folder of the board as `.portada.png`, or with its
+own extension. Removing it shows the icon again. A cover that was replaced or removed can come back
+with undo only while the board that shows it is open.
+
+Notes, images, links and other files can have a color, from the palette or written as a hex code. It is saved
+as `color` in `board.json`, and the text on it changes to one that can be read. The color of an image
+shows through its transparent parts.
+
+A heading is a note with large text and no card behind it, to name an area of the board. Turning a note
+into a heading only adds `"style": "heading"` to `board.json`: its text, color and size are kept for when
+it comes back. A swatch shows a
+color and its hex code, which is the text of its `.md` file. A note with a style that this app does not know is shown as a normal note.
+
+A line follows its cards. Drop an end on a card to join it to the whole card, or hold it still for half a
+second first to pin it to that point. Dropped anywhere else, it stays loose on the board. A line can have a
+color, an arrow on either end, three widths, dashes and a label. **Lock Position**, behind the dots, keeps it
+from being moved or curved by mistake. When a card is deleted, its lines stay in the same place with a loose
+end, and undo joins them again. A line to a card that does not exist is not shown, but stays in `board.json`.
+
 A note is saved when you pause typing and when you stop editing. If another program changed
-its file in the meantime, the app asks which version to keep.
+its file in the meantime, the app asks which version to keep. If Windows shuts down before you
+answer, the file stays as it is and what you typed is saved beside it, as `Note (my version).md`.
 
 To resize a card, drag its right edge, its bottom edge or the corner between them. A note grows with
 its text until you change its height. From then on that height stays, and the note grows again only
 when what you type no longer fits. Boards inside a board always have the same size.
+
+PNG, JPG, WebP, SVG and GIF files show as images, and GIFs play while they are in view. Adding a
+file copies it into the folder of the board, with its own name or `photo 2.png` if that name is
+taken. The original stays where it was. An image keeps its proportions when you resize it. To add a
+caption, select the image and click **Caption**. Double-click a caption to change it, and leave it empty
+to remove it. It is the `title` of the card in `board.json`.
+
+Any other file, and an image that can't be read, shows its icon, name and size. A file that could run a
+program, such as `.exe`, `.bat` or `.lnk`, asks before it opens.
+
+A link is a `.link` file with the format of a Windows shortcut: `URL=`, and optionally `Title=`, `Image=`
+and `Description=`. Only `http` and `https` addresses open. The app looks up the title, image and
+description of a page once, when its card is first seen, and writes them in the file. It keeps a small copy
+of the image in the `.previews` folder of the project, so the card looks the same offline. This is the only
+time the app uses the network. With no internet, the link shows its address, and the app tries again the
+next time the project is opened. For YouTube and Vimeo, it asks the site for the title and image of the video.
+
+MP3, WAV, OGG, M4A and FLAC files play in their card, with a bar to jump to any part. An audio goes on
+when its card leaves the view, and stops when you go to another board. One that can't be read, such as an
+OGG with Opus, shows as any other file.
 
 Notes show headings, bold, italic, strikethrough, links, lists and tasks. Any other Markdown
 stays as plain text.
@@ -150,6 +255,7 @@ stays as plain text.
 | `crates/board` | Reads and saves boards, without any interface     |
 | `docs`         | How to publish a version, and images              |
 | `scripts`      | What the release needs besides Cargo              |
+| `installer`    | The installer for Windows                         |
 | `examples`     | A small board to try the app and to run the tests |
 | `target`       | What Cargo builds. It is created on its own       |
 
@@ -164,7 +270,9 @@ mosa picture "Garden Party" drinks.png --board "Menu"
 mosa picture "Garden Party" part.png --area "0,0,800,400"
 ```
 
-From the code, write `cargo run -- picture` instead of `mosa picture`.
+The command is in the folder of the app. In PowerShell, write its path in place of `mosa`:
+`& "$env:LOCALAPPDATA\Programs\Mosa Native\mosa.exe"`. From the code, write
+`cargo run -- picture` instead of `mosa picture`.
 
 - `--board` is the path of a board inside the project, such as `"Menu/Drinks"`. Without it, the
   picture is of the project itself.
@@ -186,24 +294,28 @@ That file belongs to the app, which rewrites it when it changes. Write your own 
 `.claude/CLAUDE.md`: the app never touches it, or anything else in `.claude`. The file has the path of
 the `mosa` command on your computer, so leave it out if you share the folder.
 
-## Speed and memory
+## Size, speed and memory
 
 Compared with the desktop app of Mosa, the web version:
 
 |                                | Mosa Native | Mosa   |
 | ------------------------------ | ----------- | ------ |
-| From launch to a visible board | 451 ms      | 697 ms |
-| Memory in use                  | 17 MB       | 190 MB |
-| Memory reserved                | 81 MB       | 407 MB |
+| Installer                      | 11 MB       | 125 MB |
+| Installed                      | 45 MB       | 360 MB |
+| From launch to a visible board | 404 ms      | 929 ms |
+| Memory in use                  | 20 MB       | 184 MB |
+| Memory reserved                | 94 MB       | 387 MB |
 
-Median of five runs in a row of each app, with the example board plus a few lines of text, on
-Windows 11 with an Intel Core i5-14600KF and 32 GB of memory.
+Mosa Native from the code of December 2026 and Mosa 0.3.0. Times and memory are the median of five
+runs of each app, taking turns, with the example board, on Windows 11 with an Intel Core i5-14600KF
+and 32 GB of memory.
 
 - **Mosa Native** is a release build that gets the folder when it starts. The time ends when
   the board is visible on the screen.
 - **Mosa** always shows its start screen first. Its time adds what it takes to show
-  that screen, about 340 ms, and to open the board from it, about 360 ms. The time a person
-  takes to click is not counted.
+  that screen, about 535 ms, and to open the board from it, about 400 ms. The time a person
+  takes to click is not counted. It ran with a data folder of its own, apart from the one of daily
+  use.
 - **Memory** is read five seconds after the board opens, and adds up all the processes of the
   app. In use is the private working set, and reserved is the private bytes. Memory on the
   graphics card is not included.

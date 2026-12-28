@@ -4,12 +4,17 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::mem;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
 use std::time::Duration;
 
+use async_channel::Receiver;
 use board::{Error, Move, Note};
 use gpui_kit::*;
 
 const RETRY: Duration = Duration::from_secs(1);
+const LAST_RETRY: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 200 });
+const LAST_RETRIES: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct File {
@@ -106,6 +111,38 @@ impl Job {
     }
 }
 
+enum Stage {
+    Ready(Job),
+    Done(Outcome),
+    Collected,
+}
+
+#[derive(Clone)]
+struct Running(Arc<Mutex<Stage>>);
+
+impl Running {
+    fn new(job: Job) -> Self {
+        Self(Arc::new(Mutex::new(Stage::Ready(job))))
+    }
+
+    fn run(&self) {
+        let mut stage = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *stage = match mem::replace(&mut *stage, Stage::Collected) {
+            Stage::Ready(job) => Stage::Done(job.run()),
+            stage => stage,
+        };
+    }
+
+    fn outcome(self) -> Option<Outcome> {
+        self.run();
+        let mut stage = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match mem::replace(&mut *stage, Stage::Collected) {
+            Stage::Done(outcome) => Some(outcome),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Saver {
     waiting: VecDeque<Changes>,
@@ -113,6 +150,7 @@ pub struct Saver {
     saving: HashSet<File>,
     moving: HashSet<PathBuf>,
     working: bool,
+    current: Option<Running>,
     changes: u64,
     conflicts: BTreeMap<File, String>,
     running: bool,
@@ -242,6 +280,24 @@ impl Saver {
         self.start(window, cx);
     }
 
+    pub fn wait_for_work(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Receiver<()>> {
+        let mut waiting = self.waiting.iter();
+        let has_work = self.working || waiting.any(|changes| !changes.work.is_empty());
+        if !has_work || self.problem.is_some() {
+            return None;
+        }
+        let (sender, receiver) = async_channel::bounded(1);
+        let done = move |(), _: &mut Window, _: &mut App| {
+            let _ = sender.try_send(());
+        };
+        self.run(|| (), done, window, cx);
+        Some(receiver)
+    }
+
     pub fn has_conflict_in(&self, path: &Path) -> bool {
         let mut files = self.conflicts.keys();
         files.any(|file| file.folder.join(&file.name).starts_with(path))
@@ -287,9 +343,9 @@ impl Saver {
             return;
         }
         cx.spawn_in(window, async move |this, cx| {
-            while let Ok(job) = this.update(cx, |this, _| this.take()) {
-                let outcome = cx.background_spawn(async move { job.run() }).await;
-                let done = this.update(cx, |this, _| this.collect(outcome));
+            while let Ok(running) = this.update(cx, |this, _| this.begin()) {
+                cx.background_spawn(async move { running.run() }).await;
+                let done = this.update(cx, |this, _| this.end());
                 let _ = cx.update(|window, cx| {
                     for done in done.into_iter().flatten() {
                         done(window, cx);
@@ -306,6 +362,55 @@ impl Saver {
             }
         })
         .detach();
+    }
+
+    pub fn save_now(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let mut retries = 0;
+        while this.read(cx).has_pending() || this.read(cx).conflict().is_some() {
+            let done = this.update(cx, |this, _| {
+                this.problem = None;
+                let pending = this.has_pending();
+                let done = if pending { this.end() } else { Vec::new() };
+                this.keep_both();
+                done
+            });
+            for done in done {
+                done(window, cx);
+            }
+            if this.read(cx).problem.is_some() {
+                if retries == LAST_RETRIES {
+                    return;
+                }
+                retries += 1;
+                thread::sleep(LAST_RETRY);
+            }
+        }
+    }
+
+    fn keep_both(&mut self) {
+        for (file, text) in mem::take(&mut self.conflicts) {
+            if let Err(error) = board::keep_my_version(&file.folder, &file.name, &text) {
+                self.problem = Some(format!("{file}: {error}").into());
+                self.conflicts.insert(file, text);
+            }
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        self.current.is_some() || !self.waiting.is_empty()
+    }
+
+    fn begin(&mut self) -> Running {
+        let running = Running::new(self.take());
+        self.current = Some(running.clone());
+        running
+    }
+
+    fn end(&mut self) -> Vec<Done> {
+        let running = self.current.take().unwrap_or_else(|| self.begin());
+        self.current = None;
+        let outcome = running.outcome();
+        outcome.map_or_else(Vec::new, |outcome| self.collect(outcome))
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -641,9 +746,9 @@ mod tests {
         saver.update_in(cx, |saver, window, cx| {
             let inside = folder.clone();
             saver.run(
-                move || board::rename_board(&inside, "Menu", "Food"),
+                move || board::rename_board(&inside, &[], "Menu", "Food"),
                 move |name, _, cx| {
-                    let name = name.unwrap();
+                    let name = name.unwrap().name;
                     let _ = weak.update(cx, |saver, _| saver.renamed(&folder, "Menu", &name));
                 },
                 window,
@@ -728,5 +833,80 @@ mod tests {
         cx.run_until_parked();
         assert!(dir.path().join("Food").exists());
         assert_eq!(saved(&dir), Some((7.0, 0.0)));
+    }
+
+    fn save_now(saver: &Entity<Saver>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| Saver::save_now(saver, window, cx));
+    }
+
+    #[gpui_kit::test]
+    fn saving_now_takes_what_waits_and_what_is_being_saved(cx: &mut TestAppContext) {
+        let (dir, saver, cx) = open(cx);
+        for has_run in [false, true] {
+            fs::write(dir.path().join("Note.md"), "").unwrap();
+            open_note(&dir, &saver, cx);
+            type_text(&dir, &saver, "one", cx);
+            let running = saver.update(cx, |saver, _| saver.begin());
+            if has_run {
+                running.run();
+            }
+            type_text(&dir, &saver, "one two", cx);
+            save(&dir, &saver, 3, cx);
+            save_now(&saver, cx);
+
+            assert_eq!(written(&dir), "one two");
+            assert_eq!(saved(&dir), Some((3.0, 0.0)));
+            saver.read_with(cx, |saver, _| {
+                assert!(!saver.has_pending() && saver.unsaved().is_none());
+            });
+            cx.run_until_parked();
+            assert_eq!(written(&dir), "one two");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn saving_now_follows_a_board_that_is_being_renamed(cx: &mut TestAppContext) {
+        let (dir, saver, cx) = open(cx);
+        let menu = dir.path().join("Menu");
+        fs::create_dir(&menu).unwrap();
+        fs::write(menu.join("Note.md"), "").unwrap();
+        rename(&dir, &saver, cx);
+        saver.update(cx, |saver, _| saver.begin());
+        saver.update_in(cx, |saver, window, cx| {
+            saver.save_text(&file(&menu), "typed".into(), window, cx);
+        });
+        save_now(&saver, cx);
+        let text = fs::read_to_string(dir.path().join("Food/Note.md")).unwrap();
+        assert_eq!(text, "typed");
+        assert!(!menu.exists());
+    }
+
+    #[gpui_kit::test]
+    fn saving_now_gives_up_on_what_fails_and_saves_the_rest(cx: &mut TestAppContext) {
+        let (dir, saver, cx) = open(cx);
+        fs::write(dir.path().join("board.json"), "{").unwrap();
+        open_note(&dir, &saver, cx);
+        save(&dir, &saver, 7, cx);
+        type_text(&dir, &saver, "typed", cx);
+        save_now(&saver, cx);
+        assert_eq!(written(&dir), "typed");
+        assert!(saver.read_with(cx, |saver, _| saver.problem().is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn saving_now_keeps_both_versions_of_a_conflict(cx: &mut TestAppContext) {
+        let (dir, saver, cx) = open(cx);
+        fs::write(dir.path().join("board.json"), "{").unwrap();
+        open_note(&dir, &saver, cx);
+        fs::write(dir.path().join("Note.md"), "theirs").unwrap();
+        type_text(&dir, &saver, "mine", cx);
+        save(&dir, &saver, 7, cx);
+        save_now(&saver, cx);
+        save_now(&saver, cx);
+
+        assert_eq!(written(&dir), "theirs");
+        let copy = |name| fs::read_to_string(dir.path().join(name));
+        assert_eq!(copy("Note (my version).md").unwrap(), "mine");
+        assert!(copy("Note (my version) 2.md").is_err());
     }
 }
