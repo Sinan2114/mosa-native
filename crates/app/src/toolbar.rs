@@ -27,7 +27,8 @@ const ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8
 const BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8h-9M6 5.5 3.5 8 6 10.5"/></svg>"##;
 const NOTE_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"><path d="M5.75 5.75h20.5M5.75 10.75h20.5M5.75 15.75h18.1"/></svg>"##;
 
-const PICTURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="7.75" y="7.75" width="16.5" height="16.5" rx="2.5"/><circle cx="13" cy="13" r="1.75"/><path d="m24.25 18-3.7-3.6a1.2 1.2 0 0 0-1.7 0L9.5 23.5"/></svg>"##;
+const UPLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 6.75h-7.3A1.75 1.75 0 0 0 8.75 8.5v15a1.75 1.75 0 0 0 1.75 1.75h11a1.75 1.75 0 0 0 1.75-1.75V12.2z"/><path d="M17.8 6.75v5.45h5.45"/></svg>"##;
+const CHAIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(8.44 4.44) scale(.63)" stroke-width="2.35"><path d="M11 14a5 5 0 0 1-.54-7.54l3-3a5 5 0 0 1 7.07 7.07l-.9.9"/><path d="M13 10a5 5 0 0 1 .54 7.54l-3 3a5 5 0 0 1-7.07-7.07l.9-.9"/></g></svg>"##;
 
 const TEAL: u32 = 0x318295;
 const PINK: u32 = 0xe15678;
@@ -59,6 +60,7 @@ const CAN_LID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Note,
+    Link,
     Line,
     Board,
     Column,
@@ -67,12 +69,19 @@ pub enum Kind {
 }
 
 impl Kind {
-    const FIRST: [Kind; 4] = [Kind::Note, Kind::Line, Kind::Board, Kind::Column];
+    const FIRST: [Kind; 5] = [
+        Kind::Note,
+        Kind::Link,
+        Kind::Line,
+        Kind::Board,
+        Kind::Column,
+    ];
     const MORE: [Kind; 2] = [Kind::Swatch, Kind::Heading];
 
     pub fn label(self) -> &'static str {
         match self {
             Kind::Note => "Note",
+            Kind::Link => "Link",
             Kind::Line => "Line",
             Kind::Board => "Board",
             Kind::Column => "Column",
@@ -141,6 +150,7 @@ pub struct CardTools {
     pub board_icon: Option<Glyph>,
     pub has_only_images: bool,
     pub can_edit_image: bool,
+    pub loops: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -170,7 +180,8 @@ pub enum ToolEvent {
     Hover(Kind, bool),
     Press(Kind, Point<Pixels>),
     Create(Kind),
-    AddImages,
+    Upload,
+    Loop,
     CreateMore,
     Color,
     Icon,
@@ -438,20 +449,20 @@ fn create_tools(
                 .border_color(colors.tool_rule),
         )
         .child(
-            button("Add image", colors)
+            button("Upload", colors)
                 .test_support()
                 .tooltip(|window, cx| {
-                    let text = "Add image (you can also drag it from your computer)";
+                    let text = "Upload a file (you can also drag it from your computer)";
                     Tooltip::new(text).build(window, cx)
                 })
-                .on_click(move |_, window, cx| on_event(ToolEvent::AddImages, window, cx))
+                .on_click(move |_, window, cx| on_event(ToolEvent::Upload, window, cx))
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .items_center()
-                        .child(tile(PICTURE, colors))
-                        .child(name("Add image", colors)),
+                        .child(tile(UPLOAD, colors))
+                        .child(name("Upload", colors)),
                 ),
         )
 }
@@ -559,6 +570,24 @@ fn card_tools(
     let line = tools
         .line
         .map(|line| line_tools(line, bar, colors, on_event.clone()));
+    let repeat = tools.loops.map(|is_on| {
+        let on_event = on_event.clone();
+        let icon = Icon::default()
+            .path("icons/repeat.svg")
+            .size(px(20.))
+            .text_color(colors.text);
+        let icon = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(32.))
+            .rounded(px(4.))
+            .bg(colors.tool_tile)
+            .child(icon);
+        toggle_tool("Loop", icon, is_on, colors, move |window, cx| {
+            on_event(ToolEvent::Loop, window, cx);
+        })
+    });
     let has_more = tools.convert.is_some() || tools.line.is_some() || tools.locks_columns.is_some();
     let (focus, text) = (colors.focus, colors.text);
     div()
@@ -599,6 +628,7 @@ fn card_tools(
         )
         .children(icon)
         .children(tools.can_edit_image.then_some(edit))
+        .children(repeat)
         .children(line.into_iter().flatten())
         .children(has_more.then(|| {
             let popover = bar.popover(Menu::CardMore);
@@ -606,6 +636,35 @@ fn card_tools(
                 more(ToolEvent::CardMore, window, cx);
             })
         }))
+}
+
+fn toggle_tool(
+    label: &'static str,
+    icon: impl IntoElement,
+    is_on: bool,
+    colors: &Palette,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let ring = div()
+        .absolute()
+        .inset_0()
+        .rounded(px(4.))
+        .border_2()
+        .border_color(colors.text);
+    let tool = button(label, colors)
+        .test_support()
+        .aria_toggled(Toggled::from(is_on))
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(div().relative().child(icon).children(is_on.then_some(ring)))
+                .child(name(label, colors)),
+        );
+    div().child(tool)
 }
 
 fn line_tools(
@@ -617,31 +676,10 @@ fn line_tools(
     let text = colors.text;
     let toggle = |label: &'static str, icon, is_on: bool, edit| {
         let on_event = on_event.clone();
-        let ring = div()
-            .absolute()
-            .inset_0()
-            .rounded(px(4.))
-            .border_2()
-            .border_color(text);
-        let tool = button(label, colors)
-            .test_support()
-            .aria_toggled(Toggled::from(is_on))
-            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
-            .on_click(move |_, window, cx| on_event(ToolEvent::Line(edit), window, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(
-                        div()
-                            .relative()
-                            .child(tile(icon, colors))
-                            .children(is_on.then_some(ring)),
-                    )
-                    .child(name(label, colors)),
-            );
-        div().child(tool)
+        let on_click = move |window: &mut Window, cx: &mut App| {
+            on_event(ToolEvent::Line(edit), window, cx);
+        };
+        toggle_tool(label, tile(icon, colors), is_on, colors, on_click)
     };
     let popover = bar.popover(Menu::Weight);
     let is_open = popover.is_some();
@@ -688,7 +726,8 @@ fn draw_tool(
 ) -> AnyElement {
     let (hover, press, create) = (on_event.clone(), on_event.clone(), on_event);
     let icon = match kind {
-        Kind::Note => note_icon(lift, colors).into_any_element(),
+        Kind::Note => paper_icon(NOTE_LINES, lift, colors).into_any_element(),
+        Kind::Link => paper_icon(CHAIN, lift, colors).into_any_element(),
         Kind::Line => line_icon(colors).into_any_element(),
         Kind::Board => board_icon(lift, colors).into_any_element(),
         Kind::Column => column_icon(lift, colors).into_any_element(),
@@ -756,7 +795,7 @@ fn shadows(lift: f32, colors: &Palette) -> Vec<BoxShadow> {
     ]
 }
 
-fn note_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
+fn paper_icon(marks: &'static [u8], lift: f32, colors: &Palette) -> impl IntoElement + use<> {
     div()
         .my(px(2.))
         .w(px(32.))
@@ -764,12 +803,7 @@ fn note_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
         .rounded(px(2.))
         .bg(colors.tool_paper)
         .shadow(shadows(lift, colors))
-        .child(
-            svg()
-                .data(NOTE_LINES)
-                .size_full()
-                .text_color(colors.tool_mark),
-        )
+        .child(svg().data(marks).size_full().text_color(colors.tool_mark))
 }
 
 fn line_icon(colors: &Palette) -> impl IntoElement + use<> {

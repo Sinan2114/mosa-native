@@ -1,6 +1,7 @@
 mod columns;
 mod files;
 mod lines;
+mod link_form;
 mod player;
 mod previews;
 
@@ -23,6 +24,7 @@ use gpui_kit::*;
 use self::columns::{Gap, Layer, Slot, Titling, area_of, stack};
 use self::files::{FILE_HEIGHT, draw_file, draw_link, guessed_link_height, paper_box};
 use self::lines::{Labeling, LineDrag, Target};
+use self::link_form::LinkForm;
 use self::player::{Players, Slider};
 use self::previews::Previews;
 use crate::boards::is_missing;
@@ -512,6 +514,7 @@ pub struct Canvas {
     waits_for_new: bool,
     selected: HashSet<String>,
     naming: Option<Naming>,
+    link_form: Option<LinkForm>,
     may_name: bool,
     naming_soon: Option<Task<()>>,
     saver: Entity<Saver>,
@@ -574,6 +577,7 @@ impl Canvas {
             waits_for_new: false,
             selected: HashSet::new(),
             naming: None,
+            link_form: None,
             may_name: false,
             naming_soon: None,
             saver,
@@ -721,6 +725,7 @@ impl Canvas {
             has_only_images: self.selected_columns.is_empty()
                 && self.selected_cards().all(|card| card.image.is_some()),
             can_edit_image: self.selected_image(cx).is_some(),
+            loops: self.selected_loop(),
         })
     }
 
@@ -862,6 +867,21 @@ impl Canvas {
         self.put_back(changes, None, window, cx);
     }
 
+    fn selected_loop(&self) -> Option<bool> {
+        let has_only_audio =
+            self.selected_columns.is_empty() && self.selected_cards().all(Placed::is_audio);
+        has_only_audio.then(|| self.selected_cards().all(|card| card.place.loops))
+    }
+
+    pub fn toggle_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(loops) = self.selected_loop() else {
+            return;
+        };
+        let names = self.selected_cards().map(|card| card.name.clone());
+        let names = names.collect();
+        self.change(names, |place| place.loops = !loops, window, cx);
+    }
+
     fn change(
         &mut self,
         names: Vec<String>,
@@ -937,6 +957,7 @@ impl Canvas {
         match kind {
             Kind::Line => return self.add_line(spot, window, cx),
             Kind::Column => return self.add_column(spot, window, cx),
+            Kind::Link => return self.ask_link(at, window, cx),
             _ => {}
         }
         self.waits_for_new = true;
@@ -945,7 +966,9 @@ impl Canvas {
         let y = (spot.y - top).round() as i64;
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let work = move || match kind {
-            Kind::Note | Kind::Line | Kind::Column => board::create_note(&folder, x, y),
+            Kind::Note | Kind::Link | Kind::Line | Kind::Column => {
+                board::create_note(&folder, x, y)
+            }
             Kind::Board => board::create_board(&folder, x, y),
             Kind::Swatch => board::create_swatch(&folder, x, y),
             Kind::Heading => board::create_heading(&folder, x, y),
@@ -1247,6 +1270,7 @@ impl Canvas {
             || self.naming.is_some()
             || self.labeling.is_some()
             || self.titling.is_some()
+            || self.link_form.is_some()
     }
 
     pub fn folder_moved(&mut self, folder: &Path) {
@@ -2157,6 +2181,7 @@ impl Canvas {
         self.notice = None;
         self.waits_for_new = false;
         self.naming_soon = None;
+        self.link_form = None;
         if let Some(Naming { index, field, .. }) = self.naming.take() {
             let typed = field.read(cx).value();
             self.rename(index, &typed, window, cx);
@@ -3206,6 +3231,7 @@ impl Preview {
 fn drop_offset(kind: Kind) -> (f64, f64) {
     match kind {
         Kind::Note => NOTE_DROP_OFFSET,
+        Kind::Link => (FILE_DROP_OFFSET.0, LINK_DROP_TOP),
         Kind::Line => (LINE_HALF, LINE_HALF),
         Kind::Column => columns::DROP_OFFSET,
         Kind::Board => BOARD_DROP_OFFSET,
@@ -3247,7 +3273,7 @@ pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
 fn draft(kind: Kind) -> Card {
     let note = |text: &str| Content::Note(text.into());
     let (content, name, style) = match kind {
-        Kind::Note | Kind::Line | Kind::Column => (note(""), "Note.md", None),
+        Kind::Note | Kind::Link | Kind::Line | Kind::Column => (note(""), "Note.md", None),
         Kind::Board => (Content::Board(Board::default()), "Untitled", None),
         Kind::Swatch => (note("#A9CDF0"), "Color.md", Some(Style::Swatch)),
         Kind::Heading => (note("Heading"), "Heading.md", Some(Style::Heading)),
@@ -3382,6 +3408,7 @@ impl Render for Canvas {
             }))
             .child(self.render_lines(cx))
             .children(self.render_box(cx))
+            .children(self.render_link_form(cx))
             .child(self.render_messages(cx))
     }
 }

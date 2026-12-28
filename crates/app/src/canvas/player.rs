@@ -740,6 +740,27 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn loop_is_saved_and_undone(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (canvas, cx) = open(&dir, cx);
+        let loops = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let cards = board::read(dir.path()).unwrap();
+            let on_disk = board::Place::of(&cards[0]).loops;
+            let shown = canvas.read_with(cx, |canvas, cx| canvas.card_tools(cx).unwrap().loops);
+            assert_eq!(shown, Some(on_disk));
+            on_disk
+        };
+        let name = at(&canvas, 200., 95., cx);
+        cx.simulate_click(name, Modifiers::default());
+        assert!(!loops(cx));
+        cx.update(|window, cx| canvas.update(cx, |canvas, cx| canvas.toggle_loop(window, cx)));
+        assert!(loops(cx));
+        cx.simulate_keystrokes("secondary-z");
+        assert!(!loops(cx));
+    }
+
+    #[gpui_kit::test]
     fn only_the_name_of_an_audio_opens_its_file(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (canvas, cx) = open(&dir, cx);
