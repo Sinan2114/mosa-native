@@ -238,3 +238,20 @@ fn undoing_keeps_what_changed_since() {
     assert_eq!(text, b"theirs");
     assert!(undo_trash(dir.path(), &removed).is_err());
 }
+
+#[test]
+fn a_card_whose_column_is_gone_comes_back_where_the_column_was() {
+    let root = tempfile::tempdir().unwrap();
+    let layout = r#"{ "cards": [{ "name": "b.md", "x": 1, "y": 1 }],
+      "columns": [{ "id": "c", "title": "", "x": 40, "y": 10, "cards": ["a.md", "b.md"] }] }"#;
+    fs::write(root.path().join("board.json"), layout).unwrap();
+    for name in ["a.md", "b.md"] {
+        fs::write(root.path().join(name), "text").unwrap();
+    }
+    let id = board::trash(root.path(), &[], "b.md").unwrap().id;
+    fs::write(root.path().join("board.json"), "{}").unwrap();
+    board::restore(root.path(), &id).unwrap();
+    let cards = board::read(root.path()).unwrap();
+    let card = cards.iter().find(|card| card.name == "b.md").unwrap();
+    assert_eq!(card.position, Some((40.0, 130.0)));
+}

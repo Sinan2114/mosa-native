@@ -7,6 +7,7 @@ use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
 use crate::create::free_name;
+use crate::edit::number;
 use crate::{
     Content, Error, Layout, Style, end_name, entry_name, normalized, read_color, read_content,
     rename_ends, replace, write_file,
@@ -14,6 +15,7 @@ use crate::{
 
 const TRASH: &str = ".trash";
 const INDEX: &str = "index.json";
+const STEP: f64 = 120.0;
 const ENDS: [&str; 2] = ["from", "to"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -304,12 +306,16 @@ impl Layout {
                 };
             }
             let id = column.get("id").cloned();
+            let place = |key| column.get(key).and_then(Value::as_f64).unwrap_or_default();
+            let (x, y) = (place("x"), place("y"));
             let cards = column.get_mut("cards").and_then(Value::as_array_mut);
             if let Some(cards) = cards
                 && let Some(index) = cards.iter().position(is_name)
             {
                 cards.retain(|card| !is_name(card));
-                entry.insert("column".into(), json!({ "id": id, "index": index }));
+                let y = number(y + index as f64 * STEP);
+                let place = json!({ "id": id, "index": index, "x": number(x), "y": y });
+                entry.insert("column".into(), place);
             }
         }
         if let Some(lines) = self.array("lines") {
@@ -338,18 +344,24 @@ impl Layout {
             card = json!({});
         }
         card["name"] = name.into();
+        if let Some(column) = saved.get("column").filter(|_| same_board) {
+            let index = column.get("index").and_then(Value::as_u64).unwrap_or(0);
+            let mut columns = self.list("columns");
+            let found = columns.find(|c| c.get("id") == column.get("id"));
+            match found.and_then(|found| found.get_mut("cards")?.as_array_mut()) {
+                Some(cards) => cards.insert(cards.len().min(index as usize), name.into()),
+                None => {
+                    for key in ["x", "y"] {
+                        if let Some(place) = column.get(key) {
+                            card[key] = place.clone();
+                        }
+                    }
+                }
+            }
+        }
         self.add(card);
         if !same_board {
             return;
-        }
-        if let Some(column) = saved.get("column") {
-            let index = column.get("index").and_then(Value::as_u64).unwrap_or(0);
-            let mut columns = self.list("columns");
-            if let Some(found) = columns.find(|c| c.get("id") == column.get("id"))
-                && let Some(cards) = found.get_mut("cards").and_then(Value::as_array_mut)
-            {
-                cards.insert(cards.len().min(index as usize), name.into());
-            }
         }
         let lines = saved.get("lines").and_then(Value::as_array).cloned();
         for mut line in lines.unwrap_or_default() {

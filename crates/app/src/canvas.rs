@@ -23,7 +23,7 @@ use crate::boards::is_missing;
 use crate::editor::Editor;
 use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot, reading_order};
-use crate::history::{Changes, Covered, Dyed, Gone, History, Moved, Seat, Step, Way};
+use crate::history::{Changes, Covered, Doomed, Dyed, Gone, History, Moved, Seat, Step, Way};
 use crate::icon_picker::Choice;
 use crate::icons::Glyph;
 use crate::images::{self, Images, Picture, Want};
@@ -339,13 +339,19 @@ pub struct Crumb {
 
 type Covering = Vec<(Covered, Result<Option<Cover>, Error>)>;
 
-type Trashing = (Vec<(String, Result<Removed, Error>)>, Result<(), Error>);
+struct Trashing {
+    loosened: Result<(), Error>,
+    cards: Vec<(String, Result<Removed, Error>)>,
+    columns: Vec<ColumnChange>,
+    left: Vec<Column>,
+}
 
-type Restoring = (
-    Vec<(Gone, Result<String, Error>)>,
-    (Vec<LineChange>, Result<(), Error>),
-    Result<Vec<Card>, Error>,
-);
+struct Restoring {
+    cards: Vec<(Gone, Result<String, Error>)>,
+    changes: Changes,
+    result: Result<(), Error>,
+    contents: Result<Contents, Error>,
+}
 
 enum Source {
     File(PathBuf),
@@ -878,9 +884,10 @@ impl Canvas {
         }
         self.leave(window, cx);
         let spot = self.view.to_canvas(self.on_canvas(at));
-        if kind == Kind::Line {
-            self.add_line(spot, window, cx);
-            return;
+        match kind {
+            Kind::Line => return self.add_line(spot, window, cx),
+            Kind::Column => return self.add_column(spot, window, cx),
+            _ => {}
         }
         self.waits_for_new = true;
         let (left, top) = drop_offset(kind);
@@ -888,7 +895,7 @@ impl Canvas {
         let y = (spot.y - top).round() as i64;
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let work = move || match kind {
-            Kind::Note | Kind::Line => board::create_note(&folder, x, y),
+            Kind::Note | Kind::Line | Kind::Column => board::create_note(&folder, x, y),
             Kind::Board => board::create_board(&folder, x, y),
             Kind::Swatch => board::create_swatch(&folder, x, y),
             Kind::Heading => board::create_heading(&folder, x, y),
@@ -897,7 +904,7 @@ impl Canvas {
             let _ = this.update(cx, |this, cx| {
                 let step = match created {
                     Ok(card) => {
-                        let step = Step::Trash(vec![card.name.clone()], Vec::new());
+                        let step = Step::Trash(vec![card.name.clone()].into());
                         this.created(card, window, cx);
                         Some(step)
                     }
@@ -1001,7 +1008,7 @@ impl Canvas {
                 if !problems.is_empty() {
                     this.warn(problems.join("\n"), cx);
                 }
-                let step = (!names.is_empty()).then_some(Step::Trash(names, Vec::new()));
+                let step = (!names.is_empty()).then_some(Step::Trash(names.into()));
                 this.finish(None, step, window, cx);
             });
         };
@@ -1384,11 +1391,11 @@ impl Canvas {
             Step::Cover(covered) => {
                 self.cover(|it| Ok(cover_back(it, covered)), Some(way), window, cx)
             }
-            Step::Trash(names, lines) if self.has_conflict(&names, cx) => {
-                self.history.keep(way, Step::Trash(names, lines));
+            Step::Trash(doomed) if self.has_conflict(&doomed.cards, cx) => {
+                self.history.keep(way, Step::Trash(doomed));
             }
-            Step::Trash(names, lines) => self.trash(names, lines, Some(way), window, cx),
-            Step::Restore(gone, lines) => self.bring_back(gone, lines, way, window, cx),
+            Step::Trash(doomed) => self.trash(doomed, Some(way), window, cx),
+            Step::Restore(gone, changes) => self.bring_back(gone, changes, way, window, cx),
         }
         cx.notify();
     }
@@ -1604,17 +1611,25 @@ impl Canvas {
 
     fn trash_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_drag(window, cx);
+        let columns: Vec<_> = self.selected_columns.iter().cloned().collect();
+        let inside = self.chosen_columns().flat_map(|column| &column.cards);
+        let inside: HashSet<_> = inside.collect();
         let is_chosen = |card: &&Placed| {
             let is_renaming = card.look.is_some() && card.text != card.name;
-            self.selected.contains(&card.name) && !is_renaming
+            let is_chosen = self.selected.contains(&card.name) || inside.contains(&card.name);
+            is_chosen && !is_renaming
         };
         let chosen = self.cards.iter().filter(is_chosen);
-        let names: Vec<_> = chosen.map(|card| card.name.clone()).collect();
-        if names.is_empty() {
+        let cards: Vec<_> = chosen.map(|card| card.name.clone()).collect();
+        if cards.is_empty() && columns.is_empty() {
             self.delete_lines(window, cx);
-        } else if !self.has_conflict(&names, cx) {
-            let lines = self.selected_lines.iter().cloned().collect();
-            self.trash(names, lines, None, window, cx);
+        } else if !self.has_conflict(&cards, cx) {
+            let doomed = Doomed {
+                cards,
+                columns,
+                lines: self.selected_lines.iter().cloned().collect(),
+            };
+            self.trash(doomed, None, window, cx);
         }
         cx.notify();
     }
@@ -1631,20 +1646,22 @@ impl Canvas {
 
     fn trash(
         &mut self,
-        names: Vec<String>,
-        lines: Vec<String>,
+        doomed: Doomed,
         way: Option<Way>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lines = self.let_go(&names, &lines);
+        let lines = self.let_go(&doomed);
+        let (names, ids) = (doomed.cards, doomed.columns);
         for LineChange { from, to } in &lines {
             self.show_line(from.as_ref(), to.as_ref());
         }
+        self.forget_columns(&ids);
         let mut cards = Vec::new();
         for name in &names {
             self.selected.remove(name);
             let index = self.index_of(name);
+            self.forget_card(name);
             cards.push(index.map(|index| self.cards.remove(index)));
         }
         let (root, folder, this) = (self.root.clone(), self.folder.clone(), cx.weak_entity());
@@ -1662,20 +1679,26 @@ impl Canvas {
                 let removed = board::trash(&root, &path, &name);
                 (name, removed)
             };
-            let trashed = names.into_iter().map(trash).collect::<Vec<_>>();
-            (trashed, loosened)
+            let cards = names.into_iter().map(trash).collect();
+            let (columns, left) = delete_columns(&board, ids);
+            Trashing {
+                loosened,
+                cards,
+                columns,
+                left,
+            }
         };
-        let done = move |(trashed, loosened): Trashing, window: &mut Window, cx: &mut App| {
+        let done = move |trashed: Trashing, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
-                let mut back = lines;
-                if let Err(error) = loosened {
-                    this.refuse_lines(&back);
-                    back.clear();
+                let mut lines = lines;
+                if let Err(error) = trashed.loosened {
+                    this.refuse_lines(&lines);
+                    lines.clear();
                     this.warn(format!("Couldn't change the lines: {error}"), cx);
                 }
-                let back = back.into_iter().map(LineChange::back).collect::<Vec<_>>();
+                let mut kept = Vec::new();
                 let mut gone = Vec::new();
-                for ((name, removed), card) in trashed.into_iter().zip(cards) {
+                for ((name, removed), card) in trashed.cards.into_iter().zip(cards) {
                     match removed {
                         Ok(removed) => {
                             cx.emit(TrashedCard(folder.join(&name)));
@@ -1688,12 +1711,23 @@ impl Canvas {
                         }
                         Err(error) => {
                             this.cards.extend(card);
+                            kept.push(name);
                             this.warn(format!("Couldn't move to trash: {error}"), cx);
                         }
                     }
                 }
+                if kept.is_empty() && !trashed.left.is_empty() {
+                    let problem = "A column was not deleted: another program changed it.";
+                    this.warn(problem.into(), cx);
+                }
+                this.take_back(&trashed.left, &kept);
+                let back = Changes {
+                    cards: Vec::new(),
+                    columns: trashed.columns,
+                    lines,
+                };
                 let has_step = !gone.is_empty() || !back.is_empty();
-                let step = has_step.then_some(Step::Restore(gone, back));
+                let step = has_step.then(|| Step::Restore(gone, back.back()));
                 this.finish(way, step, window, cx);
             });
         };
@@ -1705,7 +1739,7 @@ impl Canvas {
     fn bring_back(
         &mut self,
         gone: Vec<Gone>,
-        mut lines: Vec<LineChange>,
+        mut changes: Changes,
         way: Way,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1716,38 +1750,44 @@ impl Canvas {
                 let restored = board::undo_trash(&root, &gone.removed);
                 (gone, restored.map(|restored| restored.name))
             };
-            let restored: Vec<_> = gone.into_iter().rev().map(restore).collect();
-            for (Gone { name, .. }, restored) in &restored {
+            let mut result = Ok(());
+            changes.columns.retain(|column| {
+                let one = board::change(&folder, &[], std::slice::from_ref(column), &[]);
+                let is_done = one.is_ok();
+                result = mem::replace(&mut result, Ok(())).and(one);
+                is_done
+            });
+            let cards: Vec<_> = gone.into_iter().rev().map(restore).collect();
+            for (Gone { name, .. }, restored) in &cards {
                 if let Ok(new_name) = restored {
-                    lines
-                        .iter_mut()
-                        .for_each(|line| line.rename(name, new_name));
+                    let lines = changes.lines.iter_mut();
+                    lines.for_each(|line| line.rename(name, new_name));
                 }
             }
-            let joined = if board::change(&folder, &[], &[], &lines).is_ok() {
-                (lines, Ok(()))
-            } else {
-                let mut result = Ok(());
-                lines.retain(|line| {
+            if board::change(&folder, &[], &[], &changes.lines).is_err() {
+                changes.lines.retain(|line| {
                     let one = board::change(&folder, &[], &[], std::slice::from_ref(line));
                     let is_done = one.is_ok();
                     result = mem::replace(&mut result, Ok(())).and(one);
                     is_done
                 });
-                (lines, result)
-            };
-            (restored, joined, board::read(&folder))
+            }
+            Restoring {
+                cards,
+                changes,
+                result,
+                contents: board::open(&folder),
+            }
         };
-        let done = move |(restored, (lines, joined), cards): Restoring,
-                         window: &mut Window,
-                         cx: &mut App| {
+        let done = move |restored: Restoring, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
+                let Changes { columns, lines, .. } = restored.changes;
                 if this.drag.is_some() || this.is_occupied() {
                     this.drop_drag(window, cx);
                     this.stop_editing(window, cx);
                 }
                 let (mut names, mut spots) = (Vec::new(), HashMap::new());
-                for (Gone { name, spot, .. }, restored) in restored.into_iter().rev() {
+                for (Gone { name, spot, .. }, restored) in restored.cards.into_iter().rev() {
                     match restored {
                         Ok(new_name) => {
                             if new_name != name {
@@ -1767,20 +1807,36 @@ impl Canvas {
                         }
                     }
                 }
-                match cards {
-                    Ok(cards) => this.show_again(cards, &spots),
+                let columns: Vec<_> = columns.iter().map(|it| it.id().to_string()).collect();
+                match restored.contents {
+                    Ok(Contents {
+                        cards,
+                        columns: all,
+                        ..
+                    }) => {
+                        this.show_again(cards, &spots);
+                        let mut all = all;
+                        all.retain(|column| {
+                            columns.contains(&column.id) || this.column(&column.id).is_some()
+                        });
+                        this.take_back(&all, &names);
+                    }
                     Err(error) => this.warn(format!("Couldn't read the board: {error}"), cx),
                 }
                 for LineChange { from, to } in &lines {
                     this.show_line(from.as_ref(), to.as_ref());
                 }
-                if let Err(error) = joined {
-                    this.warn(format!("Couldn't restore a line: {error}"), cx);
+                if let Err(error) = restored.result {
+                    this.warn(format!("Couldn't restore a column or a line: {error}"), cx);
                 }
                 let deleted = lines.iter().filter(|line| line.from.is_none());
                 let deleted: Vec<_> = deleted.map(|line| line.id().to_string()).collect();
-                let has_step = !names.is_empty() || !deleted.is_empty();
-                let step = has_step.then_some(Step::Trash(names, deleted));
+                let has_step = !(names.is_empty() && columns.is_empty() && deleted.is_empty());
+                let step = has_step.then_some(Step::Trash(Doomed {
+                    cards: names,
+                    columns,
+                    lines: deleted,
+                }));
                 this.finish(Some(way), step, window, cx);
             });
         };
@@ -2707,6 +2763,25 @@ impl Canvas {
     }
 }
 
+fn delete_columns(folder: &Path, ids: Vec<String>) -> (Vec<ColumnChange>, Vec<Column>) {
+    let columns = board::open(folder).map(|contents| contents.columns);
+    let columns = columns.unwrap_or_default().into_iter();
+    let (mut gone, mut left) = (Vec::new(), Vec::new());
+    for column in columns.filter(|column| ids.contains(&column.id)) {
+        let change = ColumnChange {
+            from: Some(column.clone()),
+            to: None,
+        };
+        let is_empty = column.cards.is_empty();
+        if is_empty && board::change(folder, &[], std::slice::from_ref(&change), &[]).is_ok() {
+            gone.push(change);
+        } else {
+            left.push(column);
+        }
+    }
+    (gone, left)
+}
+
 fn cover_all(folder: &Path, names: Vec<String>, covers: &[CoverFile]) -> Covering {
     let cover = |name: String| {
         let board = folder.join(&name);
@@ -3045,6 +3120,7 @@ fn drop_offset(kind: Kind) -> (f64, f64) {
     match kind {
         Kind::Note => NOTE_DROP_OFFSET,
         Kind::Line => (LINE_HALF, LINE_HALF),
+        Kind::Column => columns::DROP_OFFSET,
         Kind::Board => BOARD_DROP_OFFSET,
         Kind::Swatch => SWATCH_DROP_OFFSET,
         Kind::Heading => HEADING_DROP_OFFSET,
@@ -3062,10 +3138,14 @@ pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
             .size(scaled(2.0 * LINE_HALF))
             .child(line.text_color(palette(cx).line));
     }
-    let card = Placed::new(draft(kind));
     let shade = palette(cx).shade.opacity(0.22);
     let shadow = vec![BoxShadow::new(px(0.), scaled(12.), shade).blur_radius(scaled(28.))];
     let (left, top) = drop_offset(kind);
+    if kind == Kind::Column {
+        let drawn = columns::draw_draft(zoom, cx).shadow(shadow);
+        return drawn.absolute().left(scaled(-left)).top(scaled(-top));
+    }
+    let card = Placed::new(draft(kind));
     let drawn = match &card.look {
         Some(look) => {
             let name = card.text.clone().into_any_element();
@@ -3080,7 +3160,7 @@ pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
 fn draft(kind: Kind) -> Card {
     let note = |text: &str| Content::Note(text.into());
     let (content, name, style) = match kind {
-        Kind::Note | Kind::Line => (note(""), "Note.md", None),
+        Kind::Note | Kind::Line | Kind::Column => (note(""), "Note.md", None),
         Kind::Board => (Content::Board(Board::default()), "Untitled", None),
         Kind::Swatch => (note("#A9CDF0"), "Color.md", Some(Style::Swatch)),
         Kind::Heading => (note("Heading"), "Heading.md", Some(Style::Heading)),

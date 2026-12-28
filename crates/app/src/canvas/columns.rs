@@ -16,6 +16,7 @@ use crate::history::{Changes, Moved, Seat};
 use crate::theme::{HEADING_FONT, Paper, palette};
 
 const WIDTH: f64 = 338.0;
+pub(super) const DROP_OFFSET: (f64, f64) = (WIDTH / 2.0, 30.0);
 const MIN_WIDTH: f64 = 200.0;
 const HEADER: f64 = 78.0;
 const FOOT: f64 = 100.0;
@@ -107,6 +108,23 @@ pub(super) fn stack(
         heights.insert(column.id.clone(), height);
     }
     heights
+}
+
+pub(super) fn draw_draft(zoom: f64, cx: &App) -> Div {
+    let scaled = |length: f64| px((length * zoom) as f32);
+    div()
+        .w(scaled(WIDTH))
+        .h(scaled(HEADER + FOOT))
+        .pt(scaled(TITLE_TOP))
+        .rounded(scaled(4.0))
+        .bg(cx.theme().background)
+        .text_center()
+        .font_family(HEADING_FONT)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(scaled(TITLE_SIZE))
+        .line_height(scaled(TITLE_HEIGHT))
+        .text_color(palette(cx).placeholder)
+        .child("Untitled")
 }
 
 pub(super) fn area_of(column: &Column, heights: &HashMap<String, f64>) -> Area {
@@ -270,7 +288,7 @@ impl Canvas {
         }
     }
 
-    fn column(&self, id: &str) -> Option<&Column> {
+    pub(super) fn column(&self, id: &str) -> Option<&Column> {
         self.columns.iter().find(|column| column.id == id)
     }
 
@@ -298,6 +316,54 @@ impl Canvas {
         let is_busy = self.editing.is_some() || self.naming.is_some() || self.titling.is_some();
         let action = self.drag.as_ref().map(|drag| &drag.action);
         is_busy || matches!(action, Some(Action::Move { .. } | Action::ResizeColumn(_)))
+    }
+
+    pub(super) fn add_column(&mut self, at: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let (left, top) = DROP_OFFSET;
+        let above = self.cards.last().map(|card| card.name.clone());
+        let column = Column::new(at.x - left, at.y - top, above);
+        let id = column.id.clone();
+        self.focus(window, cx);
+        let (from, to) = (None, Some(column));
+        self.put_back(vec![ColumnChange { from, to }].into(), None, window, cx);
+        self.select_only_column(id.clone());
+        self.start_titling(id, window, cx);
+    }
+
+    pub(super) fn forget_columns(&mut self, ids: &[String]) {
+        self.columns.retain(|column| !ids.contains(&column.id));
+        self.selected_columns.retain(|id| !ids.contains(id));
+    }
+
+    pub(super) fn forget_card(&mut self, name: &str) {
+        let index = self.index_of(name).and_then(|index| index.checked_sub(1));
+        let below = index.map(|index| self.cards[index].name.clone());
+        for column in &mut self.columns {
+            column.remove(name);
+            if column.above.as_deref() == Some(name) {
+                column.above = below.clone();
+            }
+        }
+    }
+
+    pub(super) fn take_back(&mut self, saved: &[Column], names: &[String]) {
+        for saved in saved {
+            let index = self.columns.iter().position(|it| it.id == saved.id);
+            let Some(index) = index else {
+                self.columns.push(saved.clone());
+                continue;
+            };
+            if saved.above.as_ref().is_some_and(|it| names.contains(it)) {
+                self.columns[index].above = saved.above.clone();
+            }
+            for (at, name) in saved.cards.iter().enumerate() {
+                let is_shown = self.columns.iter().any(|it| it.cards.contains(name));
+                if names.contains(name) && !is_shown {
+                    let cards = &mut self.columns[index].cards;
+                    cards.insert(at.min(cards.len()), name.clone());
+                }
+            }
+        }
     }
 
     pub(super) fn show_column(&mut self, from: Option<&Column>, to: Option<&Column>) {
@@ -724,6 +790,7 @@ mod tests {
     use super::*;
     use crate::images::Images;
     use crate::saver::Saver;
+    use crate::toolbar::Kind;
 
     const BOARD: &str = r##"{
   "cards": [
@@ -1126,6 +1193,81 @@ mod tests {
         drag((100.0, 80.0), (400.0, 10.0), cx);
         assert_eq!(listed(&dir)[0], ["B.md", "Gone.md", "Inside", "A.md"]);
         check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn the_column_tool_adds_one_and_asks_for_its_title(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let before = layout(&dir);
+        let spot = at(269.0, 430.0);
+        canvas.update_in(cx, |it, window, cx| {
+            it.create(Kind::Column, spot, window, cx)
+        });
+        settle(cx);
+        cx.simulate_input("New");
+        keys("enter", cx);
+        let made = layout(&dir)["columns"][2].clone();
+        assert_eq!(
+            (&made["title"], &made["above"]),
+            (&"New".into(), &"Inside".into())
+        );
+        assert_eq!((&made["x"], &made["y"]), (&100.into(), &400.into()));
+        check(&dir, &canvas, cx);
+        keys("secondary-z secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        keys("secondary-y secondary-y", cx);
+        assert_eq!(layout(&dir)["columns"][2], made);
+        check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_deleted_column_takes_its_cards_and_undo_brings_all_back(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let before = layout(&dir);
+        let trashed = || board::read_trash(dir.path()).unwrap().len();
+        click(400.0, 20.0, cx);
+        for key in ["delete", "secondary-y"] {
+            keys(key, cx);
+            assert_eq!(trashed(), 2);
+            assert_eq!(layout(&dir)["columns"].as_array().unwrap().len(), 1);
+            check(&dir, &canvas, cx);
+            keys("secondary-z", cx);
+            assert_eq!(trashed(), 0);
+            assert_eq!(layout(&dir), before);
+            assert_eq!(area(&canvas, "Inside", cx), [308.0, 130.0, 322.0, 92.0]);
+            let ids = canvas.read_with(cx, |it, _| {
+                it.columns.iter().map(|c| c.id.clone()).collect::<Vec<_>>()
+            });
+            assert_eq!(ids.len(), 2);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_deleted_card_goes_back_to_its_place_in_the_column(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let before = layout(&dir);
+        click(400.0, 100.0, cx);
+        keys("delete", cx);
+        assert_eq!(listed(&dir)[0], ["Gone.md", "Inside"]);
+        assert_eq!(area(&canvas, "Inside", cx)[1], 78.0);
+        check(&dir, &canvas, cx);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        assert_eq!(area(&canvas, "B.md", cx)[1], 78.0);
+        check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_column_with_a_new_card_from_outside_is_not_deleted(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        click(800.0, 20.0, cx);
+        let theirs = BOARD.replace(r#""cards": [] }"#, r#""cards": ["A.md"] }"#);
+        fs::write(dir.path().join("board.json"), theirs).unwrap();
+        keys("delete", cx);
+        assert_eq!(listed(&dir)[1], ["A.md"]);
+        let (ids, notice) = canvas.read_with(cx, |it, _| (it.columns.len(), it.notice()));
+        assert_eq!(ids, 2);
+        assert!(notice.unwrap().contains("another program"));
     }
 
     fn arrange_again(dir: &TempDir) -> Vec<Placed> {

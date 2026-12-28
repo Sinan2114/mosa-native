@@ -61,12 +61,13 @@ pub enum Kind {
     Note,
     Line,
     Board,
+    Column,
     Swatch,
     Heading,
 }
 
 impl Kind {
-    const FIRST: [Kind; 3] = [Kind::Note, Kind::Line, Kind::Board];
+    const FIRST: [Kind; 4] = [Kind::Note, Kind::Line, Kind::Board, Kind::Column];
     const MORE: [Kind; 2] = [Kind::Swatch, Kind::Heading];
 
     pub fn label(self) -> &'static str {
@@ -74,6 +75,7 @@ impl Kind {
             Kind::Note => "Note",
             Kind::Line => "Line",
             Kind::Board => "Board",
+            Kind::Column => "Column",
             Kind::Swatch => "Color",
             Kind::Heading => "Heading",
         }
@@ -689,6 +691,7 @@ fn draw_tool(
         Kind::Note => note_icon(lift, colors).into_any_element(),
         Kind::Line => line_icon(colors).into_any_element(),
         Kind::Board => board_icon(lift, colors).into_any_element(),
+        Kind::Column => column_icon(lift, colors).into_any_element(),
         Kind::Swatch => swatch_icon(lift, colors).into_any_element(),
         Kind::Heading => heading_icon(colors).into_any_element(),
     };
@@ -796,6 +799,36 @@ fn board_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
         .child(square(17., 8., 3.5, 0.25))
         .child(square(8., 17., 2., 0.75))
         .child(square(17., 17., 2., 0.5))
+}
+
+fn column_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
+    let strip = |top: f32, height: f32| {
+        div()
+            .absolute()
+            .left(px(3.))
+            .top(px(top))
+            .w(px(26.))
+            .h(px(height))
+            .bg(colors.tool_strip)
+    };
+    div()
+        .relative()
+        .size(px(32.))
+        .rounded(px(2.))
+        .bg(colors.tool_paper)
+        .shadow(shadows(lift, colors))
+        .child(
+            div()
+                .absolute()
+                .left(px(7.))
+                .top(px(4.))
+                .w(px(18.))
+                .h(px(1.5))
+                .rounded(px(0.75))
+                .bg(colors.text),
+        )
+        .child(strip(9., 9.5))
+        .child(strip(19.5, 9.5))
 }
 
 fn swatch_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {

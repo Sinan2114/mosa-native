@@ -78,6 +78,15 @@ impl From<Vec<Moved>> for Changes {
     }
 }
 
+impl From<Vec<String>> for Doomed {
+    fn from(cards: Vec<String>) -> Self {
+        Self {
+            cards,
+            ..Self::default()
+        }
+    }
+}
+
 impl From<Vec<ColumnChange>> for Changes {
     fn from(columns: Vec<ColumnChange>) -> Self {
         Self {
@@ -94,6 +103,13 @@ impl From<Vec<LineChange>> for Changes {
             ..Self::default()
         }
     }
+}
+
+#[derive(Default)]
+pub struct Doomed {
+    pub cards: Vec<String>,
+    pub columns: Vec<String>,
+    pub lines: Vec<String>,
 }
 
 pub struct Gone {
@@ -121,8 +137,8 @@ pub enum Step {
     Rename { from: String, to: String },
     Swatch(Dyed),
     Cover(Vec<Covered>),
-    Trash(Vec<String>, Vec<String>),
-    Restore(Vec<Gone>, Vec<LineChange>),
+    Trash(Doomed),
+    Restore(Vec<Gone>, Changes),
 }
 
 #[derive(Default)]
@@ -184,12 +200,10 @@ impl History {
         for step in self.steps(way).iter_mut().rev() {
             match step {
                 Step::Move(changes) => changes.rename(from, to),
-                Step::Trash(names, _) => names.iter_mut().for_each(follow),
+                Step::Trash(doomed) => doomed.cards.iter_mut().for_each(follow),
                 Step::Cover(covered) => covered.iter_mut().for_each(|it| follow(&mut it.name)),
                 Step::Swatch(dyed) => follow(&mut dyed.name),
-                Step::Restore(_, lines) => {
-                    lines.iter_mut().for_each(|line| line.rename(from, to));
-                }
+                Step::Restore(_, changes) => changes.rename(from, to),
                 Step::Rename { from: name, .. } => {
                     if name == from {
                         *name = to.into();

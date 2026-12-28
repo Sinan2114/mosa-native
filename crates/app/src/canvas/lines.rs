@@ -11,6 +11,7 @@ use super::{
     SELECTION_WIDTH, adds_to_selection,
 };
 use crate::geometry::{Area, Spot};
+use crate::history::Doomed;
 use crate::lines::{Curve, Path, Shape, Stroke, bend_through};
 use crate::theme::{Paper, palette};
 use crate::toolbar::{CardTools, LineEdit, LineTools};
@@ -499,14 +500,14 @@ impl Canvas {
         }
     }
 
-    pub(super) fn let_go(&self, names: &[String], deleted: &[String]) -> Vec<LineChange> {
+    pub(super) fn let_go(&self, doomed: &Doomed) -> Vec<LineChange> {
         let is_gone = |end: &End| {
-            end.card()
-                .is_some_and(|card| names.iter().any(|it| it == card))
+            let mut names = doomed.cards.iter();
+            end.card().is_some_and(|card| names.any(|it| it == card))
         };
         let change = |line: &Line| {
             let from = Some(line.clone());
-            if deleted.contains(&line.id) {
+            if doomed.lines.contains(&line.id) {
                 return Some(LineChange { from, to: None });
             }
             let hits = line.ends().map(is_gone);
