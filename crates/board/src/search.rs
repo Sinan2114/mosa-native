@@ -1,0 +1,307 @@
+use std::collections::HashMap;
+use std::fs;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::SystemTime;
+
+use regex::Regex;
+use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
+
+use crate::column::Names;
+use crate::image::read_title;
+use crate::{
+    Cover, Layout, Link, entry_name, is_card, is_image, is_link, normalized, read_color, read_cover,
+};
+
+const SHORTEST: usize = 2;
+const BEFORE: usize = 40;
+const AFTER: usize = 90;
+
+static STYLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(\\?)<(?:span style="color: ?#[0-9a-f]{6};?"|mark style="background: ?#[0-9a-f]{6};?"|/(?:span|mark)|/?(?:strong|em))>"#).unwrap()
+});
+static MARKDOWN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"- \[[ xX]\] |[#*_`>\[\]]").unwrap());
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    Card(String),
+    Column(String),
+    Line(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Note,
+    Board,
+    Image,
+    Link,
+    File,
+    Column,
+    Line,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Marked {
+    pub text: String,
+    pub marks: Vec<Range<usize>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub place: Place,
+    pub kind: Kind,
+    pub label: Marked,
+    pub around: Option<Marked>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct About {
+    pub path: Vec<String>,
+    pub color: Option<u32>,
+    pub cover: Option<Cover>,
+    pub boards: usize,
+    pub cards: usize,
+    pub modified: Option<SystemTime>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub about: About,
+    pub hits: Vec<Hit>,
+}
+
+struct Text {
+    shown: String,
+    folded: String,
+}
+
+struct Entry {
+    place: Place,
+    kind: Kind,
+    label: Text,
+    body: Option<Text>,
+}
+
+#[derive(Default)]
+pub struct Texts {
+    boards: Vec<(About, Vec<Entry>)>,
+}
+
+impl Text {
+    fn new(shown: String) -> Self {
+        let folded = fold(&shown).0;
+        Self { shown, folded }
+    }
+
+    fn mark(&self, wanted: &str) -> Marked {
+        Marked {
+            marks: find(&self.shown, wanted),
+            text: self.shown.clone(),
+        }
+    }
+
+    fn around(&self, wanted: &str) -> Option<Marked> {
+        if wanted.is_empty() || !self.folded.contains(wanted) {
+            return None;
+        }
+        let at = find(&self.shown, wanted).first()?.start;
+        let (before, after) = self.shown.split_at(at);
+        let start = before.char_indices().rev().take(BEFORE).last();
+        let start = start.map_or(at, |(start, _)| start);
+        let end = after.char_indices().nth(AFTER);
+        let end = end.map_or(self.shown.len(), |(end, _)| at + end);
+        let dots = |is_cut| if is_cut { "…" } else { "" };
+        let text = [
+            dots(start > 0),
+            &self.shown[start..end],
+            dots(end < self.shown.len()),
+        ]
+        .concat();
+        Some(Marked {
+            marks: find(&text, wanted),
+            text,
+        })
+    }
+}
+
+impl Texts {
+    pub fn read(root: &Path) -> Self {
+        let mut texts = Self::default();
+        texts.read_board(root, About::default());
+        texts
+    }
+
+    fn read_board(&mut self, dir: &Path, mut about: About) {
+        let Ok(files) = fs::read_dir(dir) else {
+            return;
+        };
+        let layout = Layout::read(dir).unwrap_or_default();
+        let mut files: Vec<_> = files
+            .flatten()
+            .map(|file| (file.file_name().to_string_lossy().into_owned(), file))
+            .filter(|(name, _)| is_card(name))
+            .collect();
+        files.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut saved = HashMap::new();
+        for card in layout.cards() {
+            if let Some(name) = entry_name(card) {
+                saved.entry(name).or_insert(card);
+            }
+        }
+        let (mut entries, mut inside) = (Vec::new(), Vec::new());
+        let mut names = Names::new();
+        for (name, file) in files {
+            let id = normalized(&name);
+            let card = saved.get(&id).copied();
+            let path = file.path();
+            let modified = file.metadata().and_then(|file| file.modified()).ok();
+            about.modified = about.modified.max(modified);
+            if path.is_dir() {
+                about.boards += 1;
+                if file.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    let board = About {
+                        path: [&about.path[..], std::slice::from_ref(&name)].concat(),
+                        color: card.and_then(read_color),
+                        ..About::default()
+                    };
+                    inside.push((path.clone(), board));
+                }
+            } else {
+                about.cards += 1;
+            }
+            entries.push(read_card(path, &name, card));
+            names.insert(id, name);
+        }
+        let columns = layout.columns(&names).into_iter();
+        entries.extend(columns.filter_map(|column| {
+            Entry::written(Place::Column(column.id), Kind::Column, &column.title)
+        }));
+        let lines = layout.lines(&names).into_iter();
+        entries.extend(
+            lines.filter_map(|line| Entry::written(Place::Line(line.id), Kind::Line, &line.label?)),
+        );
+        if !about.path.is_empty() {
+            about.cover = read_cover(dir);
+        }
+        self.boards.push((about, entries));
+        for (dir, about) in inside {
+            self.read_board(&dir, about);
+        }
+    }
+
+    pub fn search(&self, typed: &str) -> Vec<Group> {
+        let wanted = fold(typed.trim()).0;
+        if wanted.chars().count() < SHORTEST {
+            return Vec::new();
+        }
+        let in_body = fold(&plain(typed)).0;
+        let groups = self.boards.iter().map(|(about, entries)| Group {
+            about: about.clone(),
+            hits: entries
+                .iter()
+                .filter_map(|entry| entry.find(&wanted, &in_body))
+                .collect(),
+        });
+        groups.filter(|group| !group.hits.is_empty()).collect()
+    }
+
+    pub fn boards(&self) -> impl Iterator<Item = &About> {
+        self.boards.iter().map(|(about, _)| about)
+    }
+}
+
+impl Entry {
+    fn written(place: Place, kind: Kind, text: &str) -> Option<Self> {
+        let text = one_line(text);
+        (!text.is_empty()).then(|| Self {
+            place,
+            kind,
+            label: Text::new(text),
+            body: None,
+        })
+    }
+
+    fn find(&self, wanted: &str, in_body: &str) -> Option<Hit> {
+        let around = self.body.as_ref().and_then(|body| body.around(in_body));
+        (around.is_some() || self.label.folded.contains(wanted)).then(|| Hit {
+            place: self.place.clone(),
+            kind: self.kind,
+            label: self.label.mark(wanted),
+            around,
+        })
+    }
+}
+
+fn read_card(path: PathBuf, name: &str, card: Option<&Value>) -> Entry {
+    let read = || {
+        let bytes = fs::read(&path).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let (kind, body) = if path.is_dir() {
+        (Kind::Board, None)
+    } else if is_image(name) {
+        (Kind::Image, card.and_then(read_title))
+    } else if is_link(name) {
+        let link = Link::read(&read());
+        let parts = [link.title, link.description, link.url];
+        let parts: Vec<_> = parts.into_iter().flatten().collect();
+        (Kind::Link, Some(parts.join(" · ")))
+    } else if name.to_lowercase().ends_with(".md") {
+        (Kind::Note, Some(plain(&read())))
+    } else {
+        (Kind::File, None)
+    };
+    let stem = Path::new(name).file_stem().filter(|_| kind != Kind::Board);
+    let label = stem.map_or(name.into(), |stem| stem.to_string_lossy());
+    Entry {
+        place: Place::Card(name.into()),
+        kind,
+        label: Text::new(label.into()),
+        body: body
+            .map(|body| one_line(&body))
+            .filter(|body| !body.is_empty())
+            .map(Text::new),
+    }
+}
+
+fn plain(text: &str) -> String {
+    let text = text.trim_start_matches('\u{feff}');
+    let text = STYLE.replace_all(text, |tag: &regex::Captures| {
+        if tag[1].is_empty() { "" } else { &tag[0] }.to_string()
+    });
+    one_line(&MARKDOWN.replace_all(&text, ""))
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn fold(text: &str) -> (String, Vec<usize>) {
+    let (mut folded, mut starts) = (String::new(), Vec::new());
+    for (start, letter) in text.char_indices() {
+        let letters = letter.to_lowercase().nfd();
+        folded.extend(letters.filter(|letter| !is_combining_mark(*letter)));
+        starts.resize(folded.len(), start);
+    }
+    starts.push(text.len());
+    (folded, starts)
+}
+
+fn find(text: &str, wanted: &str) -> Vec<Range<usize>> {
+    let (folded, starts) = fold(text);
+    let (mut found, mut from) = (Vec::new(), 0);
+    if wanted.is_empty() {
+        return found;
+    }
+    while let Some(at) = folded.get(from..).and_then(|rest| rest.find(wanted)) {
+        let (first, last) = (from + at, from + at + wanted.len() - 1);
+        let is_after = |start: &usize| *start > starts[last];
+        from = last + starts[last..].iter().position(is_after).unwrap_or(1);
+        found.push(starts[first]..starts[from]);
+    }
+    found
+}

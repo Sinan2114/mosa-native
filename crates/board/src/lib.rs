@@ -7,6 +7,7 @@ mod image;
 mod line;
 mod link;
 mod references;
+pub mod search;
 mod style;
 mod synced;
 mod trash;
@@ -502,7 +503,7 @@ fn rename_ends(line: &mut Value, from: &str, to: &str) {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Layout {
     root: Map<String, Value>,
     ends_with_newline: bool,
