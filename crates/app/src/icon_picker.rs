@@ -19,10 +19,13 @@ const MOST_FOUND: usize = 96;
 pub struct Choice {
     pub name: String,
     pub icon: Option<String>,
+    pub has_cover: bool,
 }
 
 pub enum IconEvent {
     Pick(String),
+    Upload,
+    RemoveCover,
     Close,
 }
 
@@ -30,15 +33,17 @@ pub enum IconEvent {
 enum Tab {
     Recommended,
     Letters,
+    Upload,
 }
 
 impl Tab {
-    const ALL: [Tab; 2] = [Tab::Recommended, Tab::Letters];
+    const ALL: [Tab; 3] = [Tab::Recommended, Tab::Letters, Tab::Upload];
 
     fn label(self) -> &'static str {
         match self {
             Tab::Recommended => "Recommended",
             Tab::Letters => "Letters & numbers",
+            Tab::Upload => "Upload an image",
         }
     }
 }
@@ -108,6 +113,7 @@ impl IconPicker {
                     icons
                 }
                 Tab::Letters => icons::all_letters().collect(),
+                Tab::Upload => Vec::new(),
             }
         };
         let with_glyph = |icon: String| {
@@ -203,6 +209,50 @@ impl IconPicker {
             .child(glyph.draw(px(24.), colors.text))
     }
 
+    fn render_upload(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let action = |label: &'static str, icon: &'static str, event: fn() -> IconEvent| {
+            let (colors, hover) = (palette(cx), cx.theme().accent);
+            div()
+                .id(label)
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(transparent_black())
+                .focus_visible(move |button| button.border_color(colors.focus))
+                .cursor_pointer()
+                .hover(move |button| button.bg(hover))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(colors.muted)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event())))
+                .child(Icon::default().path(icon).size(px(16.)))
+                .child(label)
+        };
+        let remove = self.choice.has_cover.then(|| {
+            action("Remove image", "icons/image-off.svg", || {
+                IconEvent::RemoveCover
+            })
+        });
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(4.))
+            .child(action("Upload image", "icons/image-up.svg", || {
+                IconEvent::Upload
+            }))
+            .children(remove)
+    }
+
     fn render_icons(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let shown = self.shown.iter();
         let cells = shown.map(|(icon, glyph)| self.render_icon(icon, glyph, cx));
@@ -237,6 +287,11 @@ impl IconPicker {
 impl Render for IconPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = Tab::ALL.map(|tab| self.render_tab(tab, cx));
+        let content = if self.tab == Tab::Upload && !self.is_searching(cx) {
+            self.render_upload(cx).into_any_element()
+        } else {
+            self.render_icons(cx).into_any_element()
+        };
         let glass = Icon::new(IconName::Search)
             .size(px(16.))
             .text_color(palette(cx).subtle);
@@ -272,7 +327,7 @@ impl Render for IconPicker {
                             .w(px(144.))
                             .children(tabs),
                     )
-                    .child(self.render_icons(cx)),
+                    .child(content),
             )
             .child(field)
     }

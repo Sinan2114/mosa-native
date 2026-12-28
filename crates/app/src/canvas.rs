@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use board::{
-    Board, Card, Content, Cover, Edit, Error, Height, Image, Move, Place, Removed, Style, Trashed,
+    Board, Card, Content, Cover, CoverFile, Edit, Error, Height, Image, Move, Place, Removed,
+    Style, Trashed,
 };
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
@@ -17,7 +18,7 @@ use crate::boards::is_missing;
 use crate::editor::Editor;
 use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot, reading_order};
-use crate::history::{Dyed, Gone, History, Moved, Seat, Step, Way};
+use crate::history::{Covered, Dyed, Gone, History, Moved, Seat, Step, Way};
 use crate::icon_picker::Choice;
 use crate::icons::Glyph;
 use crate::images::{self, Images, Picture, Want};
@@ -303,6 +304,8 @@ pub struct RenamedBoard {
     pub after: PathBuf,
 }
 
+type Covering = Vec<(Covered, Result<Option<Cover>, Error>)>;
+
 type Restoring = (Vec<(Gone, Result<String, Error>)>, Result<Vec<Card>, Error>);
 
 enum Source {
@@ -547,14 +550,87 @@ impl Canvas {
         are_boards.then(|| Choice {
             name: first.name.clone(),
             icon: first.place.icon.clone().filter(|_| is_same),
+            has_cover: self.selected_cards().any(|card| {
+                let look = card.look.as_ref();
+                look.is_some_and(|look| look.cover.is_some())
+            }),
         })
     }
 
     pub fn change_icon(&mut self, icon: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let boards = self.selected_cards().filter(|card| card.look.is_some());
-        let names = boards.map(|card| card.name.clone()).collect();
+        let names = self.selected_boards();
         let change = |place: &mut Place| place.icon = Some(icon.into());
         self.change(names, change, window, cx);
+    }
+
+    pub fn selected_boards(&self) -> Vec<String> {
+        let boards = self.selected_cards().filter(|card| card.look.is_some());
+        boards.map(|card| card.name.clone()).collect()
+    }
+
+    pub fn choose_cover(
+        &mut self,
+        names: Vec<String>,
+        picked: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let work = move |folder: &Path| {
+            let cover = board::load_cover(&picked)
+                .map_err(|error| format!("{} can't be a cover: {error}", file_name(&picked)))?;
+            Ok(cover_all(folder, names, &[cover]))
+        };
+        self.cover(work, None, window, cx);
+    }
+
+    pub fn remove_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_editing(window, cx);
+        self.focus(window, cx);
+        let names = self.selected_boards();
+        let work = move |folder: &Path| Ok(cover_all(folder, names, &[]));
+        self.cover(work, None, window, cx);
+    }
+
+    fn cover(
+        &mut self,
+        work: impl FnOnce(&Path) -> Result<Covering, String> + Send + 'static,
+        way: Option<Way>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (folder, this) = (self.folder.clone(), cx.weak_entity());
+        let work = move || work(&folder);
+        let done = move |covered: Result<Covering, String>, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let mut back = Vec::new();
+                let covered = covered.unwrap_or_else(|problem| {
+                    this.warn(problem, cx);
+                    Vec::new()
+                });
+                for (Covered { name, from, to }, result) in covered {
+                    match result {
+                        Ok(cover) => {
+                            let card = this.cards.iter_mut().find(|card| card.name == name);
+                            if let Some(look) = card.and_then(|card| card.look.as_mut()) {
+                                look.cover = cover;
+                            }
+                            if from != to {
+                                let (from, to) = (to, from);
+                                back.push(Covered { name, from, to });
+                            }
+                        }
+                        Err(error) => {
+                            this.warn(format!("Couldn't change the cover of {name}: {error}"), cx);
+                        }
+                    }
+                }
+                let step = (!back.is_empty()).then_some(Step::Cover(back));
+                this.finish(way, step, window, cx);
+            });
+        };
+        self.history.start();
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
     }
 
     fn conversion(&self) -> Option<Convert> {
@@ -1113,6 +1189,9 @@ impl Canvas {
             Step::Move(moved) => self.put_back(moved, Some(way), window, cx),
             Step::Rename { from, to } => self.send_name(from, to, Some(way), window, cx),
             Step::Swatch(dyed) => self.dye(dyed, Some(way), window, cx),
+            Step::Cover(covered) => {
+                self.cover(|it| Ok(cover_back(it, covered)), Some(way), window, cx)
+            }
             Step::Trash(names) if self.has_conflict(&names, cx) => {
                 self.history.keep(way, Step::Trash(names));
             }
@@ -2221,6 +2300,30 @@ impl Canvas {
             )
             .into_any_element()
     }
+}
+
+fn cover_all(folder: &Path, names: Vec<String>, covers: &[CoverFile]) -> Covering {
+    let cover = |name: String| {
+        let board = folder.join(&name);
+        let before = board::change_cover(&board, None, covers);
+        let (from, result) = match before {
+            Ok(before) => (before, Ok(board::read_cover(&board))),
+            Err(error) => (Vec::new(), Err(error)),
+        };
+        let to = covers.to_vec();
+        (Covered { name, from, to }, result)
+    };
+    names.into_iter().map(cover).collect()
+}
+
+fn cover_back(folder: &Path, covered: Vec<Covered>) -> Covering {
+    let cover = |it: Covered| {
+        let board = folder.join(&it.name);
+        let result = board::change_cover(&board, Some(&it.from), &it.to);
+        let result = result.map(|_| board::read_cover(&board));
+        (it, result)
+    };
+    covered.into_iter().map(cover).collect()
 }
 
 fn file_name(file: &Path) -> String {

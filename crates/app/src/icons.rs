@@ -47,6 +47,8 @@ gpui_kit::assets::icon_assets!(
         Ban,
         Crop,
         Heading,
+        ImageOff,
+        ImageUp,
         RotateCcwSquare,
         SquareCenterlineDashedHorizontal,
         SquareCenterlineDashedVertical,

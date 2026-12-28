@@ -437,6 +437,10 @@ impl Boards {
                 IconEvent::Pick(icon) => {
                     canvas.update(cx, |canvas, cx| canvas.change_icon(icon, window, cx));
                 }
+                IconEvent::Upload => this.choose_cover(window, cx),
+                IconEvent::RemoveCover => {
+                    canvas.update(cx, |canvas, cx| canvas.remove_cover(window, cx));
+                }
                 IconEvent::Close => {
                     this.open = None;
                     this.focus_page(window, cx);
@@ -612,6 +616,33 @@ impl Boards {
             let answer = answer.await;
             let _ = canvas.update_in(cx, |canvas, window, cx| match answer {
                 Ok(Ok(Some(files))) => canvas.add_files(files, canvas.center(), window, cx),
+                Ok(Err(error)) => canvas.warn(format!("Could not choose an image: {error}"), cx),
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    fn choose_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let names = canvas.read(cx).selected_boards();
+        let canvas = canvas.downgrade();
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Upload".into()),
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let answer = answer.await;
+            let _ = canvas.update_in(cx, |canvas, window, cx| match answer {
+                Ok(Ok(Some(mut files))) => {
+                    if let Some(file) = files.pop() {
+                        canvas.choose_cover(names, file, window, cx);
+                    }
+                }
                 Ok(Err(error)) => canvas.warn(format!("Could not choose an image: {error}"), cx),
                 _ => {}
             });
@@ -2320,6 +2351,54 @@ mod tests {
             keys("secondary-y", cx);
         }
         assert_eq!(look_of_menu(&dir), after);
+    }
+
+    #[gpui_kit::test]
+    fn a_cover_is_set_removed_and_undone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let outside = tempfile::tempdir().unwrap();
+        let photo = outside.path().join("Photo.PNG");
+        image::RgbImage::new(90, 30).save(&photo).unwrap();
+        let cover = || match menu(&dir).content {
+            board::Content::Board(board) => board.cover.map(|cover| cover.file),
+            _ => None,
+        };
+        let png = Some(".portada.png".to_string());
+        let pick = |file: PathBuf, cx: &mut VisualTestContext| {
+            use_tool("Icon", cx);
+            press("Upload an image", cx);
+            press("Upload image", cx);
+            cx.simulate_path_prompt_response(|_| Some(vec![file]));
+            settle(cx);
+        };
+        select(&boards, &["Menu"], cx);
+        pick(photo.clone(), cx);
+        assert_eq!(cover(), png);
+        assert!(has_tool("Remove image", cx));
+        use_tool("Icon", cx);
+
+        let text = outside.path().join("Text.png");
+        fs::write(&text, "text").unwrap();
+        pick(text, cx);
+        assert_eq!(cover(), png);
+
+        press("Remove image", cx);
+        assert_eq!(cover(), None);
+        assert!(!has_tool("Remove image", cx));
+        keys("secondary-z", cx);
+        assert_eq!(cover(), png);
+        let saved = fs::read(dir.path().join("Menu/.portada.png")).unwrap();
+        assert_eq!(saved, fs::read(&photo).unwrap());
+        keys("secondary-z", cx);
+        assert_eq!(cover(), None);
+        keys("secondary-y", cx);
+        assert_eq!(cover(), png);
+
+        fs::write(dir.path().join("Menu/.portada.png"), "theirs").unwrap();
+        keys("secondary-z", cx);
+        let left = fs::read(dir.path().join("Menu/.portada.png")).unwrap();
+        assert_eq!(left, b"theirs");
+        assert!(fs::exists(&photo).unwrap());
     }
 
     #[gpui_kit::test]
