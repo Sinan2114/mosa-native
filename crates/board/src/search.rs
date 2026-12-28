@@ -12,7 +12,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 use crate::column::Names;
-use crate::image::read_title;
+use crate::image::read_text;
 use crate::tags::{read_tags, tag_key};
 use crate::{
     Cover, Layout, Link, entry_name, is_card, is_image, is_link, normalized, read_color,
@@ -61,6 +61,7 @@ pub struct Hit {
     pub label: Marked,
     pub around: Option<Marked>,
     pub tags: Vec<String>,
+    pub comment: Option<Marked>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -90,6 +91,7 @@ struct Entry {
     label: Text,
     body: Option<Text>,
     tags: Vec<String>,
+    comment: Option<Text>,
 }
 
 #[derive(Default)]
@@ -136,9 +138,14 @@ impl Text {
 
 impl Texts {
     pub fn read(root: &Path) -> Self {
+        let mut texts = Self::read_names(root);
+        texts.read_files(root);
+        texts
+    }
+
+    pub fn read_names(root: &Path) -> Self {
         let mut texts = Self::default();
         texts.read_board(root, About::default());
-        texts.read_files(root);
         texts
     }
 
@@ -213,6 +220,7 @@ impl Texts {
             label: Text::new(one_line(&column.title)),
             body: None,
             tags: column.tags,
+            comment: column.comment.map(Text::new),
         }));
         let lines = layout.lines(&names).into_iter();
         entries.extend(
@@ -238,6 +246,15 @@ impl Texts {
         self.groups(|entries| {
             let tagged = entries.iter().filter(has_it);
             tagged.map(Entry::with_start).collect()
+        })
+    }
+
+    pub fn commented(&self, typed: &str) -> Vec<Group> {
+        let wanted = fold(typed.trim()).0;
+        self.groups(|entries| {
+            let hits = entries.iter();
+            hits.filter_map(|entry| entry.with_comment(&wanted))
+                .collect()
         })
     }
 
@@ -292,7 +309,22 @@ impl Entry {
             label: self.label(""),
             around: self.body.as_ref().map(start).map(plain),
             tags: Vec::new(),
+            comment: None,
         }
+    }
+
+    fn with_comment(&self, wanted: &str) -> Option<Hit> {
+        let comment = self.comment.as_ref()?;
+        let mut texts = [comment, &self.label].into_iter();
+        let is_found = texts.any(|text| text.folded.contains(wanted));
+        is_found.then(|| Hit {
+            place: self.place.clone(),
+            kind: self.kind,
+            label: self.label(wanted),
+            around: None,
+            tags: Vec::new(),
+            comment: Some(comment.mark(wanted)),
+        })
     }
 
     fn written(place: Place, kind: Kind, text: &str) -> Option<Self> {
@@ -303,6 +335,7 @@ impl Entry {
             label: Text::new(text),
             body: None,
             tags: Vec::new(),
+            comment: None,
         })
     }
 
@@ -317,6 +350,7 @@ impl Entry {
             label: self.label(wanted),
             around,
             tags,
+            comment: None,
         })
     }
 }
@@ -339,7 +373,9 @@ fn read_card(path: &Path, name: &str, card: Option<&Value>) -> Entry {
     };
     let stem = Path::new(name).file_stem().filter(|_| kind != Kind::Board);
     let label = stem.map_or(name.into(), |stem| stem.to_string_lossy());
-    let title = card.and_then(read_title).filter(|_| kind == Kind::Image);
+    let title = card
+        .and_then(|card| read_text(card, "title"))
+        .filter(|_| kind == Kind::Image);
     Entry {
         place: Place::Card(name.into()),
         kind,
@@ -348,6 +384,9 @@ fn read_card(path: &Path, name: &str, card: Option<&Value>) -> Entry {
         tags: card
             .filter(|_| takes_tags(name))
             .map_or_else(Vec::new, read_tags),
+        comment: card
+            .and_then(|card| read_text(card, "comment"))
+            .map(Text::new),
     }
 }
 

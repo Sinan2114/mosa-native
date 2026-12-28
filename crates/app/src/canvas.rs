@@ -1,5 +1,6 @@
 mod caption;
 mod columns;
+mod comments;
 mod files;
 mod lines;
 mod link_form;
@@ -25,6 +26,7 @@ use gpui_kit::*;
 
 use self::caption::{Captioning, draw_caption};
 use self::columns::{Gap, Layer, Slot, Titling, area_of, stack};
+use self::comments::{Commenting, Reading};
 use self::files::{FILE_HEIGHT, draw_file, draw_link, guessed_link_height, paper_box};
 use self::lines::{Labeling, LineDrag, Target};
 use self::link_form::LinkForm;
@@ -369,6 +371,8 @@ pub struct OpenSwatch(pub String);
 
 pub struct OpenTags;
 
+pub struct Commented;
+
 pub struct Released;
 
 pub struct TrashedCard(pub PathBuf);
@@ -536,6 +540,8 @@ pub struct Canvas {
     selected: HashSet<String>,
     naming: Option<Naming>,
     captioning: Option<Captioning>,
+    commenting: Option<Commenting>,
+    reading: Option<Reading>,
     link_form: Option<LinkForm>,
     may_name: bool,
     naming_soon: Option<Task<()>>,
@@ -601,6 +607,8 @@ impl Canvas {
             selected: HashSet::new(),
             naming: None,
             captioning: None,
+            commenting: None,
+            reading: None,
             link_form: None,
             may_name: false,
             naming_soon: None,
@@ -801,7 +809,8 @@ impl Canvas {
         let look = look.filter(|_| self.board_choice().is_some());
         let board_icon = look.map(|look| look.glyph.clone());
         let takes_tags = !self.chosen_tags().is_empty();
-        (takes_color || convert.is_some() || takes_tags).then(|| CardTools {
+        let takes_comment = self.takes_comment();
+        (takes_color || convert.is_some() || takes_tags || takes_comment).then(|| CardTools {
             line: None,
             locks_columns: self.locks_columns(),
             takes_color,
@@ -813,6 +822,7 @@ impl Canvas {
             can_edit_image: self.selected_image(cx).is_some(),
             loops: self.selected_loop(),
             takes_tags,
+            takes_comment,
         })
     }
 
@@ -1279,6 +1289,7 @@ impl Canvas {
             .retain(|id| self.columns.iter().any(|column| column.id == *id));
         self.selected_lines
             .retain(|id| self.lines.iter().any(|line| line.id == *id));
+        self.forget_lost_comment();
         self.follow_cursor();
         cx.notify();
     }
@@ -1357,6 +1368,7 @@ impl Canvas {
             || self.opening.is_some()
             || self.naming.is_some()
             || self.captioning.is_some()
+            || self.commenting.is_some()
             || self.labeling.is_some()
             || self.titling.is_some()
             || self.link_form.is_some()
@@ -1636,7 +1648,12 @@ impl Canvas {
         let done = move |result: Result<(), Error>, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
                 let step = match result {
-                    Ok(()) => Some(Step::Move(changes.back())),
+                    Ok(()) => {
+                        if changes.has_comments() {
+                            cx.emit(Commented);
+                        }
+                        Some(Step::Move(changes.back()))
+                    }
                     Err(error) => {
                         this.refuse(&changes.cards);
                         this.refuse_columns(&changes.columns);
@@ -2308,6 +2325,8 @@ impl Canvas {
             self.focus.focus(window, cx);
         }
         self.stop_captioning(window, cx);
+        self.stop_commenting(window, cx);
+        self.reading = None;
         self.stop_labeling(window, cx);
         self.stop_titling(window, cx);
         if let Some(Editing { index, editor, .. }) = self.editing.take() {
@@ -2880,6 +2899,12 @@ impl Canvas {
                 &card.place.tags,
                 cx,
             ))
+            .children(self.render_bubble(
+                search::Place::Card(card.name.clone()),
+                card.comment_bubble(),
+                card.place.comment.as_ref(),
+                cx,
+            ))
             .child(measure.absolute().size_full())
             .absolute()
             .left(px(at.x as f32))
@@ -3339,6 +3364,7 @@ impl Preview {
             color: card.color,
             style: card.style,
             tags: Vec::new(),
+            comment: None,
         }))
     }
 
@@ -3428,6 +3454,7 @@ fn draft(kind: Kind) -> Card {
         color: None,
         style,
         tags: Vec::new(),
+        comment: None,
     }
 }
 
@@ -3470,6 +3497,7 @@ impl EventEmitter<OpenBoard> for Canvas {}
 impl EventEmitter<OpenImage> for Canvas {}
 impl EventEmitter<OpenSwatch> for Canvas {}
 impl EventEmitter<OpenTags> for Canvas {}
+impl EventEmitter<Commented> for Canvas {}
 impl EventEmitter<Released> for Canvas {}
 impl EventEmitter<RenamedBoard> for Canvas {}
 impl EventEmitter<TrashedCard> for Canvas {}
@@ -3494,6 +3522,8 @@ impl Canvas {
         let at = self.view.to_screen(card.spot);
         let (x, y) = if card.look.is_some() {
             (72., 40.)
+        } else if card.place.comment.is_some() {
+            (30., 10.)
         } else {
             (10., 10.)
         };
@@ -3599,6 +3629,7 @@ mod tests {
             color: None,
             style: None,
             tags: Vec::new(),
+            comment: None,
         }
     }
 

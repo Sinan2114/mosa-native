@@ -10,7 +10,7 @@ account, no database, no cloud.
 
 > **Status:** early. You can open a board and the boards inside it, move, resize, create
 > and delete cards, add images, GIFs, links and any other file, play audio, see images large, edit notes, use colors
-> and headings, stack cards in columns, join them with lines, tag them, and give boards an icon or a cover.
+> and headings, stack cards in columns, join them with lines, tag them, comment on them, and give boards an icon or a cover.
 
 ## Download
 
@@ -139,12 +139,15 @@ On a board:
 | Select cards, click **Color**    | Changes their color, or takes it off        |
 | Select cards, click **Tags**     | Adds, creates or takes off their tags       |
 | Point at the tags of a card      | Shows their names. A click changes them     |
+| Select a card, click **Comment** | Writes a comment about it, or changes it    |
+| Point at the bubble of a card    | Shows its comment. A click edits it         |
 | Select a column, click the dots  | Locks its position, or unlocks it           |
 | Select boards, click **Icon**    | Changes their icon, or gives them a cover   |
 | Select notes, click the dots     | Turns them into headings, and back          |
 | Select an image, click **Edit**  | Opens it to crop, rotate or flip it         |
 | `Ctrl` + `K`, or the magnifier   | Searches all the boards                     |
 | Click the tag at the top         | Lists the tags and their cards              |
+| Click the bubble at the top      | Lists the comments of all the boards        |
 | Click a name in the path         | Goes back to that board                     |
 | `Ctrl` + `O`, or the folder icon | Opens another project                       |
 | `Enter`, while naming a board    | Keeps the new name. `Escape` discards it    |
@@ -195,12 +198,18 @@ brings it back. If the `board.json` of a board can't be read, nothing is changed
 Accents and capital letters do not make two tags different. Names and colors are kept in `.tags.json`, in the
 folder of the project, and a tag that another program writes in a `board.json` joins the list by itself.
 
+A comment keeps a doubt or a reminder about a card or a column out of its text. There is one for each,
+in plain text. `Ctrl` + `Enter` or a click outside saves it, `Escape` leaves it as it was, and deleting
+all the text deletes the comment. The Comments panel, at the top, lists the ones of all the boards and
+filters them by the words of the comment or the name of the card. A click takes you to the card. Only one
+panel is open at a time, Tags or Comments. Comments are saved as `comment` in `board.json`.
+
 The trash, at the bottom left, lists what was deleted. **Restore** returns a card to its board and
 position, or to Home if that board no longer exists. **Delete forever** and **Empty trash** ask
 first. Deleted cards are kept in the `.trash` folder of the project.
 
 Undo and redo cover creating, deleting, moving, resizing, renaming, changing colors, styles,
-icons, covers, tags, lines or loop and editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
+icons, covers, tags, comments, lines or loop and editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
 program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
 the board is open. While you edit a note, the shortcuts act on its text.
 

@@ -26,6 +26,7 @@ const ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8
 const BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8h-9M6 5.5 3.5 8 6 10.5"/></svg>"##;
 const NOTE_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"><path d="M5.75 5.75h20.5M5.75 10.75h20.5M5.75 15.75h18.1"/></svg>"##;
 
+const COMMENT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18.25 9.25h-8a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2.25L15.75 24.5 19 22.25h3.25a2 2 0 0 0 2-2V16"/><path d="M12 13.75h8M12 17.25h6M24.5 6.75v5.5M21.75 9.5h5.5"/></svg>"##;
 const TAGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16.6 8.25h6.15a1 1 0 0 1 1 1v6.15a1.5 1.5 0 0 1-.44 1.06l-7 7a1.5 1.5 0 0 1-2.12 0l-5.65-5.65a1.5 1.5 0 0 1 0-2.12l7-7a1.5 1.5 0 0 1 1.06-.44z"/><path d="M19.75 12.25h.01" stroke-width="2.6"/></svg>"##;
 const UPLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 6.75h-7.3A1.75 1.75 0 0 0 8.75 8.5v15a1.75 1.75 0 0 0 1.75 1.75h11a1.75 1.75 0 0 0 1.75-1.75V12.2z"/><path d="M17.8 6.75v5.45h5.45"/></svg>"##;
 const CHAIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(8.44 4.44) scale(.63)" stroke-width="2.35"><path d="M11 14a5 5 0 0 1-.54-7.54l3-3a5 5 0 0 1 7.07 7.07l-.9.9"/><path d="M13 10a5 5 0 0 1 .54 7.54l-3 3a5 5 0 0 1-7.07-7.07l.9-.9"/></g></svg>"##;
@@ -153,6 +154,7 @@ pub struct CardTools {
     pub can_edit_image: bool,
     pub loops: Option<bool>,
     pub takes_tags: bool,
+    pub takes_comment: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -160,6 +162,7 @@ pub enum Menu {
     Color,
     Icon,
     Tags,
+    Comment,
     CardMore,
     CreateMore,
     Weight,
@@ -189,6 +192,7 @@ pub enum ToolEvent {
     Color,
     Icon,
     Tags,
+    Comment,
     CardMore,
     Convert(Convert),
     Line(LineEdit),
@@ -559,30 +563,16 @@ fn card_tools(
         div().relative().child(button).children(popover)
     });
     let tags = tools.takes_tags.then(|| {
-        let popover = bar.popover(Menu::Tags);
-        let is_open = popover.is_some();
-        let on_event = on_event.clone();
-        let icon = div()
-            .size(px(32.))
-            .rounded(px(4.))
-            .bg(tile_color(is_open, colors))
-            .child(svg().data(TAGS).size_full().text_color(colors.text));
-        let button = button("Tags", colors)
-            .test_support()
-            .aria_expanded(is_open)
-            .when(!is_open, |button| {
-                button.tooltip(|window, cx| Tooltip::new("Tags").build(window, cx))
-            })
-            .on_click(move |_, window, cx| on_event(ToolEvent::Tags, window, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(icon)
-                    .child(name("Tags", colors)),
-            );
-        div().relative().child(button).children(popover)
+        let (popover, on_event) = (bar.popover(Menu::Tags), on_event.clone());
+        menu_tool("Tags", TAGS, popover, colors, move |window, cx| {
+            on_event(ToolEvent::Tags, window, cx);
+        })
+    });
+    let comment = tools.takes_comment.then(|| {
+        let (popover, on_event) = (bar.popover(Menu::Comment), on_event.clone());
+        menu_tool("Comment", COMMENT, popover, colors, move |window, cx| {
+            on_event(ToolEvent::Comment, window, cx);
+        })
     });
     let more = on_event.clone();
     let edit = on_event.clone();
@@ -672,6 +662,7 @@ fn card_tools(
         )
         .children(icon)
         .children(tags)
+        .children(comment)
         .children(tools.can_edit_image.then_some(edit))
         .children(tools.can_edit_image.then_some(caption))
         .children(repeat)
@@ -682,6 +673,37 @@ fn card_tools(
                 more(ToolEvent::CardMore, window, cx);
             })
         }))
+}
+
+fn menu_tool(
+    label: &'static str,
+    drawing: &'static [u8],
+    popover: Option<Deferred>,
+    colors: &Palette,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let is_open = popover.is_some();
+    let icon = div()
+        .size(px(32.))
+        .rounded(px(4.))
+        .bg(tile_color(is_open, colors))
+        .child(svg().data(drawing).size_full().text_color(colors.text));
+    let button = button(label, colors)
+        .test_support()
+        .aria_expanded(is_open)
+        .when(!is_open, |button| {
+            button.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        })
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(icon)
+                .child(name(label, colors)),
+        );
+    div().relative().child(button).children(popover)
 }
 
 fn toggle_tool(

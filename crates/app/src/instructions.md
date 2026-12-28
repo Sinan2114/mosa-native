@@ -8,7 +8,7 @@ Mosa Native rewrites this file: do not edit it. The user's own rules go in `.cla
 ## If `mosa.md` is next to this file
 
 It belongs to Mosa, another app that opens the same folders and can show more than this one:
-comments, documents. Its rules about files are valid too. When both files
+documents. Its rules about files are valid too. When both files
 are here, create only what both apps show, which is what this file describes, and use the rest
 only if the user asks for it. Take pictures of the board as explained here.
 
@@ -95,6 +95,8 @@ Each folder has its own, with the position of **its** cards:
   decoration. The app picks a text color that can be read on it.
 - `tags`: a list of names, `["Proposal", "To review"]`. Any card or column can have them. See
   "Tags" below.
+- `comment`: a comment about the card, in plain text, one for each card or column. `\n` starts a new
+  line. See "Comments" below.
 - `style`, only for notes: `heading` or `swatch`. A `heading` is large text with no card behind it,
   to name an area of the board. A `swatch` is a sample of a color: its `.md` file has only the hex
   code, such as `#A9CDF0`. Neither uses `color` or `h`. Any other style shows as a normal note.
@@ -116,11 +118,11 @@ about the same thing: they line up on their own and never overlap.
 - `title`: a short name for the group.
 - `x`, `y`: the top left corner. `w`: the width. Without it, 338. The least is 200.
 - `cards`: the exact names of its files and folders, from top to bottom. A card is in one column at
-  most. It does not need an entry in `cards` of the board, only to have a color, tags, a style or an icon,
-  and its own `x`, `y`, `w` and `h` are not used while it is there.
+  most. It does not need an entry in `cards` of the board, only to have a color, tags, a comment, a style or an
+  icon, and its own `x`, `y`, `w` and `h` are not used while it is there.
 - `collapsed: true`: shows only the title and how many cards it has.
 - `above`: the name of the card that the column is drawn over. Without it, it is below everything.
-- `color`: paints the frame, not its cards. `tags` are also its own, and not of its cards.
+- `color`: paints the frame, not its cards. `tags` and `comment` are also its own, and not of its cards.
 - `locked: true`: the user locked it. Do not move it.
 
 **Lines** join two cards, and are drawn above them. Use one when the relation says something, such as
@@ -143,7 +145,7 @@ a cause, a step or who knows whom, not to decorate.
 A line to a card or a column that does not exist is not drawn. Leave room for a label: 80 or more
 between the two cards.
 
-**Keep everything else you find**, such as `comment`, even though this app does not show it.
+**Keep everything else you find**, even if this app does not show it.
 
 ## Tags
 
@@ -161,6 +163,17 @@ Tags panel.
   and the dots next to the tag.
 - A `.shortcut` has its own tags, not those of the board it opens. Do not write tags on a `.synced`
   file: they go in the note it names.
+
+## Comments
+
+They are the place for doubts and reminders about a card, so they stay out of its text. The card shows
+a bubble in its top left corner. The user reads the comment by pointing at it, and finds all of them,
+board by board, in the Comments panel.
+
+- **Write your own doubts there**, not in the text of the card.
+- Take yours out, by removing `comment`, when the doubt is solved.
+- Do not replace or remove one that you did not write, unless the user asks.
+- A `.shortcut` or a `.synced` file has its own comment, not the one of what it points to.
 
 ## Arranging without overlaps
 

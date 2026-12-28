@@ -58,9 +58,9 @@ pub fn read(path: &Path, title: Option<String>, edit: Edit) -> Option<Image> {
     })
 }
 
-pub(crate) fn read_title(entry: &Value) -> Option<String> {
-    let title = entry.get("title")?.as_str()?.trim();
-    (!title.is_empty()).then(|| title.into())
+pub(crate) fn read_text(entry: &Value, key: &str) -> Option<String> {
+    let text = entry.get(key)?.as_str()?.trim();
+    (!text.is_empty()).then(|| text.into())
 }
 
 fn extension(name: &str) -> String {
