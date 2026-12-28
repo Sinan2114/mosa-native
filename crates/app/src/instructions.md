@@ -8,7 +8,7 @@ Mosa Native rewrites this file: do not edit it. The user's own rules go in `.cla
 ## If `mosa.md` is next to this file
 
 It belongs to Mosa, another app that opens the same folders and can show more than this one:
-columns, lines, tags. Its rules about files are valid too. When both files
+columns, tags, comments. Its rules about files are valid too. When both files
 are here, create only what both apps show, which is what this file describes, and use the rest
 only if the user asks for it. Take pictures of the board as explained here.
 
@@ -52,6 +52,9 @@ Each folder has its own, with the position of **its** cards:
   "cards": [
     { "name": "The old lighthouse.md", "x": 0, "y": 0, "w": 300 },
     { "name": "Characters", "x": 340, "y": 0, "icon": "users", "color": "#99D98C" }
+  ],
+  "lines": [
+    { "id": "keeper", "from": "The old lighthouse.md", "to": "Characters", "arrow": "end", "label": "lives in" }
   ]
 }
 ```
@@ -84,8 +87,25 @@ file when you replace it. It is not a card and does not go in `board.json`.
 
 The order of `cards` is the order of the layers: the last one is on top.
 
-**Keep everything else you find**, such as `columns`, `lines`, `tags` or `comment`, even though
-this app does not show it.
+**Lines** join two cards, and are drawn above them. Use one when the relation says something, such as
+a cause, a step or who knows whom, not to decorate.
+
+- `id`: letters, digits and hyphens, different for each line of the board.
+- `from` and `to`: the exact `name` of a card, and the line goes to its center. `{ "card": "Note.md",
+  "x": 1, "y": 0.5 }` pins it to a point of the card, from 0 to 1. `{ "x": 200, "y": 80 }` leaves it
+  loose on the board. Both ends can't be the same card, unless both are pinned.
+- `arrow`: `none`, `start`, `end` or `both`.
+- `label`: a short text in the middle of the line. `labelHidden: true` hides it.
+- `color`: `#rrggbb`. `weight`: `thin` or `thick`, and medium without it. `dashed: true`.
+- `bend`: curves the line. `{ "along": 0.5, "off": 60 }` puts its middle halfway and 60 pixels to one
+  side. A negative `off` goes to the other side. Use it to go around a card in the way.
+- `locked: true`: the user locked it. Do not move it.
+
+A line to a card that does not exist, or to a column, is not drawn. Leave room for a label: 80 or more
+between the two cards.
+
+**Keep everything else you find**, such as `columns`, `tags` or `comment`, even though this app does
+not show it.
 
 ## Arranging without overlaps
 
@@ -123,7 +143,8 @@ In PowerShell, write `&` before the command. Then open the image to look at it.
 - For a board inside, add `--board "Characters/Villains"`.
 - A big board is made smaller to fit. To read a part, add `--area "x,y,width,height"`, with the
   same numbers as `board.json`.
-- Fix what you added if it overlaps, is cut or is too far away, and look again.
+- Fix what you added if it overlaps, is cut or is too far away, or if a line crosses other cards, and
+  look again.
 - If the command is not found, read this file again: the path may have changed. If it still fails,
   tell the user that you could not check the picture, and that opening this folder in Mosa Native
   writes the right path here.
@@ -133,12 +154,12 @@ In PowerShell, write `&` before the command. Then open the image to look at it.
 1. Create the files first and write `board.json` last, so no card shows up out of place.
 2. **Read `board.json` again right before you write it.** The user may have moved something while
    you worked. Change only what is yours.
-3. Then check that it is valid JSON and that every `name` you wrote exists in the folder. If it is
+3. Then check that it is valid JSON and that every `name` you wrote exists in the folder, also in `lines`. If it is
    damaged, the board can't be opened: fix it right away.
 
 **Renaming or moving:** rename or move the file or the whole folder at once, never by copying it
 and deleting the old one. When you rename, change the name everywhere in `board.json`: `cards`,
-and also `columns` and `lines` if they are there. When you move a card to another board, take its
+`lines`, and also `columns` if it is there. When you move a card to another board, take its
 entry in `cards` to that board's `board.json` with a new position.
 
 **Deleting**, only if the user asks: never delete for good. Move the file or folder to
