@@ -339,7 +339,7 @@ pub(super) fn draw_link(
         match picture {
             Picture::Ready(data) => {
                 let image = images::draw_cover(data, scaled(4.0) - BORDER);
-                shown.child(image.rounded_b(px(0.)))
+                shown.child(image.rounded_b(px(0.)).aspect_ratio(SHAPE as f32))
             }
             _ => shown,
         }
