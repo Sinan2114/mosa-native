@@ -678,6 +678,9 @@ impl Boards {
     }
 
     fn sync_panel(&mut self, canvas: Entity<Canvas>, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(&self.page, Page::Board(page) if *page == canvas) {
+            return;
+        }
         let (panel, color) = match &self.open {
             Some(Open::Icons(picker)) => {
                 if let Some(choice) = canvas.read(cx).board_choice() {
@@ -3876,6 +3879,10 @@ mod tests {
 
         select(&boards, &["Guest list.md"], cx);
         click("Tags", cx);
+        boards.update(cx, |boards, cx| boards.tags.update(cx, |_, cx| cx.notify()));
+        settle(cx);
+        let states: Vec<_> = tag_states(&boards, cx).into_iter().map(|it| it.1).collect();
+        assert_eq!(states, [Toggled::False, Toggled::True]);
         click("tag People", cx);
         read_tags(cx);
         assert_eq!(panel(&boards, cx), all[1..]);
