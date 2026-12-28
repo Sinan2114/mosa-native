@@ -1,3 +1,5 @@
+use std::hash::{BuildHasher, RandomState};
+
 use serde_json::{Map, Value, json};
 
 use crate::edit::number;
@@ -150,9 +152,9 @@ pub struct Line {
 }
 
 impl Line {
-    pub fn new(id: String, from: End, to: End) -> Self {
+    pub fn new(from: End, to: End) -> Self {
         Self {
-            id,
+            id: format!("{:08x}", RandomState::new().hash_one(0) as u32),
             from,
             to,
             arrow: Arrow::End,

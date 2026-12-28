@@ -401,6 +401,7 @@ pub struct Canvas {
     label_areas: HashMap<String, Area>,
     selected_lines: HashSet<String>,
     pointed: Option<Target>,
+    hold: Option<Task<()>>,
     view: View,
     bounds: Bounds<Pixels>,
     drag: Option<Drag>,
@@ -450,6 +451,7 @@ impl Canvas {
             label_areas: HashMap::new(),
             selected_lines: HashSet::new(),
             pointed: None,
+            hold: None,
             view,
             bounds: Bounds::default(),
             drag: None,
@@ -2027,6 +2029,7 @@ impl Canvas {
         {
             drag.cursor = position;
             self.follow_cursor();
+            self.wait_to_pin(cx);
             cx.notify();
         }
     }
@@ -2123,6 +2126,7 @@ impl Canvas {
                 lines,
             } => (pressed, started_at, lines),
             Action::Line(line) => {
+                self.hold = None;
                 if drag.is_moving {
                     self.drop_line(line, window, cx);
                 }

@@ -106,7 +106,7 @@ fn a_change_from_outside_is_never_discarded() {
 fn lines_are_created_and_deleted() {
     let dir = folder("{}\n");
     let loose = End::Loose { x: 4.4, y: -3.6 };
-    let line = |card: &str| Line::new("new-1".into(), End::Card(card.into()), loose.clone());
+    let line = |card: &str| Line::new(End::Card(card.into()), loose.clone());
     let create = |line: Line| LineChange {
         from: None,
         to: Some(line),
@@ -115,7 +115,7 @@ fn lines_are_created_and_deleted() {
     let created = create(line("a.md"));
     change(dir.path(), &[], std::slice::from_ref(&created)).unwrap();
     let expected = json!([
-        { "id": "new-1", "from": "a.md", "to": { "x": 4, "y": -4 }, "arrow": "end" }
+        { "id": created.id(), "from": "a.md", "to": { "x": 4, "y": -4 }, "arrow": "end" }
     ]);
     assert_eq!(layout(&dir)["lines"], expected);
     assert!(change(dir.path(), &[], std::slice::from_ref(&created)).is_err());

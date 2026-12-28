@@ -1,8 +1,13 @@
+use std::time::Duration;
+
 use board::{End, Line, LineChange, Weight};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Action, BOARD_TILE, Canvas, Placed, Pressed, SELECTION_WIDTH, adds_to_selection};
+use super::{
+    Action, BOARD_TILE, CLICK_DISTANCE, Canvas, Placed, Pressed, SELECTION_WIDTH, adds_to_selection,
+};
 use crate::geometry::{Area, Spot};
 use crate::lines::{Curve, Path, Shape, Stroke, bend_through};
 use crate::theme::{Paper, palette};
@@ -20,6 +25,9 @@ const REACH: f64 = 10.0;
 const GRIP_REACH: f64 = 15.0;
 const GRIP: Pixels = px(8.);
 const GRIP_EDGE: Pixels = px(1.5);
+const HOLD: Duration = Duration::from_millis(500);
+const CORNER_DOT: Pixels = px(18.);
+const DOT_INK: u32 = 0x323b4a;
 const DOT_STEP: f64 = 6.0;
 const DOT: f64 = 2.0;
 
@@ -32,6 +40,7 @@ pub(super) enum Grip {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Target {
+    Dot(String),
     Grip(String, Grip),
     Label(String),
     Line(String),
@@ -39,12 +48,19 @@ pub(super) enum Target {
 
 #[derive(Clone)]
 pub(super) struct LineDrag {
-    before: Line,
+    line: Line,
+    is_new: bool,
     grip: Grip,
     grip_at: Spot,
+    rested_at: Point<Pixels>,
+    pins: bool,
 }
 
 impl LineDrag {
+    fn before(&self) -> Option<&Line> {
+        (!self.is_new).then_some(&self.line)
+    }
+
     pub(super) fn tip(&self, cursor: Spot, from: Spot) -> Spot {
         Spot {
             x: self.grip_at.x + cursor.x - from.x,
@@ -148,6 +164,19 @@ fn shown_label(line: &Line) -> Option<&String> {
 }
 
 impl Placed {
+    fn face(&self) -> Area {
+        let area = self.drawn_or_guessed_area();
+        if self.look.is_none() {
+            return area;
+        }
+        Area {
+            x: area.x + (area.w - BOARD_TILE) / 2.0,
+            y: area.y + BOARD_PADDING,
+            w: BOARD_TILE,
+            h: BOARD_TILE,
+        }
+    }
+
     fn shape(&self) -> Shape {
         let area = self.drawn_or_guessed_area();
         let Area { x, y, w, h } = area;
@@ -345,6 +374,12 @@ impl Canvas {
         if let Some((id, grip, _)) = near.min_by(|a, b| a.2.total_cmp(&b.2)) {
             return Some(Target::Grip(id.clone(), grip));
         }
+        if let Some((name, corner)) = self.dot() {
+            let (dx, dy) = (corner.x - spot.x, corner.y - spot.y);
+            if dx.abs().max(dy.abs()) * zoom <= GRIP_REACH {
+                return Some(Target::Dot(name.into()));
+            }
+        }
         let is_on = |area: &Area| {
             let across = (area.x..=area.x + area.w).contains(&spot.x);
             across && (area.y..=area.y + area.h).contains(&spot.y)
@@ -381,7 +416,7 @@ impl Canvas {
         }
         Some(match self.pointed.as_ref()? {
             Target::Grip(..) => CursorStyle::OpenHand,
-            Target::Label(_) | Target::Line(_) => CursorStyle::PointingHand,
+            _ => CursorStyle::PointingHand,
         })
     }
 
@@ -399,11 +434,16 @@ impl Canvas {
         self.stop_editing(window, cx);
         self.focus.focus(window, cx);
         cx.notify();
+        if let Target::Dot(name) = target {
+            self.start_line(name, event);
+            return;
+        }
         let is_double = event.click_count == 2;
         let (id, grip, can_straighten) = match target {
             Target::Grip(id, grip) => (id, Some(grip), grip == Grip::Middle),
             Target::Label(id) => (id, None, false),
             Target::Line(id) => (id, None, true),
+            Target::Dot(_) => return,
         };
         let Some(line) = self.line(&id).cloned() else {
             return;
@@ -444,8 +484,46 @@ impl Canvas {
         self.start_drag(event, action);
     }
 
-    fn grab_line(&mut self, before: Line, grip: Grip, event: &MouseDownEvent) {
-        let Some(path) = self.path_of(&before) else {
+    fn start_line(&mut self, card: String, event: &MouseDownEvent) {
+        let at = self.view.to_canvas(self.on_canvas(event.position));
+        let drag = LineDrag {
+            line: Line::new(End::Card(card), End::Loose { x: at.x, y: at.y }),
+            is_new: true,
+            grip: Grip::To,
+            grip_at: at,
+            rested_at: event.position,
+            pins: false,
+        };
+        self.start_drag(event, Action::Line(drag));
+    }
+
+    pub(super) fn wait_to_pin(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.as_mut().filter(|drag| drag.is_moving) else {
+            return;
+        };
+        let cursor = drag.cursor;
+        let Action::Line(line) = &mut drag.action else {
+            return;
+        };
+        let distance = (cursor - line.rested_at).magnitude();
+        if line.grip == Grip::Middle || distance <= CLICK_DISTANCE {
+            return;
+        }
+        line.rested_at = cursor;
+        line.pins = false;
+        self.hold = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOLD).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(Action::Line(line)) = this.drag.as_mut().map(|drag| &mut drag.action) {
+                    line.pins = true;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn grab_line(&mut self, line: Line, grip: Grip, event: &MouseDownEvent) {
+        let Some(path) = self.path_of(&line) else {
             return;
         };
         let grip_at = match grip {
@@ -454,15 +532,18 @@ impl Canvas {
             Grip::To => path.shown.end,
         };
         let drag = LineDrag {
-            before,
+            line,
+            is_new: false,
             grip,
             grip_at,
+            rested_at: event.position,
+            pins: false,
         };
         self.start_drag(event, Action::Line(drag));
     }
 
     pub(super) fn pull_line(&mut self, drag: &LineDrag, tip: Spot) {
-        let mut line = drag.before.clone();
+        let mut line = drag.line.clone();
         let loose = End::Loose { x: tip.x, y: tip.y };
         match drag.grip {
             Grip::From => line.from = loose,
@@ -474,7 +555,7 @@ impl Canvas {
                 line.bend = Some(bend_through(path.full.start, path.full.end, tip));
             }
         }
-        self.show_line(Some(&drag.before), Some(&line));
+        self.show_line(None, Some(&line));
     }
 
     fn card_at(&self, spot: Spot) -> Option<usize> {
@@ -489,7 +570,7 @@ impl Canvas {
     }
 
     fn landing(&self, drag: &LineDrag) -> Option<(usize, End)> {
-        let line = self.line(&drag.before.id)?;
+        let line = self.line(&drag.line.id)?;
         let (pulled, other) = match drag.grip {
             Grip::From => (&line.from, &line.to),
             Grip::To => (&line.to, &line.from),
@@ -499,7 +580,17 @@ impl Canvas {
             return None;
         };
         let index = self.card_at(Spot { x: *x, y: *y })?;
-        let end = End::Card(self.cards[index].name.clone());
+        let card = self.cards[index].name.clone();
+        let area = self.cards[index].drawn_or_guessed_area();
+        let end = if drag.pins {
+            End::Pin {
+                card,
+                x: (x - area.x) / area.w,
+                y: (y - area.y) / area.h,
+            }
+        } else {
+            End::Card(card)
+        };
         end.can_join(other).then_some((index, end))
     }
 
@@ -517,7 +608,7 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut line) = self.line(&drag.before.id).cloned() else {
+        let Some(mut line) = self.line(&drag.line.id).cloned() else {
             return;
         };
         let landing = self.landing(&drag).map(|(_, end)| end);
@@ -530,7 +621,7 @@ impl Canvas {
             let spot = Spot { x: *x, y: *y };
             (*x, *y) = (x.round(), y.round());
             if self.card_at(spot).is_some() && landing.is_none() {
-                self.show_line(Some(&line), Some(&drag.before));
+                self.show_line(Some(&line), drag.before());
                 cx.notify();
                 return;
             }
@@ -539,9 +630,12 @@ impl Canvas {
             *end = landing;
         }
         let change = LineChange {
-            from: Some(drag.before),
+            from: drag.before().cloned(),
             to: Some(line),
         };
+        if drag.is_new {
+            self.select_only_line(drag.line.id);
+        }
         if change.from != change.to {
             self.put_back(Vec::new(), vec![change], None, window, cx);
         }
@@ -611,20 +705,13 @@ impl Canvas {
             .children(self.render_aim(cx))
             .children(labels)
             .children(drawn.iter().flat_map(|drawn| self.render_grips(drawn, cx)))
+            .children(self.render_dot(cx))
             .into_any_element()
     }
 
     fn render_aim(&self, cx: &App) -> Option<Div> {
         let card = &self.cards[self.aimed()?];
-        let mut area = card.drawn_or_guessed_area();
-        if card.look.is_some() {
-            area = Area {
-                x: area.x + (area.w - BOARD_TILE) / 2.0,
-                y: area.y + BOARD_PADDING,
-                w: BOARD_TILE,
-                h: BOARD_TILE,
-            };
-        }
+        let area = card.face();
         let corner = self.view.to_screen(Spot {
             x: area.x,
             y: area.y,
@@ -642,6 +729,42 @@ impl Canvas {
                 .border(SELECTION_WIDTH)
                 .border_color(palette(cx).text),
         )
+    }
+
+    fn dot(&self) -> Option<(&str, Spot)> {
+        let mut names = self.selected.iter();
+        let (Some(name), None) = (names.next(), names.next()) else {
+            return None;
+        };
+        let is_busy = self.drag.is_some() || self.is_occupied() || !self.selected_lines.is_empty();
+        let area = self.cards[self.index_of(name)?].face();
+        let corner = Spot {
+            x: area.x + area.w,
+            y: area.y,
+        };
+        (!is_busy).then_some((name, corner))
+    }
+
+    fn render_dot(&self, cx: &App) -> Option<Div> {
+        let (_, corner) = self.dot()?;
+        let is_over = matches!(self.pointed, Some(Target::Dot(_)));
+        let shade = palette(cx).shade.opacity(0.5);
+        let shadow = BoxShadow::new(px(0.), px(0.), shade).blur_radius(px(2.));
+        let arrow = Icon::default()
+            .path("icons/arrow-up-right.svg")
+            .size(px(12.))
+            .text_color(rgb(DOT_INK));
+        let dot = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(if is_over { CORNER_DOT } else { GRIP })
+            .rounded_full()
+            .bg(white())
+            .shadow(vec![shadow])
+            .children(is_over.then_some(arrow));
+        Some(self.centered(corner, dot))
     }
 
     fn render_grips(&self, drawn: &Drawn, cx: &App) -> Vec<Div> {
@@ -938,6 +1061,52 @@ mod tests {
         drag((300., 220.), (60., 60.), cx);
         assert_eq!(layout(&dir), before);
         check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_line_is_drawn_from_the_corner_of_a_card(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let before = layout(&dir);
+        let mut pull = |x: f32, y: f32| {
+            click(20., 80., Modifiers::default(), cx);
+            drag((200., 0.), (x, y), cx);
+            check(&dir, &canvas, cx);
+            let line = saved(&dir).lines.last().unwrap().clone();
+            let is_chosen = chosen(&canvas, cx) == [line.id.clone()];
+            (line, is_chosen)
+        };
+        let (line, is_chosen) = pull(450.0, 350.0);
+        assert!(is_chosen && line.arrow == board::Arrow::End);
+        assert_eq!((line.from, line.to), (card("A.md"), card("C.md")));
+        let (line, is_chosen) = pull(300.0, 250.0);
+        assert!(is_chosen);
+        assert_eq!(line.to, End::Loose { x: 300.0, y: 250.0 });
+        assert!(!pull(100.0, 50.0).1);
+        assert_eq!(saved(&dir).lines.len(), 4);
+        keys("secondary-z secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        keys("secondary-y", cx);
+        assert_eq!(saved(&dir).lines.len(), 3);
+        check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn an_end_held_still_is_pinned_to_that_point(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let (x, y, pinned) = (0.25, 0.5, "C.md".into());
+        let pin = End::Pin { card: pinned, x, y };
+        for (wait, to) in [(400, card("C.md")), (600, pin)] {
+            click(20., 80., Modifiers::default(), cx);
+            cx.simulate_mouse_move(at(200., 0.), None, Modifiers::default());
+            cx.simulate_mouse_down(at(200., 0.), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(at(450., 350.), MouseButton::Left, Modifiers::default());
+            cx.executor().advance_clock(Duration::from_millis(wait));
+            cx.run_until_parked();
+            cx.simulate_mouse_up(at(450., 350.), MouseButton::Left, Modifiers::default());
+            settle(cx);
+            assert_eq!(saved(&dir).lines.last().unwrap().to, to);
+            check(&dir, &canvas, cx);
+        }
     }
 
     #[gpui_kit::test]
