@@ -446,11 +446,20 @@ mod tests {
         );
         keys("secondary-y", cx);
         assert_eq!(position(&dir, "C.md"), Some((x, y)));
+        keys("secondary-z", cx);
+        let at = place_of("unsorted-C.md", cx);
+        cx.simulate_click(at, Modifiers::default());
+        drag(at, (120., 320.), cx);
+        assert_eq!(position(&dir, "C.md"), Some((x, y)));
 
         let last = place_of("unsorted-B.md", cx);
         drag(last, (400., 400.), cx);
-        assert!(!has("unsorted", cx) && !has("unsorted-panel", cx));
         assert_eq!(canvas.read_with(cx, |it, _| it.shown_lines().count()), 1);
+        assert_eq!(unsorted(&canvas, cx), ["E.md"]);
+        keys("escape", cx);
+        assert!(has("unsorted-panel", cx));
+        keys("escape", cx);
+        assert!(has("unsorted", cx) && !has("unsorted-panel", cx));
     }
 
     #[gpui_kit::test]
@@ -556,6 +565,11 @@ mod tests {
         assert!(!dir.path().join("A.md").exists());
         keys("secondary-z", cx);
         assert_eq!(unsorted(&canvas, cx), ["A.md"]);
+        click("unsorted", cx);
+        let at = place_of("unsorted-A.md", cx);
+        drag(at, (300., 300.), cx);
+        assert!(position(&dir, "A.md").is_some());
+        assert!(!has("unsorted", cx) && !has("unsorted-panel", cx));
     }
 
     #[gpui_kit::test]

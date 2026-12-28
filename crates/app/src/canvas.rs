@@ -1556,6 +1556,8 @@ impl Canvas {
             _ if is_shifted => {}
             "delete" | "backspace" => self.trash_selected(window, cx),
             "escape" => {
+                let is_idle = self.has_only_lines() && self.selected_lines.is_empty();
+                self.tray.is_open &= !is_idle || self.drag.is_some();
                 self.drop_drag(window, cx);
                 self.clear_selection();
                 cx.notify();
@@ -2668,11 +2670,13 @@ impl Canvas {
             }
             Action::Select { .. } => return,
         };
-        if grabbed.is_from_tray && drag.is_moving && !self.bounds.contains(&drag.cursor) {
+        let leaves_tray = grabbed.is_from_tray && drag.is_moving;
+        if leaves_tray && !self.bounds.contains(&drag.cursor) {
             return;
         }
         let mut spots = grabbed.spots.iter();
-        let is_still = spots.all(|(index, spot)| self.cards[*index].spot == *spot)
+        let is_still = !leaves_tray
+            && spots.all(|(index, spot)| self.cards[*index].spot == *spot)
             && grabbed.columns.iter().all(|it| self.columns.contains(it))
             && grabbed.lines.iter().all(|it| self.lines.contains(it));
         if is_still {
