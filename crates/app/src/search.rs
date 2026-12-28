@@ -195,6 +195,15 @@ impl SearchPanel {
         cx.notify();
     }
 
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if mem::take(&mut self.is_ordering) {
+            self.focus(window, cx);
+            cx.notify();
+        } else {
+            cx.emit(SearchEvent::Close);
+        }
+    }
+
     fn is_ready(&self) -> bool {
         is_long_enough(&self.typed)
     }
@@ -735,11 +744,10 @@ impl Render for SearchPanel {
             .id("search-panel")
             .role(Role::Group)
             .aria_label("Search")
-            .on_action(cx.listener(|this, _: &Escape, _, cx| {
-                if mem::take(&mut this.is_ordering) {
-                    cx.notify();
-                } else {
-                    cx.emit(SearchEvent::Close);
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.escape(window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.choose(-1, cx)))

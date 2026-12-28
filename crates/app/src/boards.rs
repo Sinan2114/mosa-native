@@ -3525,5 +3525,7 @@ mod tests {
         click("order", cx);
         keys("escape", cx);
         assert!(is_searching(&boards, cx));
+        keys("escape", cx);
+        assert!(!is_searching(&boards, cx));
     }
 }
