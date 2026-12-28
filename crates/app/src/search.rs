@@ -409,7 +409,8 @@ impl SearchPanel {
         let around = hit.around.as_ref().map(|around| {
             div()
                 .mt(px(2.))
-                .line_clamp(2)
+                .max_h(px(32.))
+                .overflow_hidden()
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(colors.muted)

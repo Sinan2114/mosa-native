@@ -3528,4 +3528,21 @@ mod tests {
         keys("escape", cx);
         assert!(!is_searching(&boards, cx));
     }
+
+    #[gpui_kit::test]
+    fn a_renamed_board_is_still_recent(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        fs::create_dir(dir.path().join("Menu/Wine")).unwrap();
+        for path in [vec!["Menu"], vec!["Menu", "Wine"], vec![]] {
+            let path = path.into_iter().map(String::from).collect();
+            boards.update_in(cx, |boards, window, cx| boards.go(path, window, cx));
+            settle(cx);
+        }
+        fs::rename(dir.path().join("Menu"), dir.path().join("Food")).unwrap();
+        let [before, after] = ["Menu", "Food"].map(|name| dir.path().join(name));
+        let renamed = RenamedBoard { before, after };
+        boards.update(cx, |boards, cx| boards.follow(&renamed, cx));
+        keys("secondary-k", cx);
+        assert_eq!(places(&boards, cx), ["Food/Wine", "Food"]);
+    }
 }
