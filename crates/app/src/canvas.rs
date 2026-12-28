@@ -439,7 +439,7 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let Contents { cards, lines } = contents.into();
+        let Contents { cards, lines, .. } = contents.into();
         let view = View::around(
             cards
                 .iter()
@@ -970,7 +970,9 @@ impl Canvas {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Contents { mut cards, lines } = contents.into();
+        let Contents {
+            mut cards, lines, ..
+        } = contents.into();
         let held = self.held(cx);
         let lines = if self.holds_lines() {
             self.lines.clone()
@@ -1321,7 +1323,7 @@ impl Canvas {
         let shifts: Vec<_> = moved.iter().map(Moved::shift).collect();
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let changes = lines.clone();
-        let work = move || board::change(&folder, &shifts, &changes);
+        let work = move || board::change(&folder, &shifts, &[], &changes);
         let done = move |result: Result<(), Error>, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
                 let step = match result {
@@ -1536,7 +1538,7 @@ impl Canvas {
         let mut board = root.clone();
         board.extend(&path);
         let work = move || {
-            let loosened = board::change(&board, &[], &changes);
+            let loosened = board::change(&board, &[], &[], &changes);
             let trash = |name: String| {
                 let removed = board::trash(&root, &path, &name);
                 (name, removed)
@@ -1603,12 +1605,12 @@ impl Canvas {
                         .for_each(|line| line.rename(name, new_name));
                 }
             }
-            let joined = if board::change(&folder, &[], &lines).is_ok() {
+            let joined = if board::change(&folder, &[], &[], &lines).is_ok() {
                 (lines, Ok(()))
             } else {
                 let mut result = Ok(());
                 lines.retain(|line| {
-                    let one = board::change(&folder, &[], std::slice::from_ref(line));
+                    let one = board::change(&folder, &[], &[], std::slice::from_ref(line));
                     let is_done = one.is_ok();
                     result = mem::replace(&mut result, Ok(())).and(one);
                     is_done
