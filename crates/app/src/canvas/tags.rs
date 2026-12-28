@@ -219,15 +219,19 @@ impl Canvas {
                 (Spot { x, y }, column_badge(h, &column.tags))
             }
         };
+        Some(self.badge_bounds(corner, badge))
+    }
+
+    pub(super) fn badge_bounds(&self, corner: Spot, badge: Area) -> Bounds<Pixels> {
         let at = self.view.to_screen(Spot {
             x: corner.x + badge.x,
             y: corner.y + badge.y,
         });
         let scaled = |length: f64| px((length * self.view.zoom) as f32);
-        Some(Bounds {
+        Bounds {
             origin: self.bounds.origin + point(px(at.x as f32), px(at.y as f32)),
             size: size(scaled(badge.w), scaled(badge.h)),
-        })
+        }
     }
 
     fn press_badge(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) {

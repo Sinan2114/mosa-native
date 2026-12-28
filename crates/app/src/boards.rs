@@ -14,8 +14,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::canvas::{
-    Canvas, Crumb, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released, RenamedBoard, TrashedCard,
-    draw_draft,
+    COMMENT_HEIGHT, Canvas, Crumb, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released,
+    RenamedBoard, TrashedCard, draw_draft,
 };
 use crate::colors::{ColorEvent, ColorPanel};
 use crate::history::Way;
@@ -469,6 +469,7 @@ impl Boards {
     fn on_tool(&mut self, event: ToolEvent, window: &mut Window, cx: &mut Context<Self>) {
         let is_hover = matches!(event, ToolEvent::Hover(..));
         let was_open = if is_hover { None } else { self.open.take() };
+        let was_commenting = !is_hover && self.stop_commenting(window, cx);
         match event {
             ToolEvent::Color => match was_open {
                 Some(Open::Colors(_)) => self.focus_page(window, cx),
@@ -482,6 +483,13 @@ impl Boards {
                 Some(Open::Tags { .. }) => self.focus_page(window, cx),
                 _ => self.open_tags(false, window, cx),
             },
+            ToolEvent::Comment => {
+                if let Page::Board(canvas) = &self.page
+                    && !was_commenting
+                {
+                    canvas.update(cx, |canvas, cx| canvas.write_comment(window, cx));
+                }
+            }
             ToolEvent::CreateMore => {
                 let was_open = matches!(was_open, Some(Open::CreateMore));
                 self.finish_editing(window, cx);
@@ -563,6 +571,52 @@ impl Boards {
         if let Page::Board(canvas) = &self.page {
             canvas.update(cx, |canvas, cx| canvas.finish_editing(window, cx));
         }
+    }
+
+    fn stop_commenting(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Page::Board(canvas) = &self.page else {
+            return false;
+        };
+        canvas.update(cx, |canvas, cx| canvas.stop_commenting(window, cx))
+    }
+
+    fn comment_field(&self, cx: &mut App) -> Option<AnyElement> {
+        let Page::Board(canvas) = &self.page else {
+            return None;
+        };
+        canvas.update(cx, |canvas, cx| {
+            let field = canvas.render_comment_field(cx)?;
+            Some(field.into_any_element())
+        })
+    }
+
+    fn render_bubble_field(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let Page::Board(canvas) = &self.page else {
+            return None;
+        };
+        let bubble = canvas.read(cx).commented_bubble()?;
+        let field = self.comment_field(cx)?;
+        let gap = px(8.);
+        let above = bubble.top() - gap - COMMENT_HEIGHT;
+        let top = if above < gap {
+            bubble.bottom() + gap
+        } else {
+            above
+        };
+        let popover = toolbar::popover(false, cx)
+            .on_mouse_down_out(
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if !bubble.contains(&event.position) {
+                        this.stop_commenting(window, cx);
+                    }
+                }),
+            )
+            .child(field);
+        let popover = anchored()
+            .position(point(bubble.left(), top))
+            .snap_to_window_with_margin(gap)
+            .child(popover);
+        Some(deferred(popover))
     }
 
     fn open_colors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -778,23 +832,29 @@ impl Boards {
         let on_event = move |event, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.on_tool(event, window, cx));
         };
-        let (menu, content) = match self.open.as_ref()? {
-            Open::Swatch(..) | Open::Tags { at_badge: true, .. } => return None,
-            Open::Tags { menu, .. } => (Menu::Tags, menu.clone().into_any_element()),
-            Open::CreateMore => {
-                let menu = toolbar::create_menu(self.hovered, on_event, window, cx);
-                (Menu::CreateMore, menu)
-            }
-            Open::Colors(panel) => (Menu::Color, panel.clone().into_any_element()),
-            Open::Icons(picker) => (Menu::Icon, picker.clone().into_any_element()),
-            Open::Weight => {
-                let weight = self.card_tools.line?.weight;
-                let menu = toolbar::weight_menu(weight, on_event, cx);
-                (Menu::Weight, menu.into_any_element())
-            }
-            Open::CardMore => {
-                let menu = toolbar::card_menu(&self.card_tools, on_event, cx)?;
-                (Menu::CardMore, menu.into_any_element())
+        let is_commenting = matches!(&self.page, Page::Board(canvas)
+            if canvas.read(cx).is_commenting_from_the_bar());
+        let (menu, content) = if is_commenting {
+            (Menu::Comment, self.comment_field(cx)?)
+        } else {
+            match self.open.as_ref()? {
+                Open::Swatch(..) | Open::Tags { at_badge: true, .. } => return None,
+                Open::Tags { menu, .. } => (Menu::Tags, menu.clone().into_any_element()),
+                Open::CreateMore => {
+                    let menu = toolbar::create_menu(self.hovered, on_event, window, cx);
+                    (Menu::CreateMore, menu)
+                }
+                Open::Colors(panel) => (Menu::Color, panel.clone().into_any_element()),
+                Open::Icons(picker) => (Menu::Icon, picker.clone().into_any_element()),
+                Open::Weight => {
+                    let weight = self.card_tools.line?.weight;
+                    let menu = toolbar::weight_menu(weight, on_event, cx);
+                    (Menu::Weight, menu.into_any_element())
+                }
+                Open::CardMore => {
+                    let menu = toolbar::card_menu(&self.card_tools, on_event, cx)?;
+                    (Menu::CardMore, menu.into_any_element())
+                }
             }
         };
         Some((
@@ -803,9 +863,10 @@ impl Boards {
                 .absolute()
                 .left(toolbar::WIDTH - px(5.))
                 .top_0()
-                .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if event.position.x > toolbar::WIDTH {
                         this.open = None;
+                        this.stop_commenting(window, cx);
                         cx.notify();
                     }
                 }))
@@ -1436,6 +1497,7 @@ impl Render for Boards {
             .children(draft)
             .children(self.render_swatch_panel(cx))
             .children(self.render_badge_menu(cx))
+            .children(self.render_bubble_field(cx))
             .children(self.viewer.clone().filter(|_| self.image_editor.is_none()))
             .children(self.image_editor.clone())
             .child(windows::title_bar(
@@ -3896,6 +3958,87 @@ mod tests {
         fs::write(menu.join("board.json"), layout).unwrap();
         keys("secondary-y", cx);
         assert_eq!(saved_tags(dir.path(), "Guest list.md"), ["Late"]);
+    }
+
+    fn saved_comment(folder: &Path, name: &str) -> Option<String> {
+        let mut cards = board::read(folder).unwrap().into_iter();
+        cards.find(|card| card.name == name).unwrap().comment
+    }
+
+    fn is_commenting(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("comment-field").is_some()
+        }) && boards.read_with(cx, |boards, _| boards.open.is_none())
+    }
+
+    #[gpui_kit::test]
+    fn a_comment_is_written_from_the_toolbar_and_undone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let saved = |name: &str| saved_comment(dir.path(), name);
+        select(&boards, &["Guest list.md"], cx);
+        click("Comment", cx);
+        cx.simulate_input("Ask");
+        keys("enter", cx);
+        cx.simulate_input("Olive ");
+        assert!(is_commenting(&boards, cx));
+        keys("ctrl-enter", cx);
+        assert!(!is_commenting(&boards, cx));
+        assert_eq!(saved("Guest list.md").unwrap(), "Ask\nOlive");
+
+        click("Comment", cx);
+        cx.simulate_input(" and Bruno");
+        keys("escape", cx);
+        assert!(!is_commenting(&boards, cx));
+        assert_eq!(saved("Guest list.md").unwrap(), "Ask\nOlive");
+        click("Comment", cx);
+        keys("secondary-a backspace", cx);
+        click("Comment", cx);
+        assert!(!is_commenting(&boards, cx));
+        assert_eq!(saved("Guest list.md"), None);
+        keys("secondary-z", cx);
+        assert_eq!(saved("Guest list.md").unwrap(), "Ask\nOlive");
+        keys("secondary-z", cx);
+        assert_eq!(saved("Guest list.md"), None);
+        keys("secondary-y", cx);
+        assert_eq!(saved("Guest list.md").unwrap(), "Ask\nOlive");
+
+        select(&boards, &["Guest list.md", "Menu"], cx);
+        assert!(!has_tool("Comment", cx) && has_tool("Tags", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_the_bubble_edits_the_comment_and_leaving_saves_it(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let saved = |name: &str| saved_comment(dir.path(), name).unwrap();
+        select(&boards, &["Menu"], cx);
+        click("comment", cx);
+        assert!(is_commenting(&boards, cx));
+        assert_eq!(selected(&boards, cx)[0], ["Rain plan.md"]);
+        click("comment", cx);
+        assert!(!is_commenting(&boards, cx));
+        assert_eq!(saved("Rain plan.md"), "Ask who has the key");
+
+        click("comment", cx);
+        cx.simulate_input(" today");
+        cx.simulate_click(point(px(700.), px(700.)), Modifiers::default());
+        settle(cx);
+        assert!(!is_commenting(&boards, cx));
+        assert_eq!(saved("Rain plan.md"), "Ask who has the key today");
+
+        select(&boards, &["Menu"], cx);
+        click("Comment", cx);
+        cx.simulate_input("Too short");
+        enter(&boards, "Menu", cx);
+        assert_eq!(saved("Menu"), "Too short");
+        go_home(cx);
+        settle(cx);
+        select(&boards, &["Menu"], cx);
+        click("Comment", cx);
+        cx.simulate_input("!");
+        boards.update_in(cx, |boards, window, cx| boards.close(window, cx));
+        cx.run_until_parked();
+        assert_eq!(saved("Menu"), "Too short!");
     }
 
     fn panel(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> Vec<String> {

@@ -26,6 +26,8 @@ use gpui_kit::*;
 
 use self::caption::{Captioning, draw_caption};
 use self::columns::{Gap, Layer, Slot, Titling, area_of, stack};
+use self::comments::Commenting;
+pub use self::comments::FIELD_HEIGHT as COMMENT_HEIGHT;
 use self::files::{FILE_HEIGHT, draw_file, draw_link, guessed_link_height, paper_box};
 use self::lines::{Labeling, LineDrag, Target};
 use self::link_form::LinkForm;
@@ -537,6 +539,7 @@ pub struct Canvas {
     selected: HashSet<String>,
     naming: Option<Naming>,
     captioning: Option<Captioning>,
+    commenting: Option<Commenting>,
     link_form: Option<LinkForm>,
     may_name: bool,
     naming_soon: Option<Task<()>>,
@@ -602,6 +605,7 @@ impl Canvas {
             selected: HashSet::new(),
             naming: None,
             captioning: None,
+            commenting: None,
             link_form: None,
             may_name: false,
             naming_soon: None,
@@ -802,7 +806,8 @@ impl Canvas {
         let look = look.filter(|_| self.board_choice().is_some());
         let board_icon = look.map(|look| look.glyph.clone());
         let takes_tags = !self.chosen_tags().is_empty();
-        (takes_color || convert.is_some() || takes_tags).then(|| CardTools {
+        let takes_comment = self.takes_comment();
+        (takes_color || convert.is_some() || takes_tags || takes_comment).then(|| CardTools {
             line: None,
             locks_columns: self.locks_columns(),
             takes_color,
@@ -814,6 +819,7 @@ impl Canvas {
             can_edit_image: self.selected_image(cx).is_some(),
             loops: self.selected_loop(),
             takes_tags,
+            takes_comment,
         })
     }
 
@@ -1280,6 +1286,7 @@ impl Canvas {
             .retain(|id| self.columns.iter().any(|column| column.id == *id));
         self.selected_lines
             .retain(|id| self.lines.iter().any(|line| line.id == *id));
+        self.forget_lost_comment();
         self.follow_cursor();
         cx.notify();
     }
@@ -1358,6 +1365,7 @@ impl Canvas {
             || self.opening.is_some()
             || self.naming.is_some()
             || self.captioning.is_some()
+            || self.commenting.is_some()
             || self.labeling.is_some()
             || self.titling.is_some()
             || self.link_form.is_some()
@@ -2309,6 +2317,7 @@ impl Canvas {
             self.focus.focus(window, cx);
         }
         self.stop_captioning(window, cx);
+        self.stop_commenting(window, cx);
         self.stop_labeling(window, cx);
         self.stop_titling(window, cx);
         if let Some(Editing { index, editor, .. }) = self.editing.take() {
