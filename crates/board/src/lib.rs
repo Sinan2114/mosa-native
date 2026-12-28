@@ -557,12 +557,17 @@ impl Layout {
     }
 
     fn lines(&self, names: &Names) -> Vec<Line> {
+        let columns = self.columns(names);
+        let has = |id: &str| columns.iter().any(|column| column.id == id);
         let mut ids = HashSet::new();
         let entries = self.root.get("lines").and_then(Value::as_array);
         let lines = entries.into_iter().flatten().filter_map(Line::read);
         lines
             .filter_map(|mut line| {
                 for end in line.ends_mut() {
+                    if end.column().is_some_and(|id| !has(id)) {
+                        return None;
+                    }
                     if let End::Card(card) | End::Pin { card, .. } = end {
                         *card = (*names.get(&normalized(card))?).clone();
                     }
@@ -577,6 +582,23 @@ impl Layout {
         let gone = ends.find_map(|end| end.card().filter(|card| !dir.join(card).exists()));
         if let Some(card) = gone {
             return Err(Error::Moved(card.into()));
+        }
+        let has = |id: &str| {
+            let mut columns = self
+                .root
+                .get("columns")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten();
+            columns.any(|column| column.get("id").and_then(Value::as_str) == Some(id))
+        };
+        let mut ends = change
+            .to
+            .iter()
+            .flat_map(Line::ends)
+            .filter_map(End::column);
+        if ends.any(|id| !has(id)) {
+            return Err(Error::ColumnMoved);
         }
         let lines = self.root.entry("lines").or_insert_with(|| json!([]));
         let lines = lines

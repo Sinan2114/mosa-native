@@ -7,8 +7,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{
-    Action, BOARD_TILE, CARET_WIDTH, CLICK_DISTANCE, Canvas, Grabbed, LINE_HALF, Placed, Pressed,
-    SELECTION_WIDTH, adds_to_selection,
+    Action, BOARD_TILE, CARET_WIDTH, CLICK_DISTANCE, Canvas, Grabbed, LINE_HALF, Layer, Placed,
+    Pressed, SELECTION_WIDTH, adds_to_selection,
 };
 use crate::geometry::{Area, Spot};
 use crate::history::Doomed;
@@ -47,7 +47,7 @@ pub(super) enum Grip {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Target {
-    Dot(String),
+    Dot(End),
     Grip(String, Grip),
     Label(String),
     Line(String),
@@ -235,6 +235,21 @@ impl Canvas {
                     y: area.y + area.h * y,
                 })
             }
+            End::Column(id) => {
+                let area = self.column_area(self.column(id)?);
+                let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+                Shape {
+                    center: Spot { x, y },
+                    wall: Some(area),
+                }
+            }
+            End::ColumnPin { column, x, y } => {
+                let area = self.column_area(self.column(column)?);
+                Shape::point(Spot {
+                    x: area.x + area.w * x,
+                    y: area.y + area.h * y,
+                })
+            }
             End::Loose { x, y } => Shape::point(Spot { x: *x, y: *y }),
         })
     }
@@ -257,7 +272,11 @@ impl Canvas {
                 index.is_some_and(|index| !self.cards[index].is_hidden())
             })
         };
-        let is_shown = move |line: &&Line| line.ends().iter().all(has_card);
+        let has_column = |end: &&End| end.column().is_none_or(|id| self.column(id).is_some());
+        let is_shown = move |line: &&Line| {
+            let ends = line.ends();
+            ends.iter().all(has_card) && ends.iter().all(has_column)
+        };
         self.lines.iter().filter(is_shown)
     }
 
@@ -503,7 +522,9 @@ impl Canvas {
     pub(super) fn let_go(&self, doomed: &Doomed) -> Vec<LineChange> {
         let is_gone = |end: &End| {
             let mut names = doomed.cards.iter();
+            let mut columns = doomed.columns.iter();
             end.card().is_some_and(|card| names.any(|it| it == card))
+                || end.column().is_some_and(|id| columns.any(|it| it == id))
         };
         let change = |line: &Line| {
             let from = Some(line.clone());
@@ -563,10 +584,10 @@ impl Canvas {
         if let Some((id, grip, _)) = near.min_by(|a, b| a.2.total_cmp(&b.2)) {
             return Some(Target::Grip(id.clone(), grip));
         }
-        if let Some((name, corner)) = self.dot() {
+        if let Some((end, corner)) = self.dot() {
             let (dx, dy) = (corner.x - spot.x, corner.y - spot.y);
             if dx.abs().max(dy.abs()) * zoom <= GRIP_REACH {
-                return Some(Target::Dot(name.into()));
+                return Some(Target::Dot(end));
             }
         }
         let is_on = |area: &Area| {
@@ -626,8 +647,8 @@ impl Canvas {
         self.stop_editing(window, cx);
         self.focus.focus(window, cx);
         cx.notify();
-        if let Target::Dot(name) = target {
-            self.start_line(name, event);
+        if let Target::Dot(end) = target {
+            self.start_line(end, event);
             return;
         }
         let is_double = event.click_count == 2;
@@ -673,10 +694,15 @@ impl Canvas {
         }
         let is_chosen = |line: &&Line| !line.is_locked && self.selected_lines.contains(&line.id);
         let ends = self.shown_lines().filter(is_chosen).flat_map(Line::ends);
-        let joined: Vec<_> = ends.filter_map(End::card).collect();
+        let (joined, columns): (Vec<_>, Vec<_>) =
+            ends.map(|end| (end.card(), end.column())).unzip();
+        let columns = self.columns.iter().filter(|column| {
+            let is_joined = columns.contains(&Some(&*column.id));
+            !column.is_locked && (is_joined || self.selected_columns.contains(&column.id))
+        });
         let moves = |card: &Placed| {
             let is_chosen = self.selected.contains(&card.name);
-            card.slot.is_none() && (is_chosen || joined.contains(&card.name.as_str()))
+            card.slot.is_none() && (is_chosen || joined.contains(&Some(&*card.name)))
         };
         let cards = self.cards.iter().enumerate();
         let started_at = cards.filter(|(_, card)| moves(card));
@@ -685,7 +711,7 @@ impl Canvas {
             grabbed: Grabbed {
                 lifted: Default::default(),
                 spots: started_at.map(|(index, card)| (index, card.spot)).collect(),
-                columns: self.movable_columns(),
+                columns: columns.cloned().collect(),
                 lines: self.loose_lines(),
             },
         };
@@ -710,10 +736,10 @@ impl Canvas {
         cx.notify();
     }
 
-    fn start_line(&mut self, card: String, event: &MouseDownEvent) {
+    fn start_line(&mut self, from: End, event: &MouseDownEvent) {
         let at = self.view.to_canvas(self.on_canvas(event.position));
         let drag = LineDrag {
-            line: Line::new(End::Card(card), End::Loose { x: at.x, y: at.y }),
+            line: Line::new(from, End::Loose { x: at.x, y: at.y }),
             is_new: true,
             grip: Grip::To,
             grip_at: at,
@@ -789,18 +815,47 @@ impl Canvas {
         self.show_line(None, Some(&line));
     }
 
-    fn card_at(&self, spot: Spot) -> Option<usize> {
-        let point = Area {
-            x: spot.x,
-            y: spot.y,
-            w: 0.0,
-            h: 0.0,
+    fn joint_at(&self, spot: Spot, pins: bool) -> Option<(End, Area)> {
+        let layers = self.layers().into_iter().rev();
+        let areas = layers.map(|layer| {
+            let area = match layer {
+                Layer::Card(index) => self.cards[index].drawn_or_guessed_area(),
+                Layer::Column(index) => self.column_area(&self.columns[index]),
+            };
+            (layer, area)
+        });
+        let is_joint = |(layer, area): &(Layer, Area)| {
+            let skips = matches!(layer, Layer::Card(index) if {
+                let card = &self.cards[*index];
+                card.is_hidden() || card.slot.is_some() && !pins
+            });
+            !skips && area.contains(spot)
         };
-        let is_over = |card: &Placed| card.drawn_or_guessed_area().overlaps(&point);
-        self.cards.iter().rposition(is_over)
+        let (layer, area) = { areas }.find(is_joint)?;
+        let x = (spot.x - area.x) / area.w;
+        let y = (spot.y - area.y) / area.h;
+        Some(match layer {
+            Layer::Card(index) => {
+                let (card, face) = (self.cards[index].name.clone(), self.cards[index].face());
+                let pin = |card| End::Pin { card, x, y };
+                (if pins { pin(card) } else { End::Card(card) }, face)
+            }
+            Layer::Column(index) => {
+                let column = self.columns[index].id.clone();
+                let pin = |column| End::ColumnPin { column, x, y };
+                (
+                    if pins {
+                        pin(column)
+                    } else {
+                        End::Column(column)
+                    },
+                    area,
+                )
+            }
+        })
     }
 
-    fn landing(&self, drag: &LineDrag) -> Option<(usize, End)> {
+    fn landing(&self, drag: &LineDrag) -> Option<(End, Area)> {
         let line = self.line(&drag.line.id)?;
         let (pulled, other) = match drag.grip {
             Grip::From => (&line.from, &line.to),
@@ -810,27 +865,16 @@ impl Canvas {
         let End::Loose { x, y } = pulled else {
             return None;
         };
-        let index = self.card_at(Spot { x: *x, y: *y })?;
-        let card = self.cards[index].name.clone();
-        let area = self.cards[index].drawn_or_guessed_area();
-        let end = if drag.pins {
-            End::Pin {
-                card,
-                x: (x - area.x) / area.w,
-                y: (y - area.y) / area.h,
-            }
-        } else {
-            End::Card(card)
-        };
-        end.can_join(other).then_some((index, end))
+        let joint = self.joint_at(Spot { x: *x, y: *y }, drag.pins);
+        joint.filter(|(end, _)| end.can_join(other))
     }
 
-    fn aimed(&self) -> Option<usize> {
+    fn aimed(&self) -> Option<(End, Area)> {
         let drag = self.drag.as_ref().filter(|drag| drag.is_moving)?;
         let Action::Line(line) = &drag.action else {
             return None;
         };
-        self.landing(line).map(|(index, _)| index)
+        self.landing(line)
     }
 
     pub(super) fn drop_line(
@@ -842,7 +886,7 @@ impl Canvas {
         let Some(mut line) = self.line(&drag.line.id).cloned() else {
             return;
         };
-        let landing = self.landing(&drag).map(|(_, end)| end);
+        let landing = self.landing(&drag).map(|(end, _)| end);
         let end = match drag.grip {
             Grip::From => Some(&mut line.from),
             Grip::To => Some(&mut line.to),
@@ -850,7 +894,7 @@ impl Canvas {
         };
         if let Some(End::Loose { x, y }) = &end {
             let spot = Spot { x: *x, y: *y };
-            if self.card_at(spot).is_some() && landing.is_none() {
+            if self.joint_at(spot, drag.pins).is_some() && landing.is_none() {
                 self.show_line(Some(&line), drag.before());
                 cx.notify();
                 return;
@@ -944,14 +988,21 @@ impl Canvas {
     }
 
     fn render_aim(&self, cx: &App) -> Option<Div> {
-        let card = &self.cards[self.aimed()?];
-        let area = card.face();
+        let (end, area) = self.aimed()?;
+        let is_board = |name| {
+            let index = self.index_of(name);
+            index.is_some_and(|index| self.cards[index].look.is_some())
+        };
         let corner = self.view.to_screen(Spot {
             x: area.x,
             y: area.y,
         });
         let scaled = |length: f64| px((length * self.view.zoom) as f32);
-        let radius = if card.look.is_some() { 14.0 } else { 4.0 };
+        let radius = match end.card() {
+            Some(name) if is_board(name) => 14.0,
+            Some(_) => 4.0,
+            None => 0.0,
+        };
         Some(
             div()
                 .absolute()
@@ -965,19 +1016,26 @@ impl Canvas {
         )
     }
 
-    fn dot(&self) -> Option<(&str, Spot)> {
-        let mut names = self.selected.iter();
-        let (Some(name), None) = (names.next(), names.next()) else {
+    fn dot(&self) -> Option<(End, Spot)> {
+        let is_busy = self.drag.is_some() || self.is_occupied() || !self.selected_lines.is_empty();
+        if is_busy || self.selected.len() + self.selected_columns.len() != 1 {
             return None;
+        }
+        let (end, area) = match self.selected.iter().next() {
+            Some(name) => {
+                let card = &self.cards[self.index_of(name)?];
+                (End::Card(name.clone()), card.face())
+            }
+            None => {
+                let column = self.chosen_columns().next()?;
+                (End::Column(column.id.clone()), self.column_area(column))
+            }
         };
-        let has_more = !self.selected_lines.is_empty() || !self.selected_columns.is_empty();
-        let is_busy = self.drag.is_some() || self.is_occupied() || has_more;
-        let area = self.cards[self.index_of(name)?].face();
         let corner = Spot {
             x: area.x + area.w,
             y: area.y,
         };
-        (!is_busy).then_some((name, corner))
+        Some((end, corner))
     }
 
     fn render_dot(&self, cx: &App) -> Option<Div> {

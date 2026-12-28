@@ -1270,6 +1270,93 @@ mod tests {
         assert!(notice.unwrap().contains("another program"));
     }
 
+    fn with_line(ends: &str) -> String {
+        let lines = format!(r#""lines": [{{ "id": "l", {ends}, "arrow": "end" }}], "cards"#);
+        BOARD.replacen(r#""cards"#, &lines, 1)
+    }
+
+    fn line(dir: &TempDir) -> [serde_json::Value; 2] {
+        let line = layout(dir)["lines"][0].clone();
+        ["from", "to"].map(|end| line[end].clone())
+    }
+
+    #[gpui_kit::test]
+    fn a_line_joins_the_column_unless_it_is_held_still(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        click(100.0, 80.0, cx);
+        drag((200.0, 0.0), (400.0, 100.0), cx);
+        let column = serde_json::json!({ "column": "1" });
+        assert_eq!(line(&dir), ["A.md".into(), column]);
+        keys("secondary-z", cx);
+        click(100.0, 80.0, cx);
+        let left = Some(MouseButton::Left);
+        cx.simulate_mouse_move(at(200.0, 0.0), None, Modifiers::default());
+        cx.simulate_mouse_down(at(200.0, 0.0), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(at(469.0, 100.0), left, Modifiers::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        settle(cx);
+        cx.simulate_mouse_up(at(469.0, 100.0), MouseButton::Left, Modifiers::default());
+        settle(cx);
+        let pin = serde_json::json!({ "card": "B.md", "x": 0.5, "y": 0.5 });
+        assert_eq!(line(&dir), ["A.md".into(), pin]);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.notice.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_line_starts_at_the_corner_of_a_column(cx: &mut TestAppContext) {
+        let (dir, _canvas, cx) = open(BOARD, cx);
+        click(400.0, 20.0, cx);
+        drag((638.0, 0.0), (800.0, 100.0), cx);
+        let column = |id: &str| serde_json::json!({ "column": id });
+        assert_eq!(line(&dir), [column("1"), column("2")]);
+    }
+
+    #[gpui_kit::test]
+    fn cards_keep_their_lines_when_they_enter_and_leave(cx: &mut TestAppContext) {
+        let layout = with_line(r#""from": "A.md", "to": "C.md""#);
+        let (dir, canvas, cx) = open(&layout, cx);
+        drag((50.0, 80.0), (400.0, 90.0), cx);
+        assert_eq!(listed(&dir)[0][0], "A.md");
+        assert_eq!(line(&dir), ["A.md", "C.md"]);
+        let shown = |cx: &mut VisualTestContext| {
+            canvas.read_with(cx, |canvas, _| canvas.shown_lines().count())
+        };
+        assert_eq!(shown(cx), 1);
+        click(618.0, 20.0, cx);
+        assert_eq!(shown(cx), 0);
+        click(618.0, 20.0, cx);
+        drag((400.0, 100.0), (100.0, 550.0), cx);
+        assert_eq!(line(&dir), ["A.md", "C.md"]);
+        assert_eq!(shown(cx), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_line_of_a_deleted_column_stays_and_undo_joins_it(cx: &mut TestAppContext) {
+        let ends = r#""from": "C.md", "to": { "column": "2" }"#;
+        let (dir, canvas, cx) = open(&with_line(ends), cx);
+        let before = layout(&dir);
+        click(800.0, 20.0, cx);
+        keys("delete", cx);
+        assert!(line(&dir)[1]["x"].is_number());
+        check(&dir, &canvas, cx);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn dragging_a_line_takes_its_column(cx: &mut TestAppContext) {
+        let ends = r#""from": { "x": 760, "y": 500 }, "to": { "column": "2" }"#;
+        let (dir, canvas, cx) = open(&with_line(ends), cx);
+        let middle = canvas.read_with(cx, |canvas, _| canvas.line_middle("l"));
+        cx.update(|window, cx| window.drag(middle, middle + point(px(10.), px(20.)), cx));
+        settle(cx);
+        assert_eq!(frame(&canvas, "2", cx)[..2], [710.0, 20.0]);
+        assert_eq!(line(&dir)[0], serde_json::json!({ "x": 770, "y": 520 }));
+        check(&dir, &canvas, cx);
+    }
+
     fn arrange_again(dir: &TempDir) -> Vec<Placed> {
         let cards = board::read(dir.path()).unwrap();
         cards.into_iter().map(Placed::new).collect()

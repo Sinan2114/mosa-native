@@ -23,6 +23,8 @@ const KEYS: [&str; 11] = [
 pub enum End {
     Card(String),
     Pin { card: String, x: f64, y: f64 },
+    Column(String),
+    ColumnPin { column: String, x: f64, y: f64 },
     Loose { x: f64, y: f64 },
 }
 
@@ -30,17 +32,28 @@ impl End {
     pub fn card(&self) -> Option<&str> {
         match self {
             End::Card(card) | End::Pin { card, .. } => Some(card),
-            End::Loose { .. } => None,
+            _ => None,
+        }
+    }
+
+    pub fn column(&self) -> Option<&str> {
+        match self {
+            End::Column(column) | End::ColumnPin { column, .. } => Some(column),
+            _ => None,
         }
     }
 
     pub fn is_loose(&self) -> bool {
-        self.card().is_none()
+        matches!(self, End::Loose { .. })
+    }
+
+    fn is_pin(&self) -> bool {
+        matches!(self, End::Pin { .. } | End::ColumnPin { .. })
     }
 
     pub fn can_join(&self, other: &End) -> bool {
-        let are_pins = matches!((self, other), (End::Pin { .. }, End::Pin { .. }));
-        are_pins || self.is_loose() || self.card() != other.card()
+        let is_same = (self.card(), self.column()) == (other.card(), other.column());
+        self.is_pin() && other.is_pin() || self.is_loose() || !is_same
     }
 
     pub fn rename(&mut self, from: &str, to: &str) {
@@ -56,11 +69,21 @@ impl End {
             return Some(End::Card(card.into()));
         }
         let end = value.as_object()?;
-        if end.contains_key("column") {
-            return None;
+        let number = |key| end.get(key).and_then(Value::as_f64);
+        let spot = number("x").zip(number("y"));
+        if let Some(column) = end.get("column") {
+            let column = column.as_str()?.into();
+            return Some(match spot {
+                Some((x, y)) => End::ColumnPin {
+                    column,
+                    x: x.clamp(0.0, 1.0),
+                    y: y.clamp(0.0, 1.0),
+                },
+                None => End::Column(column),
+            });
         }
         let card = end.get("card").map(|card| card.as_str().map(String::from));
-        let (x, y) = (end.get("x")?.as_f64()?, end.get("y")?.as_f64()?);
+        let (x, y) = spot?;
         Some(match card {
             Some(card) => End::Pin {
                 card: card?,
@@ -77,6 +100,11 @@ impl End {
             End::Pin { card, x, y } => {
                 let (x, y) = (number(share(*x)), number(share(*y)));
                 json!({ "card": normalized(card), "x": x, "y": y })
+            }
+            End::Column(column) => json!({ "column": column }),
+            End::ColumnPin { column, x, y } => {
+                let (x, y) = (number(share(*x)), number(share(*y)));
+                json!({ "column": column, "x": x, "y": y })
             }
             End::Loose { x, y } => json!({ "x": number(x.round()), "y": number(y.round()) }),
         }
@@ -172,8 +200,10 @@ impl Line {
     pub fn rounded(mut self) -> Self {
         for end in self.ends_mut() {
             match end {
-                End::Card(_) => {}
-                End::Pin { x, y, .. } => (*x, *y) = (share(*x), share(*y)),
+                End::Card(_) | End::Column(_) => {}
+                End::Pin { x, y, .. } | End::ColumnPin { x, y, .. } => {
+                    (*x, *y) = (share(*x), share(*y))
+                }
                 End::Loose { x, y } => (*x, *y) = (x.round(), y.round()),
             }
         }

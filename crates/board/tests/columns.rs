@@ -1,6 +1,6 @@
 use std::fs;
 
-use board::{Column, ColumnChange, change, open};
+use board::{Column, ColumnChange, End, Line, LineChange, change, open};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -163,4 +163,43 @@ fn a_deleted_column_comes_back_to_its_place_with_everything_it_had() {
     for key in ["id", "title", "w", "collapsed", "above", "comment", "tags"] {
         assert_eq!(first[key], was[key], "{key}");
     }
+}
+
+#[test]
+fn a_line_joins_a_column_or_a_point_of_it() {
+    let lines = r##""lines": [
+      { "id": "a", "from": "a.md", "to": { "column": "2" }, "arrow": "end" },
+      { "id": "b", "from": { "column": "1", "x": 1.5, "y": 0.25 }, "to": { "column": "2" } },
+      { "id": "c", "from": { "column": "1" }, "to": { "column": "1", "x": 0, "y": 0 } },
+      { "id": "d", "from": "a.md", "to": { "column": "gone" } }
+    ], "cards"##;
+    let dir = folder(&LAYOUT.replacen(r#""cards"#, lines, 1));
+    let before = layout(&dir);
+    let shown = open(dir.path()).unwrap().lines;
+    let ids: Vec<_> = shown.iter().map(|line| line.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!(shown[0].to, End::Column("2".into()));
+    let (column, x, y) = ("1".into(), 1.0, 0.25);
+    assert_eq!(shown[1].from, End::ColumnPin { column, x, y });
+    let mut to = shown[0].clone();
+    to.from = End::ColumnPin {
+        column: "3".into(),
+        x: 0.5,
+        y: 1.0,
+    };
+    let done = LineChange {
+        from: Some(shown[0].clone()),
+        to: Some(to),
+    };
+    change(dir.path(), &[], &[], std::slice::from_ref(&done)).unwrap();
+    let from = json!({ "column": "3", "x": 0.5, "y": 1 });
+    assert_eq!(layout(&dir)["lines"][0]["from"], from);
+    change(dir.path(), &[], &[], &[done.back()]).unwrap();
+    assert_eq!(layout(&dir), before);
+    let gone = Line::new(End::Card("a.md".into()), End::Column("gone".into()));
+    let gone = LineChange {
+        from: None,
+        to: Some(gone),
+    };
+    assert!(change(dir.path(), &[], &[], &[gone]).is_err());
 }
