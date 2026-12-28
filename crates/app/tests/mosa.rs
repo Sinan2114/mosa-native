@@ -8,6 +8,34 @@ fn mosa(args: &[&str]) -> Output {
 }
 
 #[test]
+fn a_picture_tells_how_many_cards_are_unsorted() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path().join("Trip");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("One.md"), "One").unwrap();
+    let image = folder.path().join("board.png");
+    let args = [
+        "picture",
+        project.to_str().unwrap(),
+        image.to_str().unwrap(),
+    ];
+    let output = mosa(&args);
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("1 card is in Unsorted"), "{error}");
+    assert!(!image.exists() && !project.join("board.json").exists());
+
+    std::fs::write(project.join("Two.md"), "Two").unwrap();
+    std::fs::write(project.join("Three.md"), "Three").unwrap();
+    let layout = r#"{ "cards": [{ "name": "One.md", "x": 0, "y": 0 }] }"#;
+    std::fs::write(project.join("board.json"), layout).unwrap();
+    let output = mosa(&args);
+    let message = String::from_utf8(output.stdout).unwrap();
+    assert!(message.contains("2 cards are in Unsorted"), "{message}");
+    assert!(message.contains("(364 x"), "{message}");
+}
+
+#[test]
 fn an_error_reaches_the_terminal() {
     let folder = tempfile::tempdir().unwrap();
     let project = folder.path().join("Año 1");

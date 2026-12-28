@@ -80,7 +80,8 @@ Each folder has its own, with the position of **its** cards:
 
 - `name`: the exact name of the file, with its extension, or of the folder.
 - `x`, `y`: the top left corner, in whole numbers. `x` grows to the right and `y` grows down. They
-  can be negative. A card without them is drawn in any free spot, so always write them.
+  can be negative. A card without them is not on the board: see "Unsorted" below. Write them always,
+  unless the user asks you to leave a card there.
 - `w`: the width of a note or an image. Without it, 300. The least is 160, and 80 for an image.
 - `title`, only for images: an optional caption under the image, in plain text. `\n` starts a new line.
 - `crop`, `rotate` and `flip`, only for images: how the image looks. The file never changes.
@@ -125,6 +126,10 @@ about the same thing: they line up on their own and never overlap.
 - `color`: paints the frame, not its cards. `tags` and `comment` are also its own, and not of its cards.
 - `locked: true`: the user locked it. Do not move it.
 
+**Unsorted** is a tray at the side of the board with the cards that have no `x` and `y` and are not in a
+column. The user drags them from there to the board. It follows the order of `cards`, and what is not
+listed goes last, by name. Do not write a position for a card that the user left there, unless they ask.
+
 **Lines** join two cards, and are drawn above them. Use one when the relation says something, such as
 a cause, a step or who knows whom, not to decorate.
 
@@ -142,7 +147,7 @@ a cause, a step or who knows whom, not to decorate.
   side. A negative `off` goes to the other side. Use it to go around a card in the way.
 - `locked: true`: the user locked it. Do not move it.
 
-A line to a card or a column that does not exist is not drawn. Leave room for a label: 80 or more
+A line to a card in Unsorted, or to a card or a column that does not exist, is not drawn. Leave room for a label: 80 or more
 between the two cards.
 
 **Keep everything else you find**, even if this app does not show it.
@@ -217,6 +222,8 @@ In PowerShell, write `&` before the command. Then open the image to look at it.
 - For a board inside, add `--board "Characters/Villains"`.
 - A big board is made smaller to fit. To read a part, add `--area "x,y,width,height"`, with the
   same numbers as `board.json`.
+- Cards in Unsorted are not in the picture. The command says how many there are: if one is yours, you
+  forgot its position.
 - Fix what you added if it overlaps, is cut or is too far away, or if a line crosses other cards, and
   look again.
 - If the command is not found, read this file again: the path may have changed. If it still fails,
