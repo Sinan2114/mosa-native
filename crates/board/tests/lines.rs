@@ -79,9 +79,9 @@ fn a_change_touches_only_what_changed_and_is_undone() {
         let (x, y) = (1.0 / 3.0, 1.0);
         line.to = End::Pin { card, x, y };
     });
-    change(dir.path(), &[], std::slice::from_ref(&done)).unwrap();
+    change(dir.path(), &[], &[], std::slice::from_ref(&done)).unwrap();
     assert_eq!(layout(&dir), expected);
-    change(dir.path(), &[], &[done.back()]).unwrap();
+    change(dir.path(), &[], &[], &[done.back()]).unwrap();
     assert_eq!(layout(&dir), before);
 }
 
@@ -94,11 +94,11 @@ fn a_change_from_outside_is_never_discarded() {
     let before = layout(&dir);
     let pointed = edit(&line, |line| line.arrow = Arrow::Start);
     for refused in [pointed, LineChange { from, to: None }] {
-        assert!(change(dir.path(), &[], &[refused]).is_err());
+        assert!(change(dir.path(), &[], &[], &[refused]).is_err());
     }
     assert_eq!(layout(&dir), before);
     let dashed = edit(&line, |line| line.is_dashed = true);
-    change(dir.path(), &[], &[dashed]).unwrap();
+    change(dir.path(), &[], &[], &[dashed]).unwrap();
     assert_eq!(layout(&dir)["lines"][0]["arrow"], "none");
 }
 
@@ -111,15 +111,15 @@ fn lines_are_created_and_deleted() {
         from: None,
         to: Some(line),
     };
-    assert!(change(dir.path(), &[], &[create(line("gone.md"))]).is_err());
+    assert!(change(dir.path(), &[], &[], &[create(line("gone.md"))]).is_err());
     let created = create(line("a.md"));
-    change(dir.path(), &[], std::slice::from_ref(&created)).unwrap();
+    change(dir.path(), &[], &[], std::slice::from_ref(&created)).unwrap();
     let expected = json!([
         { "id": created.id(), "from": "a.md", "to": { "x": 4, "y": -4 }, "arrow": "end" }
     ]);
     assert_eq!(layout(&dir)["lines"], expected);
-    assert!(change(dir.path(), &[], std::slice::from_ref(&created)).is_err());
-    change(dir.path(), &[], &[created.back()]).unwrap();
+    assert!(change(dir.path(), &[], &[], std::slice::from_ref(&created)).is_err());
+    change(dir.path(), &[], &[], &[created.back()]).unwrap();
     assert_eq!(layout(&dir).get("lines"), None);
 }
 
@@ -128,8 +128,8 @@ fn a_deleted_line_comes_back_with_what_the_app_does_not_know() {
     let dir = folder(LAYOUT);
     let from = lines(&dir).pop();
     let gone = LineChange { from, to: None };
-    change(dir.path(), &[], std::slice::from_ref(&gone)).unwrap();
-    change(dir.path(), &[], &[gone.back()]).unwrap();
+    change(dir.path(), &[], &[], std::slice::from_ref(&gone)).unwrap();
+    change(dir.path(), &[], &[], &[gone.back()]).unwrap();
     let lines = layout(&dir)["lines"].as_array().unwrap().clone();
     assert_eq!(lines.last().unwrap()["note"], "mine");
 }
@@ -137,6 +137,6 @@ fn a_deleted_line_comes_back_with_what_the_app_does_not_know() {
 #[test]
 fn a_change_without_anything_to_do_does_not_touch_the_board() {
     let dir = tempfile::tempdir().unwrap();
-    board::change(dir.path(), &[], &[]).unwrap();
+    board::change(dir.path(), &[], &[], &[]).unwrap();
     assert!(!dir.path().join("board.json").exists());
 }

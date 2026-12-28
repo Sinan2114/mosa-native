@@ -10,7 +10,7 @@ account, no database, no cloud.
 
 > **Status:** early. You can open a board and the boards inside it, move, resize, create
 > and delete cards, add images and GIFs, see them large, edit notes, use colors
-> and headings, join cards with lines, and give boards an icon or a cover.
+> and headings, stack cards in columns, join them with lines, and give boards an icon or a cover.
 
 ## Download
 
@@ -35,17 +35,17 @@ Windows.
 - Move notes with the mouse and edit their text.
 - Keep everything in place after closing the app.
 
-Nested boards, images and lines came after. Columns come later.
+Nested boards, images, lines and columns came after.
 
 ## How ideas are stored
 
-A board is a folder. Each Markdown file in it is a note, and each image is a card. Positions and lines are saved
-in a `board.json` file next to them. A folder inside a board is another board, with the name of the
+A board is a folder. Each Markdown file in it is a note, and each image is a card. Positions, columns and
+lines are saved in a `board.json` file next to them. A folder inside a board is another board, with the name of the
 folder.
 
 ```text
 Ideas/
-├── board.json      where each card is, and the lines
+├── board.json      where each card is, the columns and the lines
 ├── Note.md         a note
 ├── photo.jpg       an image
 └── StoryBoard/     another board
@@ -99,7 +99,7 @@ On a board:
 | Wheel                            | Moves around the board                      |
 | `Ctrl` + wheel                   | Zooms at the cursor                         |
 | Drag a card                      | Moves it, or all the selected ones          |
-| Drag a tool from the left        | Creates a note, line or board there         |
+| Drag a tool from the left        | Creates a note, line, board or column there |
 | Click a tool                     | Creates it in the middle of the view        |
 | Click the dots under Board       | Offers a color swatch and a heading         |
 | Click Add image                  | Chooses images from the computer            |
@@ -108,7 +108,7 @@ On a board:
 | Click a card                     | Selects it                                  |
 | `Shift` + click a card           | Adds it to the selection, or takes it off   |
 | Drag on an empty spot            | Selects what the box touches                |
-| `Ctrl` + `A`                     | Selects every card and line                 |
+| `Ctrl` + `A`                     | Selects every card, column and line         |
 | `Escape`, or click an empty spot | Clears the selection                        |
 | Arrow keys, `Shift` for more     | Move the selected cards                     |
 | Drag the edge of a card          | Changes its size and saves it               |
@@ -116,17 +116,25 @@ On a board:
 | `Ctrl` + `Z`                     | Undoes the last change                      |
 | `Ctrl` + `Shift` + `Z`, or `Y`   | Repeats what was undone                     |
 | Click a selected board's name    | Renames it and its folder                   |
+| Drag a column by its title       | Moves it with its cards                     |
+| Drag a card over a column        | Puts it where the gap opens                 |
+| Drag a card out of a column      | Takes it back to the board                  |
+| Drag the right edge of a column  | Changes its width                           |
+| Click a selected column's title  | Edits it                                    |
+| Click the corner of a column     | Collapses it to its title, or expands it    |
+| `Delete` on a selected column    | Sends it and its cards to the trash         |
 | Drag the dot of a selected card  | Draws a line to where it is dropped         |
 | Click a line                     | Selects it, with its tools at the left      |
 | Drag a line                      | Moves it with its cards                     |
 | Drag the middle dot of a line    | Curves it. A double click makes it straight |
-| Drag an end of a line            | Takes it to another card or empty spot      |
+| Drag an end of a line            | Takes it to another card, column or spot    |
 | Click a selected line's label    | Edits it. `Shift` + `Enter` adds a line     |
 | Double click a note              | Edits its text                              |
 | Double click a swatch            | Changes its color                           |
 | Double click a board             | Opens it                                    |
 | Double click an image            | Shows it large                              |
 | Select cards, click **Color**    | Changes their color, or takes it off        |
+| Select a column, click the dots  | Locks its position, or unlocks it           |
 | Select boards, click **Icon**    | Changes their icon, or gives them a cover   |
 | Select notes, click the dots     | Turns them into headings, and back          |
 | Select an image, click **Edit**  | Opens it to crop, rotate or flip it         |

@@ -61,12 +61,13 @@ pub enum Kind {
     Note,
     Line,
     Board,
+    Column,
     Swatch,
     Heading,
 }
 
 impl Kind {
-    const FIRST: [Kind; 3] = [Kind::Note, Kind::Line, Kind::Board];
+    const FIRST: [Kind; 4] = [Kind::Note, Kind::Line, Kind::Board, Kind::Column];
     const MORE: [Kind; 2] = [Kind::Swatch, Kind::Heading];
 
     pub fn label(self) -> &'static str {
@@ -74,6 +75,7 @@ impl Kind {
             Kind::Note => "Note",
             Kind::Line => "Line",
             Kind::Board => "Board",
+            Kind::Column => "Column",
             Kind::Swatch => "Color",
             Kind::Heading => "Heading",
         }
@@ -132,6 +134,7 @@ pub struct LineTools {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardTools {
     pub line: Option<LineTools>,
+    pub locks_columns: Option<bool>,
     pub takes_color: bool,
     pub convert: Option<Convert>,
     pub color: Option<u32>,
@@ -174,6 +177,7 @@ pub enum ToolEvent {
     CardMore,
     Convert(Convert),
     Line(LineEdit),
+    LockColumns,
     Weight,
     EditImage,
     Back,
@@ -269,9 +273,10 @@ pub fn card_menu(
     cx: &App,
 ) -> Option<Stateful<Div>> {
     let convert = |convert: Convert| (convert.label(), convert.icon());
-    let (label, icon) = match tools.line {
-        Some(line) if line.is_locked => ("Unlock Position", "icons/lock-open.svg"),
-        Some(_) => ("Lock Position", "icons/lock.svg"),
+    let lines_lock = tools.line.map(|line| line.is_locked);
+    let (label, icon) = match lines_lock.or(tools.locks_columns) {
+        Some(true) => ("Unlock Position", "icons/lock-open.svg"),
+        Some(false) => ("Lock Position", "icons/lock.svg"),
         None => convert(tools.convert?),
     };
     let convert = tools.convert;
@@ -296,7 +301,11 @@ pub fn card_menu(
         .text_size(px(14.))
         .line_height(px(20.))
         .on_click(move |_, window, cx| {
-            let event = convert.map_or(ToolEvent::Line(LineEdit::Lock), ToolEvent::Convert);
+            let lock = match lines_lock {
+                Some(_) => ToolEvent::Line(LineEdit::Lock),
+                None => ToolEvent::LockColumns,
+            };
+            let event = convert.map_or(lock, ToolEvent::Convert);
             on_event(event, window, cx);
         })
         .child(
@@ -550,7 +559,7 @@ fn card_tools(
     let line = tools
         .line
         .map(|line| line_tools(line, bar, colors, on_event.clone()));
-    let has_more = tools.convert.is_some() || tools.line.is_some();
+    let has_more = tools.convert.is_some() || tools.line.is_some() || tools.locks_columns.is_some();
     let (focus, text) = (colors.focus, colors.text);
     div()
         .absolute()
@@ -682,6 +691,7 @@ fn draw_tool(
         Kind::Note => note_icon(lift, colors).into_any_element(),
         Kind::Line => line_icon(colors).into_any_element(),
         Kind::Board => board_icon(lift, colors).into_any_element(),
+        Kind::Column => column_icon(lift, colors).into_any_element(),
         Kind::Swatch => swatch_icon(lift, colors).into_any_element(),
         Kind::Heading => heading_icon(colors).into_any_element(),
     };
@@ -789,6 +799,36 @@ fn board_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
         .child(square(17., 8., 3.5, 0.25))
         .child(square(8., 17., 2., 0.75))
         .child(square(17., 17., 2., 0.5))
+}
+
+fn column_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
+    let strip = |top: f32, height: f32| {
+        div()
+            .absolute()
+            .left(px(3.))
+            .top(px(top))
+            .w(px(26.))
+            .h(px(height))
+            .bg(colors.tool_strip)
+    };
+    div()
+        .relative()
+        .size(px(32.))
+        .rounded(px(2.))
+        .bg(colors.tool_paper)
+        .shadow(shadows(lift, colors))
+        .child(
+            div()
+                .absolute()
+                .left(px(7.))
+                .top(px(4.))
+                .w(px(18.))
+                .h(px(1.5))
+                .rounded(px(0.75))
+                .bg(colors.text),
+        )
+        .child(strip(9., 9.5))
+        .child(strip(19.5, 9.5))
 }
 
 fn swatch_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {

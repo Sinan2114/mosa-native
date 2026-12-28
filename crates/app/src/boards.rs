@@ -371,6 +371,11 @@ impl Boards {
                     canvas.update(cx, |canvas, cx| canvas.edit_line(edit, window, cx));
                 }
             }
+            ToolEvent::LockColumns => {
+                if let Page::Board(canvas) = &self.page {
+                    canvas.update(cx, |canvas, cx| canvas.lock_columns(window, cx));
+                }
+            }
             ToolEvent::Convert(convert) => {
                 if let Page::Board(canvas) = &self.page {
                     canvas.update(cx, |canvas, cx| canvas.convert(convert, window, cx));

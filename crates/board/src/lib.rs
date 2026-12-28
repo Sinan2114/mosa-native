@@ -1,3 +1,4 @@
+mod column;
 mod cover;
 mod create;
 mod edit;
@@ -22,6 +23,8 @@ use unicode_normalization::UnicodeNormalization;
 
 use edit::number;
 
+use column::Names;
+pub use column::{Column, ColumnChange};
 pub use cover::{Cover, CoverFile, change_cover, is_cover, load_cover, read_cover};
 pub use create::{
     clean_name, copy_image, create_board, create_heading, create_note, create_swatch, rename_board,
@@ -192,6 +195,7 @@ pub enum Error {
     Changed,
     Moved(String),
     LineMoved,
+    ColumnMoved,
     NotText,
     BadName,
     Taken,
@@ -210,6 +214,9 @@ impl fmt::Display for Error {
             }
             Error::LineMoved => {
                 write!(f, "the line was changed or deleted by another program")
+            }
+            Error::ColumnMoved => {
+                write!(f, "the column was changed or deleted by another program")
             }
             Error::NotText => write!(f, "the file is not UTF-8 text"),
             Error::BadName => write!(
@@ -236,6 +243,7 @@ impl From<io::Error> for Error {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Contents {
     pub cards: Vec<Card>,
+    pub columns: Vec<Column>,
     pub lines: Vec<Line>,
 }
 
@@ -243,7 +251,7 @@ impl From<Vec<Card>> for Contents {
     fn from(cards: Vec<Card>) -> Self {
         Self {
             cards,
-            lines: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -286,8 +294,15 @@ pub fn open(dir: &Path) -> Result<Contents, Error> {
     }
     found.sort_by(|(a, left), (b, right)| a.cmp(b).then_with(|| left.name.cmp(&right.name)));
     let cards: Vec<_> = found.into_iter().map(|(_, card)| card).collect();
-    let lines = layout.lines(&cards);
-    Ok(Contents { cards, lines })
+    let names = cards
+        .iter()
+        .map(|card| (normalized(&card.name), card.name.clone()))
+        .collect();
+    Ok(Contents {
+        columns: layout.columns(&names),
+        lines: layout.lines(&names),
+        cards,
+    })
 }
 
 pub fn save_moves(dir: &Path, moves: &[Move]) -> Result<(), Error> {
@@ -299,16 +314,24 @@ pub fn save_moves(dir: &Path, moves: &[Move]) -> Result<(), Error> {
 }
 
 pub fn shift(dir: &Path, shifts: &[Shift]) -> Result<(), Error> {
-    change(dir, shifts, &[])
+    change(dir, shifts, &[], &[])
 }
 
-pub fn change(dir: &Path, shifts: &[Shift], lines: &[LineChange]) -> Result<(), Error> {
-    if shifts.is_empty() && lines.is_empty() {
+pub fn change(
+    dir: &Path,
+    shifts: &[Shift],
+    columns: &[ColumnChange],
+    lines: &[LineChange],
+) -> Result<(), Error> {
+    if shifts.is_empty() && columns.is_empty() && lines.is_empty() {
         return Ok(());
     }
     let mut layout = Layout::read(dir)?;
     for shift in shifts {
         layout.shift(dir, shift)?;
+    }
+    if !columns.is_empty() {
+        layout.change_columns(&card_names(dir)?, columns)?;
     }
     for line in lines {
         layout.change_line(dir, line)?;
@@ -366,6 +389,17 @@ pub fn replace_note(dir: &Path, name: &str, text: &str) -> Result<Note, Error> {
 
 fn is_card(name: &str) -> bool {
     !name.starts_with('.') && !IGNORED.contains(&name)
+}
+
+fn card_names(dir: &Path) -> io::Result<Names> {
+    let mut names = Names::new();
+    for file in fs::read_dir(dir)? {
+        let name = file?.file_name().to_string_lossy().into_owned();
+        if is_card(&name) {
+            names.insert(normalized(&name), name);
+        }
+    }
+    Ok(names)
 }
 
 fn count_inside(dir: &Path) -> (usize, usize) {
@@ -475,17 +509,65 @@ impl Layout {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn lines(&self, cards: &[Card]) -> Vec<Line> {
-        let names: HashMap<_, _> = cards
-            .iter()
-            .map(|card| (normalized(&card.name), &card.name))
-            .collect();
+    fn columns(&self, names: &Names) -> Vec<Column> {
+        let entries = self.root.get("columns").and_then(Value::as_array);
+        let entries = entries.into_iter().flatten().enumerate();
+        let (mut ids, mut taken) = (HashSet::new(), HashSet::new());
+        entries
+            .filter_map(|(index, entry)| {
+                let mut column = Column::read(entry, index, names)?;
+                if !ids.insert(column.id.clone()) {
+                    return None;
+                }
+                column.cards.retain(|card| taken.insert(card.clone()));
+                Some(column)
+            })
+            .collect()
+    }
+
+    fn change_columns(&mut self, names: &Names, changes: &[ColumnChange]) -> Result<(), Error> {
+        let shown = self.columns(names);
+        let columns = self.root.entry("columns").or_insert_with(|| json!([]));
+        let columns = columns
+            .as_array_mut()
+            .ok_or_else(|| Error::Damaged("\"columns\" is not a list".into()))?;
+        for change in changes {
+            let is_it =
+                |column: &Value| column.get("id").and_then(Value::as_str) == Some(change.id());
+            let index = columns.iter().position(is_it);
+            let shown = shown.iter().find(|column| column.id == change.id());
+            match (&change.from, &change.to, index.zip(shown)) {
+                (None, Some(to), None) => to.insert_in(columns, names),
+                (Some(from), None, Some((index, shown))) if from.is_like(shown) => {
+                    columns.remove(index);
+                }
+                (Some(from), Some(to), Some((index, shown))) => {
+                    let entry = columns[index].as_object_mut().ok_or(Error::ColumnMoved)?;
+                    if !from.change(to, shown, entry, names) {
+                        return Err(Error::ColumnMoved);
+                    }
+                }
+                _ => return Err(Error::ColumnMoved),
+            }
+        }
+        if columns.is_empty() {
+            self.root.shift_remove("columns");
+        }
+        Ok(())
+    }
+
+    fn lines(&self, names: &Names) -> Vec<Line> {
+        let columns = self.columns(names);
+        let has = |id: &str| columns.iter().any(|column| column.id == id);
         let mut ids = HashSet::new();
         let entries = self.root.get("lines").and_then(Value::as_array);
         let lines = entries.into_iter().flatten().filter_map(Line::read);
         lines
             .filter_map(|mut line| {
                 for end in line.ends_mut() {
+                    if end.column().is_some_and(|id| !has(id)) {
+                        return None;
+                    }
                     if let End::Card(card) | End::Pin { card, .. } = end {
                         *card = (*names.get(&normalized(card))?).clone();
                     }
@@ -500,6 +582,23 @@ impl Layout {
         let gone = ends.find_map(|end| end.card().filter(|card| !dir.join(card).exists()));
         if let Some(card) = gone {
             return Err(Error::Moved(card.into()));
+        }
+        let has = |id: &str| {
+            let mut columns = self
+                .root
+                .get("columns")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten();
+            columns.any(|column| column.get("id").and_then(Value::as_str) == Some(id))
+        };
+        let mut ends = change
+            .to
+            .iter()
+            .flat_map(Line::ends)
+            .filter_map(End::column);
+        if ends.any(|id| !has(id)) {
+            return Err(Error::ColumnMoved);
         }
         let lines = self.root.entry("lines").or_insert_with(|| json!([]));
         let lines = lines

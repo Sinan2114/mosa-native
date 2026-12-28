@@ -255,6 +255,7 @@ async fn take(
     let frame = window
         .update(cx, |_, window, cx| {
             window.draw(cx).clear(cx);
+            canvas.update(cx, |canvas, _| canvas.stack_cards());
             choose(area, &canvas.read(cx).areas()).map(Frame::new)
         })
         .map_err(undrawn)??;
@@ -310,7 +311,7 @@ async fn draw(
                 let tile = window.update(cx, |_, window, cx| {
                     canvas.update(cx, |canvas, cx| canvas.look_from(View { corner, zoom }, cx));
                     window.draw(cx).clear(cx);
-                    let is_settled = images.read(cx).is_settled();
+                    let is_settled = images.read(cx).is_settled() && canvas.read(cx).is_settled();
                     is_settled.then(|| window.render_to_image()).transpose()
                 })??;
                 match tile {

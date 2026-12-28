@@ -50,6 +50,11 @@ impl Area {
         }
     }
 
+    pub fn contains(&self, spot: Spot) -> bool {
+        let across = (self.x..=self.x + self.w).contains(&spot.x);
+        across && (self.y..=self.y + self.h).contains(&spot.y)
+    }
+
     pub fn overlaps(&self, other: &Area) -> bool {
         self.x < other.x + other.w
             && other.x < self.x + self.w
