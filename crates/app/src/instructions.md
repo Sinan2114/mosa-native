@@ -49,6 +49,16 @@ Notes show headings (`#`, `##`), bold, italic, strikethrough, links, lists, and 
 `- [x]`). Every line break is kept. Other Markdown, such as tables, quotes or code, shows as plain
 text with its symbols.
 
+**Links to a board or note** are Markdown links with a path relative to the folder of the note, with
+spaces and symbols encoded: `[The crew](../Characters/The%20crew)`.
+
+Two kinds of files made by Mosa point to something else by its path from the project folder. Here
+they are drawn as a file:
+
+- `.shortcut`: another way into a board, with a line `Board=Characters/Villains`.
+- `.synced`: a copy of a note that shares its text, with a line `Note=Characters/Ana.md`. To change
+  the text, edit the note it names.
+
 ## `board.json`
 
 Each folder has its own, with the position of **its** cards:
@@ -195,6 +205,11 @@ and deleting the old one. When you rename, change the name everywhere in `board.
 `lines` and `columns`, where it can be in `cards` and in `above`. When you move a card to another board, take its
 entry in `cards` to that board's `board.json` with a new position.
 
+The app corrects what points to a board when the user renames it there, but not when you do it. After
+you rename or move something, look in every board and in `.trash` for links, `Board=` and `Note=`
+lines that lead to it or to anything inside it, and correct them. If you move a note, correct also
+the links inside it. In `.trash/index.json`, correct `path` if it goes through the board.
+
 **Deleting**, only if the user asks: never delete for good. To delete a column, take it out of
 `columns` and delete its cards too, or give them a position if they stay. For a file or folder, move it to
 `.trash/<id>/` in the project folder, with a new `id`, and take it out of `board.json`. Then add an
@@ -215,3 +230,6 @@ restore it from the app:
 `type` is `note`, `board`, `image`, `link` or `file`. `path` is the list of folders from the project folder
 to the board, `[]` for Home. `layout` is the entry it had in `cards`. If `lines` had lines to that
 card, move them to a `lines` list in this entry.
+
+Before you delete a note that a `.synced` file names, or a board with such a note inside, tell the user
+to delete it in the app, which gives its text to a copy.
