@@ -1,7 +1,49 @@
 use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use std::{fs, io, mem};
 
-use gpui_kit::component::{ActiveTheme, Theme};
+use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
 use gpui_kit::*;
+use serde_json::{Value, json};
+
+const SWITCH_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-d"
+} else {
+    "ctrl-shift-d"
+};
+const HELD_KEY: Duration = Duration::from_millis(100);
+
+actions!(mosa, [SwitchTheme]);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Choice {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
+impl Choice {
+    pub const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::System];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
+        }
+    }
+}
+
+struct Chosen {
+    choice: Choice,
+    file: Option<PathBuf>,
+    saving: Task<()>,
+    pressed_at: Option<Instant>,
+}
+
+impl Global for Chosen {}
 
 pub struct Palette {
     pub page: Hsla,
@@ -204,13 +246,91 @@ pub fn add_fonts(cx: &App) {
     }
 }
 
-pub fn follow_system(window: &mut Window, cx: &mut App) {
-    apply(window, cx);
-    window.observe_window_appearance(apply).detach();
+pub fn default_file() -> Option<PathBuf> {
+    Some(dirs::data_local_dir()?.join("mosa-native/theme.json"))
 }
 
-fn apply(window: &mut Window, cx: &mut App) {
-    Theme::sync_system_appearance(Some(window), cx);
+fn read(file: &Path) -> Choice {
+    let bytes = fs::read(file).unwrap_or_default();
+    let saved: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    let is_saved = |choice: &Choice| saved["theme"] == choice.key();
+    Choice::ALL.into_iter().find(is_saved).unwrap_or_default()
+}
+
+fn save(file: &Path, choice: Choice) -> io::Result<()> {
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let bytes = serde_json::to_vec_pretty(&json!({ "theme": choice.key() }))?;
+    board::write_file(file, &bytes)
+}
+
+pub fn init(file: Option<PathBuf>, cx: &mut App) {
+    cx.set_global(Chosen {
+        choice: file.as_deref().map(read).unwrap_or_default(),
+        file,
+        saving: Task::ready(()),
+        pressed_at: None,
+    });
+    cx.bind_keys([KeyBinding::new(SWITCH_KEY, SwitchTheme, None)]);
+    cx.on_action(|_: &SwitchTheme, cx| switch(cx));
+    cx.on_app_quit(|cx| mem::replace(&mut cx.global_mut::<Chosen>().saving, Task::ready(())))
+        .detach();
+}
+
+pub fn choice(cx: &App) -> Choice {
+    cx.try_global::<Chosen>()
+        .map_or(Choice::default(), |chosen| chosen.choice)
+}
+
+fn switch(cx: &mut App) {
+    let now = cx.background_executor().now();
+    let before = cx.global_mut::<Chosen>().pressed_at.replace(now);
+    if before.is_some_and(|before| now - before < HELD_KEY) {
+        return;
+    }
+    let choice = if cx.theme().is_dark() {
+        Choice::Light
+    } else {
+        Choice::Dark
+    };
+    choose(choice, cx);
+}
+
+pub fn choose(choice: Choice, cx: &mut App) {
+    let executor = cx.background_executor().clone();
+    let chosen = cx.global_mut::<Chosen>();
+    chosen.choice = choice;
+    if let Some(file) = chosen.file.clone() {
+        let before = mem::replace(&mut chosen.saving, Task::ready(()));
+        chosen.saving = executor.spawn(async move {
+            before.await;
+            if let Err(error) = save(&file, choice) {
+                eprintln!("The theme could not be saved: {error}");
+            }
+        });
+    }
+    apply(None, cx);
+}
+
+pub fn follow(window: &mut Window, cx: &mut App) {
+    apply(Some(window), cx);
+    window
+        .observe_window_appearance(|window, cx| apply(Some(window), cx))
+        .detach();
+}
+
+fn apply(window: Option<&mut Window>, cx: &mut App) {
+    let (mode, forced) = match choice(cx) {
+        Choice::Light => (Some(ThemeMode::Light), Some(WindowAppearance::Light)),
+        Choice::Dark => (Some(ThemeMode::Dark), Some(WindowAppearance::Dark)),
+        Choice::System => (None, None),
+    };
+    cx.set_window_appearance(forced);
+    match mode {
+        Some(mode) => Theme::change(mode, window, cx),
+        None => Theme::sync_system_appearance(window, cx),
+    }
     let palette = palette(cx);
     let is_dark = cx.theme().is_dark();
     Theme::update(cx, |theme| {
@@ -261,6 +381,21 @@ mod tests {
     use std::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn the_choice_is_read_as_it_was_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("data/theme.json");
+        assert_eq!(read(&file), Choice::System);
+        for choice in Choice::ALL {
+            save(&file, choice).unwrap();
+            assert_eq!(read(&file), choice);
+        }
+        for damaged in ["{", "[]", "{\"theme\": 3}", "{\"theme\": \"red\"}", ""] {
+            fs::write(&file, damaged).unwrap();
+            assert_eq!(read(&file), Choice::System, "{damaged}");
+        }
+    }
 
     #[test]
     fn text_is_readable_on_every_color() {

@@ -641,7 +641,7 @@ mod tests {
         cx.update(|cx| windows::init(Some(file.clone()), cx));
         let mut start = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            theme::follow_system(window, cx);
+            theme::follow(window, cx);
             let view = cx.new(|cx| Start::new(Some(file), None, window, cx));
             start = Some(view.clone());
             Root::new(view, window, cx)

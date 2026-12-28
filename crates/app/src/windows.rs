@@ -132,7 +132,7 @@ pub fn open_start(problem: Option<SharedString>, cx: &mut App) {
         ..Default::default()
     };
     let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-        theme::follow_system(window, cx);
+        theme::follow(window, cx);
         cx.new(|cx| Start::new(recent_file, problem, window, cx))
     });
     cx.spawn(async move |cx| {
@@ -215,7 +215,7 @@ fn open_board(
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
-        theme::follow_system(window, cx);
+        theme::follow(window, cx);
         let open = cx.windows();
         let projects = &mut cx.global_mut::<Windows>().projects;
         projects.retain(|(_, window)| open.contains(window));
@@ -239,10 +239,13 @@ fn open_board(
 mod tests {
     use std::fs;
     use std::prelude::v1::test;
+    use std::time::Duration;
 
+    use gpui_kit::component::ActiveTheme;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::theme::Choice;
 
     fn prepare(cx: &mut TestAppContext) -> TempDir {
         cx.update(gpui_kit::init);
@@ -331,6 +334,34 @@ mod tests {
 
         press_open_another(project, cx);
         assert_eq!(cx.windows().len(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn the_theme_changes_in_every_window_and_is_remembered(cx: &mut TestAppContext) {
+        let dir = prepare(cx);
+        let file = dir.path().join("data/theme.json");
+        cx.update(|cx| theme::init(Some(file.clone()), cx));
+        open(dir.path().join("Story"), cx);
+        cx.update(|cx| open_start(None, cx));
+        cx.run_until_parked();
+        let is_dark = |cx: &mut TestAppContext| cx.update(|cx| cx.theme().is_dark());
+        assert!(!is_dark(cx));
+        for (window, dark) in cx.windows().into_iter().zip([true, false]) {
+            cx.simulate_keystrokes(window, "secondary-shift-d secondary-shift-d");
+            cx.run_until_parked();
+            assert_eq!(is_dark(cx), dark);
+            cx.executor().advance_clock(Duration::from_secs(1));
+        }
+        let saved = |cx: &mut TestAppContext| {
+            cx.update(|cx| theme::init(Some(file.clone()), cx));
+            cx.update(|cx| theme::choice(cx))
+        };
+        assert_eq!(saved(cx), Choice::Light);
+        cx.update(|cx| theme::choose(Choice::Dark, cx));
+        cx.run_until_parked();
+        assert_eq!(saved(cx), Choice::Dark);
+        open(dir.path().join("Año 1"), cx);
+        assert!(is_dark(cx));
     }
 
     #[gpui_kit::test]
