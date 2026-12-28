@@ -1,6 +1,6 @@
 use std::fs;
 
-use board::{rename_board, trash};
+use board::{Restored, rename_board, restore, trash, undo_trash};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -109,7 +109,7 @@ fn what_is_in_the_trash_follows_its_board() {
     rename(&dir, "", "Menu", "Food");
     assert_eq!(index(&dir)[0]["path"], json!(["Food"]));
     assert_eq!(text(&dir, "Plan.md"), "[drinks](./Food/Drinks.md)");
-    let restored = board::restore(dir.path(), &id).unwrap();
+    let restored = restore(dir.path(), &id).unwrap();
     assert_eq!(restored.path, ["Food"]);
     assert_eq!(text(&dir, "Food/Drinks.md"), "[plan](../Plan.md)");
 }
@@ -154,4 +154,65 @@ fn a_damaged_trash_does_not_stop_the_rest() {
     assert_eq!(renamed.left, ["the trash"]);
     assert_eq!(text(&dir, "Plan.md"), "[m](./Food)");
     assert_eq!(text(&dir, ".trash/index.json"), "[{");
+}
+
+#[test]
+fn references_follow_what_is_restored_somewhere_else() {
+    let dir = project(&[
+        (
+            "Old/Cast/Bio.md",
+            "[t](../../T) [me](../Cast) [note](../Note.md)",
+        ),
+        ("Old/Note.md", "[bio](Cast/Bio.md)"),
+        ("T/Note.md", "[cast](../Old/Cast) [note](../Old/Note.md)"),
+        ("T/cast.shortcut", "Board=Old/Cast\n"),
+        ("T/bio.synced", "Note=Old/Cast/Bio.md\n"),
+    ]);
+    let note = throw(&dir, "Old", "Note.md");
+    let cast = throw(&dir, "Old", "Cast");
+    fs::remove_dir_all(dir.path().join("Old")).unwrap();
+    let Restored { path, name, left } = restore(dir.path(), &cast).unwrap();
+    assert_eq!((path.len(), &*name, left.len()), (0, "Cast", 0));
+    assert_eq!(
+        text(&dir, "Cast/Bio.md"),
+        "[t](../T) [me](../Cast) [note](../Old/Note.md)"
+    );
+    let trashed = text(&dir, &format!(".trash/{note}/Note.md"));
+    assert_eq!(trashed, "[bio](../Cast/Bio.md)");
+    assert_eq!(
+        text(&dir, "T/Note.md"),
+        "[cast](../Cast) [note](../Old/Note.md)"
+    );
+    assert_eq!(text(&dir, "T/cast.shortcut"), "Board=Cast\n");
+    assert_eq!(text(&dir, "T/bio.synced"), "Note=Cast/Bio.md\n");
+
+    restore(dir.path(), &note).unwrap();
+    assert_eq!(text(&dir, "Note.md"), "[bio](./Cast/Bio.md)");
+    assert_eq!(
+        text(&dir, "T/Note.md"),
+        "[cast](../Cast) [note](../Note.md)"
+    );
+    assert_eq!(
+        text(&dir, "Cast/Bio.md"),
+        "[t](../T) [me](../Cast) [note](../Note.md)"
+    );
+}
+
+#[test]
+fn what_took_the_place_keeps_its_references() {
+    let dir = project(&[
+        ("Menu/Drinks.md", "[self](../Menu) [plan](../Plan.md)"),
+        ("Menu/Me.shortcut", "Board=Menu\n"),
+        ("Plan.md", "[m](Menu)"),
+    ]);
+    let menu = trash(dir.path(), &[], "Menu").unwrap();
+    write(&dir, "Menu/Other.md", "[self](../Menu)");
+    let restored = undo_trash(dir.path(), &menu).unwrap();
+    assert_eq!(restored.name, "Menu (restored)");
+    assert_eq!(text(&dir, "Plan.md"), "[m](Menu)");
+    assert_eq!(text(&dir, "Menu/Other.md"), "[self](../Menu)");
+    let inside = "[self](.) [plan](../Plan.md)";
+    assert_eq!(text(&dir, "Menu (restored)/Drinks.md"), inside);
+    let pointer = text(&dir, "Menu (restored)/Me.shortcut");
+    assert_eq!(pointer, "Board=Menu (restored)\n");
 }

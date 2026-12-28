@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 use crate::create::free_name;
 use crate::edit::number;
+use crate::references::follow;
 use crate::{
     Content, Error, Layout, Style, end_name, entry_name, normalized, read_color, read_content,
     rename_ends, replace, write_file,
@@ -39,6 +40,7 @@ impl Trashed {
 pub struct Restored {
     pub path: Vec<String>,
     pub name: String,
+    pub left: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -291,7 +293,10 @@ fn bring_back(root: &Path, id: &str, removed: Option<&Removed>) -> Result<Restor
     })?;
     let _ = write_index(root, &entries);
     let _ = fs::remove_dir(entry.holder(root));
-    Ok(Restored { path, name })
+    let (from, to) = (entry.at(), [&path[..], &[name.clone()]].concat());
+    let is_replaced = board_dir(root, &from).exists();
+    let left = follow(root, &from, &to, !is_replaced);
+    Ok(Restored { path, name, left })
 }
 
 pub fn delete_forever(root: &Path, id: &str) -> Result<(), Error> {

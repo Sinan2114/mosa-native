@@ -8,6 +8,7 @@ use gpui_kit::*;
 use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 
+use crate::boards::describe_left;
 use crate::canvas::Preview;
 use crate::images::Images;
 use crate::saver::Saver;
@@ -129,6 +130,7 @@ impl TrashPanel {
             } else {
                 format!(" as {}", restored.name)
             };
+            this.problem = describe_left(&restored.left).map(SharedString::from);
             this.notice = Some(format!("{gone}Restored to {place}{renamed}").into());
             cx.emit(TrashEvent::Restored);
         };

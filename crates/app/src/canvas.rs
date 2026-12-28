@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use board::{
     Board, Card, Column, ColumnChange, Content, Contents, Cover, CoverFile, Edit, Error, Height,
-    Image, LineChange, Link, Move, Place, Removed, Renamed, Style, Trashed,
+    Image, LineChange, Link, Move, Place, Removed, Renamed, Restored, Style, Trashed,
 };
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
@@ -389,7 +389,7 @@ struct Trashing {
 }
 
 struct Restoring {
-    cards: Vec<(Gone, Result<String, Error>)>,
+    cards: Vec<(Gone, Result<Restored, Error>)>,
     changes: Changes,
     result: Result<(), Error>,
     contents: Result<Contents, Error>,
@@ -1846,7 +1846,7 @@ impl Canvas {
         let work = move || {
             let restore = |gone: Gone| {
                 let restored = board::undo_trash(&root, &gone.removed);
-                (gone, restored.map(|restored| restored.name))
+                (gone, restored)
             };
             let mut result = Ok(());
             changes.columns.retain(|column| {
@@ -1857,7 +1857,7 @@ impl Canvas {
             });
             let cards: Vec<_> = gone.into_iter().rev().map(restore).collect();
             for (Gone { name, .. }, restored) in &cards {
-                if let Ok(new_name) = restored {
+                if let Ok(Restored { name: new_name, .. }) = restored {
                     let lines = changes.lines.iter_mut();
                     lines.for_each(|line| line.rename(name, new_name));
                 }
@@ -1887,10 +1887,14 @@ impl Canvas {
                 let (mut names, mut spots) = (Vec::new(), HashMap::new());
                 for (Gone { name, spot, .. }, restored) in restored.cards.into_iter().rev() {
                     match restored {
-                        Ok(new_name) => {
+                        Ok(restored) => {
+                            let new_name = restored.name;
                             if new_name != name {
                                 this.history.renamed(way, &name, &new_name);
                                 this.warn(format!("{name} came back as {new_name}"), cx);
+                            }
+                            if let Some(problem) = describe_left(&restored.left) {
+                                this.warn(problem, cx);
                             }
                             spots.insert(new_name.clone(), spot);
                             names.push(new_name);
