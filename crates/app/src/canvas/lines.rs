@@ -35,7 +35,7 @@ const DOT_INK: u32 = 0x323b4a;
 const DOT_STEP: f64 = 6.0;
 const DOT: f64 = 2.0;
 const FIELD_SIZE: Size = Size::XSmall;
-const FIELD_MARGIN: Pixels = px(10.);
+pub(super) const FIELD_MARGIN: Pixels = px(10.);
 const LONGEST_LABEL: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

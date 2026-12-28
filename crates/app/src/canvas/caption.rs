@@ -5,6 +5,7 @@ use gpui_kit::component::{ActiveTheme, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::lines::FIELD_MARGIN;
 use super::{Canvas, Placed, adds_to_selection};
 use crate::note::{LINE_HEIGHT, TEXT_SIZE};
 
@@ -132,10 +133,11 @@ impl Canvas {
             .p_0()
             .text_size(scaled(TEXT_SIZE))
             .line_height(scaled(LINE_HEIGHT));
-        let side = (scaled(SIDE) - FIELD_SIZE.input_px()).max(px(0.));
+        let side = scaled(SIDE) - FIELD_SIZE.input_px();
+        let typed = div().ml(side).mr(side - FIELD_MARGIN).child(typed);
         Some(
             caption_box(zoom, cx)
-                .px(side)
+                .px_0()
                 .id("caption")
                 .cursor_text()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -186,6 +188,7 @@ mod tests {
 
     use super::super::OpenImage;
     use super::*;
+    use crate::geometry::View;
     use crate::images::Images;
     use crate::saver::Saver;
 
@@ -310,6 +313,25 @@ mod tests {
         keys("escape", cx);
         assert_eq!(height(&canvas, cx), plain + LINE_HEIGHT);
         assert_eq!(title(&dir, "A.png").unwrap(), "Paper lantern\ntwo");
+    }
+
+    #[gpui_kit::test]
+    fn the_field_keeps_the_size_of_the_caption_at_any_zoom(cx: &mut TestAppContext) {
+        let long = "A caption that is long enough to need more than one line";
+        let (_dir, canvas, cx) = open(&BOARD.replace("Paper lantern", long), cx);
+        for zoom in [0.3, 0.5, 0.8, 1.0, 1.3, 2.0] {
+            canvas.update(cx, |canvas, cx| {
+                let corner = canvas.view.corner;
+                canvas.look_from(View { corner, zoom }, cx);
+            });
+            settle(cx);
+            let plain = height(&canvas, cx);
+            double_click(on_caption(&canvas, "A.png", cx), cx);
+            assert!(canvas.read_with(cx, |canvas, _| canvas.is_captioning("A.png")));
+            let typed = height(&canvas, cx);
+            assert!((typed - plain).abs() < 0.01, "{zoom}: {plain} {typed}");
+            keys("escape", cx);
+        }
     }
 
     #[gpui_kit::test]
