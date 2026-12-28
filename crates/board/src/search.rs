@@ -193,6 +193,11 @@ impl Texts {
         }
     }
 
+    pub fn board(&self, path: &[String]) -> Option<&About> {
+        let mut boards = self.boards.iter().map(|(about, _)| about);
+        boards.find(|about| about.path == path)
+    }
+
     pub fn search(&self, typed: &str) -> Vec<Group> {
         if !is_long_enough(typed) {
             return Vec::new();

@@ -17,24 +17,61 @@ use crate::canvas::{Crumb, count_label};
 use crate::images::{Images, Want};
 use crate::theme::{self, palette};
 use crate::toolbar;
+use crate::viewed::Viewed;
 
 const WIDTH: Pixels = px(420.);
 const SHOWN: usize = 5;
 const MOST_ROWS: usize = 200;
+const RECENT: usize = 8;
 
 pub enum SearchEvent {
     Pick(Vec<String>, Option<Place>),
     Close,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Order {
+    Viewed,
+    Modified,
+    Relevance,
+}
+
+impl Order {
+    const ALL: [Order; 3] = [Order::Viewed, Order::Modified, Order::Relevance];
+
+    fn label(self) -> &'static str {
+        match self {
+            Order::Viewed => "Last viewed",
+            Order::Modified => "Last modified",
+            Order::Relevance => "Relevance",
+        }
+    }
+
+    fn sort(self, groups: &mut [Group], viewed: &Viewed) {
+        groups.sort_by_key(|group| cmp::Reverse(group.hits.len()));
+        match self {
+            Order::Viewed => groups.sort_by_cached_key(|Group { about, .. }| {
+                let place = viewed.iter().position(|path| *path == about.path);
+                place.unwrap_or(usize::MAX)
+            }),
+            Order::Modified => groups.sort_by_key(|group| cmp::Reverse(group.about.modified)),
+            Order::Relevance => {}
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 enum Row {
+    Recent(Vec<String>),
     Hit(Vec<String>, Place),
     More(Vec<String>),
 }
 
 pub struct SearchPanel {
     root: PathBuf,
+    viewed: Viewed,
+    order: Order,
+    is_ordering: bool,
     field: Entity<InputState>,
     typed: SharedString,
     texts: Option<Arc<Texts>>,
@@ -54,7 +91,7 @@ pub struct SearchPanel {
 impl EventEmitter<SearchEvent> for SearchPanel {}
 
 impl SearchPanel {
-    pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: PathBuf, viewed: Viewed, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
             let field = InputState::new(window, cx).placeholder("Search");
             field.focus(window, cx);
@@ -80,6 +117,9 @@ impl SearchPanel {
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             root,
+            viewed,
+            order: Order::Viewed,
+            is_ordering: false,
             field,
             typed: SharedString::default(),
             texts: None,
@@ -129,14 +169,11 @@ impl SearchPanel {
             return;
         };
         let typed = self.typed.clone();
-        let searching = cx.background_spawn(async move {
-            let mut groups = texts.search(&typed);
-            groups.sort_by_key(|group| cmp::Reverse(group.hits.len()));
-            groups
-        });
+        let searching = cx.background_spawn(async move { texts.search(&typed) });
         self.searching = Some(cx.spawn(async move |this, cx| {
-            let groups = searching.await;
+            let mut groups = searching.await;
             let _ = this.update(cx, |this, cx| {
+                this.order.sort(&mut groups, &this.viewed);
                 this.found = Some(groups);
                 if this.picks_first {
                     this.enter(cx);
@@ -144,6 +181,28 @@ impl SearchPanel {
                 cx.notify();
             });
         }));
+    }
+
+    fn sort(&mut self, order: Order, window: &mut Window, cx: &mut Context<Self>) {
+        self.order = order;
+        self.is_ordering = false;
+        self.chosen = None;
+        self.list.set_offset(Point::default());
+        if let Some(groups) = &mut self.found {
+            order.sort(groups, &self.viewed);
+        }
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn is_ready(&self) -> bool {
+        is_long_enough(&self.typed)
+    }
+
+    fn recent(&self) -> impl Iterator<Item = &About> {
+        let texts = self.texts.iter();
+        let boards = texts.flat_map(|texts| self.viewed.iter().filter_map(|it| texts.board(it)));
+        boards.filter(|about| !about.path.is_empty()).take(RECENT)
     }
 
     fn groups(&self) -> impl Iterator<Item = (&Group, &[Hit])> {
@@ -162,6 +221,12 @@ impl SearchPanel {
     }
 
     fn rows(&self) -> Vec<Row> {
+        if !self.is_ready() {
+            let recent = self.recent();
+            return recent
+                .map(|about| Row::Recent(about.path.clone()))
+                .collect();
+        }
         let mut rows = Vec::new();
         for (group, hits) in self.groups() {
             let path = &group.about.path;
@@ -195,7 +260,7 @@ impl SearchPanel {
     }
 
     fn enter(&mut self, cx: &mut Context<Self>) {
-        if self.found.is_none() {
+        if self.is_ready() && self.found.is_none() {
             self.picks_first = true;
             return;
         }
@@ -208,6 +273,7 @@ impl SearchPanel {
 
     fn pick(&mut self, row: Row, cx: &mut Context<Self>) {
         match row {
+            Row::Recent(path) => cx.emit(SearchEvent::Pick(path, None)),
             Row::Hit(path, place) => {
                 let hits = self.found.iter().flatten();
                 let mut hits = hits
@@ -233,7 +299,12 @@ impl SearchPanel {
         }
     }
 
-    fn render_board(&self, about: &About, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_board(
+        &self,
+        about: &About,
+        is_chosen: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = palette(cx);
         let hover = cx.theme().accent;
         let count = count_label(&board::Board {
@@ -263,6 +334,7 @@ impl SearchPanel {
         div()
             .id(SharedString::from(format!("board {}", path.join("/"))))
             .test_support()
+            .relative()
             .px(px(12.))
             .pt(px(8.))
             .pb(px(4.))
@@ -289,11 +361,18 @@ impl SearchPanel {
                             .child(count),
                     ),
             )
+            .children(self.follow(is_chosen))
             .when(!path.is_empty(), |row| {
                 row.role(Role::Button)
                     .aria_label(label)
                     .cursor_pointer()
-                    .hover(move |row| row.bg(hover))
+                    .map(|row| {
+                        if is_chosen {
+                            row.bg(colors.track)
+                        } else {
+                            row.hover(move |row| row.bg(hover))
+                        }
+                    })
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(SearchEvent::Pick(path.clone(), None));
                     }))
@@ -411,7 +490,7 @@ impl SearchPanel {
                 .flex_none()
                 .pb(px(4.))
                 .when(at > 0, |section| section.border_t_1().border_color(edge))
-                .child(self.render_board(&group.about, cx));
+                .child(self.render_board(&group.about, false, cx));
             for hit in hits {
                 let row = Row::Hit(path.clone(), hit.place.clone());
                 let is_chosen = chosen == Some(&row);
@@ -433,6 +512,97 @@ impl SearchPanel {
             sections.push(self.render_message(text, cx).into_any_element());
         }
         sections
+    }
+
+    fn render_recent(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let rows = self.rows();
+        let chosen = self.chosen(&rows);
+        let boards = self.recent().enumerate();
+        let boards: Vec<_> = boards
+            .map(|(at, about)| self.render_board(about, at == chosen, cx))
+            .collect();
+        let is_empty = self.texts.is_some() && boards.is_empty();
+        let none = is_empty.then(|| self.render_message("No boards viewed yet.", cx));
+        div()
+            .id("recent")
+            .min_h_0()
+            .py(px(4.))
+            .overflow_y_scroll()
+            .track_scroll(&self.list)
+            .child(
+                div()
+                    .px(px(12.))
+                    .pt(px(4.))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(palette(cx).subtle)
+                    .child("Recently viewed"),
+            )
+            .children(boards)
+            .children(none)
+    }
+
+    fn render_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (colors, hover) = (palette(cx), cx.theme().accent);
+        let choice = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .px(px(4.))
+                .py(px(2.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(transparent_black())
+                .focus_visible(move |it| it.border_color(colors.focus))
+                .cursor_pointer()
+                .hover(move |it| it.bg(hover))
+                .child(label)
+        };
+        let menu = self.is_ordering.then(|| {
+            let orders = Order::ALL.map(|order| {
+                choice(order.label(), order.label())
+                    .when(order == self.order, |it| it.bg(colors.track))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .on_click(cx.listener(move |this, _, window, cx| this.sort(order, window, cx)))
+            });
+            toolbar::popover(false, cx)
+                .absolute()
+                .top(px(28.))
+                .left(px(8.))
+                .p(px(4.))
+                .border_1()
+                .border_color(cx.theme().border)
+                .children(orders)
+        });
+        let open = choice("order", self.order.label())
+            .aria_label(format!("Sort results: {}", self.order.label()))
+            .child(Icon::new(IconName::ChevronDown).size(px(12.)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.is_ordering = !this.is_ordering;
+                cx.notify();
+            }));
+        div()
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pl(px(8.))
+            .pr(px(12.))
+            .py(px(5.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(colors.subtle)
+            .child(open)
+            .child(self.count())
+            .children(menu.map(|menu| deferred(menu).with_priority(2)))
     }
 
     fn follow(&self, is_chosen: bool) -> Option<impl IntoElement + use<>> {
@@ -480,6 +650,7 @@ impl SearchPanel {
 
 fn row_id(row: &Row) -> SharedString {
     match row {
+        Row::Recent(path) => format!("recent {}", path.join("/")),
         Row::Hit(path, Place::Card(name)) => format!("card {}/{name}", path.join("/")),
         Row::Hit(path, Place::Column(id)) => format!("column {}/{id}", path.join("/")),
         Row::Hit(path, Place::Line(id)) => format!("line {}/{id}", path.join("/")),
@@ -518,8 +689,14 @@ fn crumb_of(root: &Path, about: &About, scale: f64) -> Crumb {
 impl Render for SearchPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = window.scale_factor().into();
-        let wants = self.groups();
-        let wants = wants.filter_map(|(group, _)| crumb_of(&self.root, &group.about, scale).want);
+        let is_ready = self.is_ready();
+        let boards: Vec<_> = if is_ready {
+            self.groups().map(|(group, _)| &group.about).collect()
+        } else {
+            self.recent().collect()
+        };
+        let wants = boards.into_iter();
+        let wants = wants.filter_map(|about| crumb_of(&self.root, about, scale).want);
         let wants = wants.collect();
         self.images
             .update(cx, |images, cx| images.show(wants, false, cx));
@@ -536,7 +713,6 @@ impl Render for SearchPanel {
             .h_full()
             .text_size(px(14.))
             .prefix(glass);
-        let is_ready = is_long_enough(&self.typed);
         let results = is_ready.then(|| {
             let is_empty = self.found.as_ref().is_some_and(Vec::is_empty);
             let none = is_empty.then(|| self.render_message("No results.", cx));
@@ -554,23 +730,18 @@ impl Render for SearchPanel {
                 .children(none)
                 .children(self.render_found(cx))
         });
-        let bar = is_ready.then(|| {
-            div()
-                .flex_none()
-                .flex()
-                .justify_end()
-                .px(px(12.))
-                .py(px(8.))
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .text_color(colors.subtle)
-                .child(self.count())
-        });
+        let bar = is_ready.then(|| self.render_bar(cx));
         toolbar::popover(false, cx)
             .id("search-panel")
             .role(Role::Group)
             .aria_label("Search")
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(SearchEvent::Close)))
+            .on_action(cx.listener(|this, _: &Escape, _, cx| {
+                if mem::take(&mut this.is_ordering) {
+                    cx.notify();
+                } else {
+                    cx.emit(SearchEvent::Close);
+                }
+            }))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.choose(-1, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.choose(1, cx)))
             .w(WIDTH)
@@ -578,20 +749,30 @@ impl Render for SearchPanel {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .when(self.is_ordering, |panel| panel.min_h(px(190.)))
             .child(
                 div()
                     .flex_none()
                     .h(px(44.))
-                    .when(is_ready, |field| field.border_b_1().border_color(edge))
+                    .border_b_1()
+                    .border_color(edge)
                     .child(field),
             )
             .children(bar)
             .children(results)
+            .children((!is_ready).then(|| self.render_recent(cx)))
     }
 }
 
 #[cfg(test)]
 impl SearchPanel {
+    pub fn places(&self) -> Vec<String> {
+        let place = |row: &Row| match row {
+            Row::Recent(path) | Row::Hit(path, _) | Row::More(path) => path.join("/"),
+        };
+        self.rows().iter().map(place).collect()
+    }
+
     pub fn labels(&self) -> Vec<String> {
         let hits = self.groups().flat_map(|(_, hits)| hits);
         hits.map(|hit| hit.label.text.clone()).collect()

@@ -27,6 +27,7 @@ use crate::search::{SearchEvent, SearchPanel};
 use crate::theme::palette;
 use crate::toolbar::{self, Bar, CardTools, Kind, Menu, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
+use crate::viewed::{self, Viewed};
 use crate::viewer::{CloseViewer, EditShown, Viewer};
 use crate::watcher::{self, Change};
 use crate::windows;
@@ -78,6 +79,8 @@ pub struct Boards {
     open: Option<Open>,
     trash: Option<Entity<TrashPanel>>,
     search: Option<Entity<SearchPanel>>,
+    viewed: Viewed,
+    viewed_file: Option<PathBuf>,
     wanted: Option<(Vec<String>, Place)>,
     search_button: Rc<Cell<Bounds<Pixels>>>,
     viewer: Option<Entity<Viewer>>,
@@ -139,6 +142,8 @@ impl Boards {
             open: None,
             trash: None,
             search: None,
+            viewed: vec![Vec::new()],
+            viewed_file: None,
             wanted: None,
             search_button: Rc::default(),
             viewer: None,
@@ -197,6 +202,34 @@ impl Boards {
         canvas
     }
 
+    pub fn remember(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        self.viewed = viewed::read(&file, &self.root);
+        self.viewed_file = Some(file);
+        self.note_view(cx);
+    }
+
+    fn note_view(&mut self, cx: &mut Context<Self>) {
+        if let Page::Board(_) = self.page
+            && self.viewed.first() != Some(&self.path)
+        {
+            viewed::add(&mut self.viewed, &self.path);
+            self.save_viewed(cx);
+        }
+    }
+
+    fn save_viewed(&self, cx: &Context<Self>) {
+        let Some(file) = self.viewed_file.clone() else {
+            return;
+        };
+        let (root, viewed) = (self.root.clone(), self.viewed.clone());
+        cx.background_spawn(async move {
+            if let Err(error) = viewed::save(&file, &root, &viewed) {
+                eprintln!("Could not save the boards viewed: {error}");
+            }
+        })
+        .detach();
+    }
+
     fn follow(&mut self, RenamedBoard { before, after }: &RenamedBoard, cx: &mut Context<Self>) {
         self.visited = mem::take(&mut self.visited)
             .into_iter()
@@ -210,6 +243,17 @@ impl Boards {
                 },
             )
             .collect();
+        for path in &mut self.viewed {
+            let mut folder = self.root.clone();
+            folder.extend(&*path);
+            let moved = moved_path(&folder, before, after);
+            let inside = moved.as_deref().map(|moved| moved.strip_prefix(&self.root));
+            if let Some(Ok(inside)) = inside {
+                let names = inside.iter().map(|name| name.to_string_lossy().into());
+                *path = names.collect();
+            }
+        }
+        self.save_viewed(cx);
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -245,6 +289,7 @@ impl Boards {
         self.path = path;
         self.page = page;
         self.open = None;
+        self.note_view(cx);
         let had_search = self.search.take().is_some();
         if self.viewer.take().is_some() | self.image_editor.take().is_some() | had_search {
             self.focus_page(window, cx);
@@ -778,8 +823,8 @@ impl Boards {
         self.open = None;
         self.trash = None;
         self.viewer = None;
-        let root = self.root.clone();
-        let search = cx.new(|cx| SearchPanel::new(root, window, cx));
+        let (root, viewed) = (self.root.clone(), self.viewed.clone());
+        let search = cx.new(|cx| SearchPanel::new(root, viewed, window, cx));
         cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
             SearchEvent::Pick(path, place) => {
                 this.wanted = place.clone().map(|place| (path.clone(), place));
@@ -3403,5 +3448,82 @@ mod tests {
         wait(cx);
         keys("enter", cx);
         assert!(notice(&boards, cx).unwrap().contains("no longer"));
+    }
+
+    fn places(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> Vec<String> {
+        settle(cx);
+        boards.read_with(cx, |boards, cx| {
+            boards.search.as_ref().unwrap().read(cx).places()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn recent_boards_are_listed_and_remembered(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let data = tempfile::tempdir().unwrap();
+        let file = data.path().join(viewed::FILE);
+        fs::create_dir(dir.path().join("Music")).unwrap();
+        boards.update(cx, |boards, cx| boards.remember(file.clone(), cx));
+        look(&boards, cx);
+        wait(cx);
+        keys("secondary-k", cx);
+        assert!(places(&boards, cx).is_empty());
+        keys("escape", cx);
+
+        search_and_enter("music", cx);
+        go_home(cx);
+        enter(&boards, "Menu", cx);
+        keys("secondary-k", cx);
+        assert_eq!(places(&boards, cx), ["Menu", "Music"]);
+        keys("down enter", cx);
+        assert_eq!(path(&boards, cx), "Music");
+        let music = vec!["Music".to_string()];
+        assert_eq!(viewed::read(&file, dir.path())[0], music);
+
+        go_home(cx);
+        fs::remove_dir(dir.path().join("Music")).unwrap();
+        keys("secondary-k", cx);
+        assert_eq!(places(&boards, cx), ["Menu"]);
+    }
+
+    #[gpui_kit::test]
+    fn results_are_sorted_as_asked(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let hour = Duration::from_secs(3600);
+        for (index, (board, count)) in [("Old", 2), ("Many", 3), ("New", 1)].iter().enumerate() {
+            let folder = dir.path().join(board);
+            fs::create_dir(&folder).unwrap();
+            for number in 0..*count {
+                let path = folder.join(format!("{number}.md"));
+                fs::write(&path, "zebra").unwrap();
+                let file = fs::File::options().write(true).open(path).unwrap();
+                let time = std::time::SystemTime::now() + hour * index as u32;
+                file.set_modified(time).unwrap();
+            }
+        }
+        let order = |boards: &Entity<Boards>, cx: &mut VisualTestContext| {
+            let mut places = places(boards, cx);
+            places.dedup();
+            places
+        };
+        boards.update_in(cx, |boards, window, cx| {
+            boards.go(vec!["Old".into()], window, cx)
+        });
+        settle(cx);
+        keys("secondary-k", cx);
+        cx.simulate_input("zebra");
+        assert_eq!(order(&boards, cx), ["Old", "Many", "New"]);
+        for (label, expected) in [
+            ("Last modified", ["New", "Many", "Old"]),
+            ("Relevance", ["Many", "Old", "New"]),
+            ("Last viewed", ["Old", "Many", "New"]),
+        ] {
+            click("order", cx);
+            click(label, cx);
+            assert_eq!(order(&boards, cx), expected, "{label}");
+        }
+        click("order", cx);
+        keys("escape", cx);
+        assert!(is_searching(&boards, cx));
     }
 }

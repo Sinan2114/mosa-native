@@ -26,6 +26,7 @@ mod start;
 mod theme;
 mod toolbar;
 mod trash;
+mod viewed;
 mod viewer;
 mod watcher;
 mod windows;
