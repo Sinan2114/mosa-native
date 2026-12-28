@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use board::{
     Board, Card, Column, ColumnChange, Content, Contents, Cover, CoverFile, Edit, Error, Height,
-    Image, LineChange, Link, Move, Place, Removed, Style, Trashed,
+    Image, LineChange, Link, Move, Place, Removed, Renamed, Restored, Style, Trashed,
 };
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
@@ -27,7 +27,7 @@ use self::lines::{Labeling, LineDrag, Target};
 use self::link_form::LinkForm;
 use self::player::{Players, Slider};
 use self::previews::Previews;
-use crate::boards::is_missing;
+use crate::boards::{describe_left, is_missing};
 use crate::editor::Editor;
 use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot, reading_order};
@@ -389,7 +389,7 @@ struct Trashing {
 }
 
 struct Restoring {
-    cards: Vec<(Gone, Result<String, Error>)>,
+    cards: Vec<(Gone, Result<Restored, Error>)>,
     changes: Changes,
     result: Result<(), Error>,
     contents: Result<Contents, Error>,
@@ -1277,6 +1277,14 @@ impl Canvas {
         self.folder = folder.into();
     }
 
+    fn path(&self) -> Vec<String> {
+        let inside = self.folder.strip_prefix(&self.root);
+        let names = inside.unwrap_or(&self.folder).iter();
+        names
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect()
+    }
+
     fn file(&self, index: usize) -> File {
         File {
             folder: self.folder.clone(),
@@ -1759,18 +1767,15 @@ impl Canvas {
             cards.push(index.map(|index| self.cards.remove(index)));
         }
         let (root, folder, this) = (self.root.clone(), self.folder.clone(), cx.weak_entity());
-        let inside = folder.strip_prefix(&root).unwrap_or(&folder);
-        let path: Vec<_> = inside
-            .iter()
-            .map(|name| name.to_string_lossy().into_owned())
-            .collect();
+        let path = self.path();
         let changes = lines.clone();
         let mut board = root.clone();
         board.extend(&path);
         let work = move || {
             let loosened = board::change(&board, &[], &[], &changes);
+            let leaving = names.clone();
             let trash = |name: String| {
-                let removed = board::trash(&root, &path, &name);
+                let removed = board::trash(&root, &path, &name, &leaving);
                 (name, removed)
             };
             let cards = names.into_iter().map(trash).collect();
@@ -1795,6 +1800,9 @@ impl Canvas {
                 for ((name, removed), card) in trashed.cards.into_iter().zip(cards) {
                     match removed {
                         Ok(removed) => {
+                            if let Some(problem) = describe_left(&removed.left) {
+                                this.warn(problem, cx);
+                            }
                             cx.emit(TrashedCard(folder.join(&name)));
                             let spot = card.map(|card| card.spot).unwrap_or_default();
                             gone.push(Gone {
@@ -1842,7 +1850,7 @@ impl Canvas {
         let work = move || {
             let restore = |gone: Gone| {
                 let restored = board::undo_trash(&root, &gone.removed);
-                (gone, restored.map(|restored| restored.name))
+                (gone, restored)
             };
             let mut result = Ok(());
             changes.columns.retain(|column| {
@@ -1853,7 +1861,7 @@ impl Canvas {
             });
             let cards: Vec<_> = gone.into_iter().rev().map(restore).collect();
             for (Gone { name, .. }, restored) in &cards {
-                if let Ok(new_name) = restored {
+                if let Ok(Restored { name: new_name, .. }) = restored {
                     let lines = changes.lines.iter_mut();
                     lines.for_each(|line| line.rename(name, new_name));
                 }
@@ -1883,10 +1891,14 @@ impl Canvas {
                 let (mut names, mut spots) = (Vec::new(), HashMap::new());
                 for (Gone { name, spot, .. }, restored) in restored.cards.into_iter().rev() {
                     match restored {
-                        Ok(new_name) => {
+                        Ok(restored) => {
+                            let new_name = restored.name;
                             if new_name != name {
                                 this.history.renamed(way, &name, &new_name);
                                 this.warn(format!("{name} came back as {new_name}"), cx);
+                            }
+                            if let Some(problem) = describe_left(&restored.left) {
+                                this.warn(problem, cx);
                             }
                             spots.insert(new_name.clone(), spot);
                             names.push(new_name);
@@ -1979,12 +1991,12 @@ impl Canvas {
         if let Some(card) = self.cards.iter_mut().find(|card| card.name == from) {
             card.text = typed.clone();
         }
-        let (folder, this) = (self.folder.clone(), cx.weak_entity());
+        let (root, path, this) = (self.root.clone(), self.path(), cx.weak_entity());
         let work = {
             let (from, typed) = (from.clone(), typed.clone());
-            move || board::rename_board(&folder, &from, &typed)
+            move || board::rename_board(&root, &path, &from, &typed)
         };
-        let done = move |renamed: Result<String, Error>, window: &mut Window, cx: &mut App| {
+        let done = move |renamed: Result<Renamed, Error>, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
                 let name = this.renamed(&from, &typed, renamed, cx);
                 if let Some(way) = way
@@ -2008,11 +2020,16 @@ impl Canvas {
         &mut self,
         from: &str,
         typed: &str,
-        result: Result<String, Error>,
+        result: Result<Renamed, Error>,
         cx: &mut Context<Self>,
     ) -> String {
         let name = match result {
-            Ok(name) => name,
+            Ok(Renamed { name, left }) => {
+                if let Some(problem) = describe_left(&left) {
+                    self.warn(problem, cx);
+                }
+                name
+            }
             Err(error) => {
                 self.warn(format!("Couldn't rename to \"{typed}\": {error}"), cx);
                 from.into()
@@ -2055,6 +2072,19 @@ impl Canvas {
         cx: &mut Context<Self>,
     ) {
         let file = self.file(index);
+        let work = self
+            .saver
+            .update(cx, |saver, cx| saver.wait_for_work(window, cx));
+        if let Some(work) = work {
+            self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+                let _ = work.recv().await;
+                let _ = this.update_in(cx, |this, window, cx| match this.index_of(&file.name) {
+                    Some(index) => this.open_note(index, at, window, cx),
+                    None => this.opening = None,
+                });
+            }));
+            return;
+        }
         if self.saver.read(cx).is_busy_with(&file) {
             self.edit(index, at, window, cx);
             return;
@@ -3806,6 +3836,28 @@ mod tests {
 
         assert_eq!(on_disk(&dir), "all");
         assert_eq!(spot(&canvas, 0, cx), (0.0, 0.0));
+    }
+
+    #[gpui_kit::test]
+    fn a_note_opens_after_the_changes_that_wait(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_file("one", None, cx);
+        let file = dir.path().join("Note.md");
+        canvas.update_in(cx, |canvas, window, cx| {
+            canvas.saver.update(cx, |saver, cx| {
+                let work = move || std::fs::write(file, "corrected").unwrap();
+                saver.run(work, |(), _, _| {}, window, cx);
+            });
+            canvas.open_note(0, None, window, cx);
+            assert!(canvas.editing.is_none());
+        });
+        cx.run_until_parked();
+        assert!(canvas.read_with(cx, |canvas, _| canvas.is_editing(0)));
+        cx.simulate_keystrokes("end");
+        cx.simulate_input("!");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(canvas.read_with(cx, |canvas, cx| canvas.saver.read(cx).conflict().is_none()));
+        assert_eq!(on_disk(&dir), "corrected!");
     }
 
     fn conflict(

@@ -8,6 +8,8 @@ use serde_json::{Map, Value, json};
 
 use crate::create::free_name;
 use crate::edit::number;
+use crate::references::{follow, inside};
+use crate::synced::{hand_over, reclaim, take_look};
 use crate::{
     Content, Error, Layout, Style, end_name, entry_name, normalized, read_color, read_content,
     rename_ends, replace, write_file,
@@ -39,16 +41,19 @@ impl Trashed {
 pub struct Restored {
     pub path: Vec<String>,
     pub name: String,
+    pub left: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Removed {
     pub id: String,
+    pub left: Vec<String>,
+    name: String,
     before: Layout,
     after: Layout,
 }
 
-struct Entry {
+pub(crate) struct Entry {
     id: String,
     name: String,
     path: Vec<String>,
@@ -71,16 +76,25 @@ impl Entry {
         is_safe.then_some(entry)
     }
 
+    pub(crate) fn at(&self) -> Vec<String> {
+        [&self.path[..], std::slice::from_ref(&self.name)].concat()
+    }
+
+    pub(crate) fn find(&self, root: &Path, target: &[String]) -> Option<PathBuf> {
+        let inside = inside(target, &self.at())?;
+        Some(board_dir(&self.file(root), inside))
+    }
+
     fn holder(&self, root: &Path) -> PathBuf {
         root.join(TRASH).join(&self.id)
     }
 
-    fn file(&self, root: &Path) -> PathBuf {
+    pub(crate) fn file(&self, root: &Path) -> PathBuf {
         self.holder(root).join(&self.name)
     }
 }
 
-fn is_plain(name: &str) -> bool {
+pub(crate) fn is_plain(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     matches!(parts.next(), Some(Component::Normal(part)) if part == name)
         && parts.next().is_none()
@@ -106,6 +120,62 @@ fn write_index(root: &Path, entries: &[Value]) -> Result<(), Error> {
     Ok(write_file(&root.join(TRASH).join(INDEX), &bytes)?)
 }
 
+pub(crate) fn read_entries(root: &Path) -> Vec<Entry> {
+    let entries = read_index(root).unwrap_or_default();
+    entries.iter().filter_map(Entry::new).collect()
+}
+
+pub(crate) fn move_entries(
+    root: &Path,
+    follow: impl Fn(&[String]) -> Option<Vec<String>>,
+) -> Result<(), Error> {
+    let mut entries = read_index(root)?;
+    let mut has_moved = false;
+    for value in &mut entries {
+        if let Some(entry) = Entry::new(value)
+            && let Some(path) = follow(&entry.path)
+        {
+            value["path"] = path.into();
+            has_moved = true;
+        }
+    }
+    if has_moved {
+        write_index(root, &entries)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn find_in_trash(root: &Path, target: &[String]) -> Option<(PathBuf, Option<String>)> {
+    if !target.iter().all(|name| is_plain(name)) {
+        return None;
+    }
+    read_entries(root).into_iter().find_map(|entry| {
+        let file = entry.find(root, target).filter(|file| file.exists())?;
+        let is_whole = target.len() == entry.at().len();
+        Some((file, is_whole.then_some(entry.id)))
+    })
+}
+
+pub(crate) fn rename_entry(root: &Path, id: &str, to: &str) -> Result<Map<String, Value>, Error> {
+    let mut entries = read_index(root)?;
+    let (entry, _) = find(&entries, id)?;
+    let mut look = Map::new();
+    let mut found = entries.iter_mut().filter(|value| has_id(value, id));
+    if let Some(value) = found.next() {
+        value["name"] = to.into();
+        if let Some(card) = value.get_mut("layout").and_then(Value::as_object_mut) {
+            card.insert("name".into(), to.into());
+            look = take_look(card);
+        }
+        let lines = value.get_mut("lines").and_then(Value::as_array_mut);
+        for line in lines.into_iter().flatten() {
+            rename_ends(line, &entry.name, to);
+        }
+    }
+    write_index(root, &entries)?;
+    Ok(look)
+}
+
 fn has_id(value: &Value, id: &str) -> bool {
     value.get("id").and_then(Value::as_str) == Some(id)
 }
@@ -118,7 +188,7 @@ fn find(entries: &[Value], id: &str) -> Result<(Entry, Value), Error> {
         .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound).into())
 }
 
-fn board_dir(root: &Path, path: &[String]) -> PathBuf {
+pub(crate) fn board_dir(root: &Path, path: &[String]) -> PathBuf {
     let mut dir = root.to_path_buf();
     dir.extend(path);
     dir
@@ -142,22 +212,35 @@ fn kind(path: &Path, name: &str) -> &'static str {
     }
 }
 
-pub fn trash(root: &Path, path: &[String], name: &str) -> Result<Removed, Error> {
+pub fn trash(
+    root: &Path,
+    path: &[String],
+    name: &str,
+    leaving: &[String],
+) -> Result<Removed, Error> {
     let dir = board_dir(root, path);
     let mut entries = read_index(root)?;
+    Layout::read(&dir)?;
+    let (mut from, mut card) = (dir.join(name), normalized(name));
+    let is_board = fs::symlink_metadata(&from)?.is_dir();
+    let handed = hand_over(root, path, &card, leaving)?;
+    if !is_board && let Some([copy]) = handed.copies.first().map(Vec::as_slice) {
+        (from, card) = (dir.join(copy), copy.clone());
+    }
     let mut layout = Layout::read(&dir)?;
     let before = layout.clone();
-    let (from, card) = (dir.join(name), normalized(name));
-    fs::symlink_metadata(&from)?;
 
     let id = new_id();
     let mut entry = Map::new();
     entry.insert("id".into(), id.clone().into());
     entry.insert("name".into(), card.clone().into());
-    entry.insert("type".into(), kind(&from, name).into());
+    entry.insert("type".into(), kind(&from, &card).into());
     let path = path.iter().map(|name| normalized(name).into()).collect();
     entry.insert("path".into(), Value::Array(path));
     layout.take(&card, &mut entry);
+    if !handed.copies.is_empty() {
+        entry.insert("handed".into(), json!(handed.copies));
+    }
     let now = Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.3fZ");
     entry.insert("deletedAt".into(), now.to_string().into());
     entries.push(entry.into());
@@ -181,6 +264,8 @@ pub fn trash(root: &Path, path: &[String], name: &str) -> Result<Removed, Error>
     }
     moved.map(|()| Removed {
         id,
+        left: handed.left,
+        name: card,
         before,
         after: layout,
     })
@@ -249,7 +334,7 @@ fn bring_back(root: &Path, id: &str, removed: Option<&Removed>) -> Result<Restor
 
     entries.retain(|value| !has_id(value, id));
     match removed {
-        Some(removed) if name == entry.name && layout == removed.after => {
+        Some(removed) if [&entry.name, &removed.name] == [&name; 2] && layout == removed.after => {
             layout = removed.before.clone();
         }
         _ => {
@@ -262,7 +347,14 @@ fn bring_back(root: &Path, id: &str, removed: Option<&Removed>) -> Result<Restor
     })?;
     let _ = write_index(root, &entries);
     let _ = fs::remove_dir(entry.holder(root));
-    Ok(Restored { path, name })
+    let (from, to) = (entry.at(), [&path[..], &[name.clone()]].concat());
+    let is_replaced = board_dir(root, &from).exists();
+    let mut left = follow(root, &from, &to, !is_replaced);
+    let handed = saved.get("handed");
+    if let Some(original) = reclaim(root, &to, handed, removed.is_some(), &mut left) {
+        name = original;
+    }
+    Ok(Restored { path, name, left })
 }
 
 pub fn delete_forever(root: &Path, id: &str) -> Result<(), Error> {

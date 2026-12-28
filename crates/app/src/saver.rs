@@ -6,6 +6,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use async_channel::Receiver;
 use board::{Error, Move, Note};
 use gpui_kit::*;
 
@@ -240,6 +241,24 @@ impl Saver {
             }),
         }
         self.start(window, cx);
+    }
+
+    pub fn wait_for_work(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Receiver<()>> {
+        let mut waiting = self.waiting.iter();
+        let has_work = self.working || waiting.any(|changes| !changes.work.is_empty());
+        if !has_work || self.problem.is_some() {
+            return None;
+        }
+        let (sender, receiver) = async_channel::bounded(1);
+        let done = move |(), _: &mut Window, _: &mut App| {
+            let _ = sender.try_send(());
+        };
+        self.run(|| (), done, window, cx);
+        Some(receiver)
     }
 
     pub fn has_conflict_in(&self, path: &Path) -> bool {
@@ -641,9 +660,9 @@ mod tests {
         saver.update_in(cx, |saver, window, cx| {
             let inside = folder.clone();
             saver.run(
-                move || board::rename_board(&inside, "Menu", "Food"),
+                move || board::rename_board(&inside, &[], "Menu", "Food"),
                 move |name, _, cx| {
-                    let name = name.unwrap();
+                    let name = name.unwrap().name;
                     let _ = weak.update(cx, |saver, _| saver.renamed(&folder, "Menu", &name));
                 },
                 window,
