@@ -117,6 +117,13 @@ pub fn draw(data: Arc<RenderImage>, edit: &Edit) -> Div {
     div().relative().size_full().overflow_hidden().child(image)
 }
 
+pub fn draw_cover(data: Arc<RenderImage>, radius: Pixels) -> Img {
+    img(ImageSource::Render(data))
+        .size_full()
+        .rounded(radius)
+        .object_fit(ObjectFit::Cover)
+}
+
 fn level(image: &Image, width: f64) -> u32 {
     if image.is_vector {
         let largest = image.width * MAX_SIDE / image.width.max(image.height);

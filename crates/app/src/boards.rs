@@ -5,20 +5,22 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use board::{Card, Error};
-use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::canvas::{
-    Canvas, OpenBoard, OpenImage, OpenSwatch, Released, RenamedBoard, TrashedCard, draw_draft,
+    Canvas, Crumb, OpenBoard, OpenImage, OpenSwatch, Released, RenamedBoard, TrashedCard,
+    draw_draft,
 };
 use crate::colors::{ColorEvent, ColorPanel};
 use crate::history::Way;
+use crate::icon_picker::{IconEvent, IconPicker};
 use crate::image_editor::{CloseImageEditor, ImageEditor};
-use crate::images::Images;
+use crate::images::{self, Images, Picture};
 use crate::saver::{Saver, moved_path};
+use crate::theme::palette;
 use crate::toolbar::{self, Bar, CardTools, Kind, Menu, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
 use crate::viewer::{CloseViewer, EditShown, Viewer};
@@ -26,6 +28,7 @@ use crate::watcher::{self, Change};
 use crate::windows;
 
 const HOME: &str = "Home";
+const CRUMB: f64 = 14.0;
 const DRAG_START: f64 = 3.0;
 const PAUSE: Duration = Duration::from_millis(150);
 const RETRY: Duration = Duration::from_millis(500);
@@ -45,6 +48,7 @@ struct Visit {
 
 enum Open {
     Colors(Entity<ColorPanel>),
+    Icons(Entity<IconPicker>),
     CardMore,
     CreateMore,
     Swatch(String, Entity<ColorPanel>),
@@ -62,6 +66,7 @@ pub struct Boards {
     unwatched: Option<SharedString>,
     saver: Entity<Saver>,
     images: Entity<Images>,
+    crumbs: Entity<Images>,
     tool: Option<Tool>,
     hovered: Option<Kind>,
     card_tools: CardTools,
@@ -85,6 +90,8 @@ impl Boards {
         });
         let saver = cx.new(|_| Saver::default());
         let images = cx.new(|_| Images::default());
+        let crumbs = cx.new(|_| Images::default());
+        cx.observe(&crumbs, |_, _, cx| cx.notify()).detach();
         let shared = (&saver, &images);
         let home = Self::canvas(root.clone(), root.clone(), cards, shared, window, cx);
         Self {
@@ -99,6 +106,7 @@ impl Boards {
             unwatched: None,
             saver,
             images,
+            crumbs,
             tool: None,
             hovered: None,
             card_tools: CardTools::default(),
@@ -130,7 +138,7 @@ impl Boards {
             this.open_image(canvas, name.clone(), window, cx);
         })
         .detach();
-        cx.observe_in(&canvas, window, Self::sync_colors).detach();
+        cx.observe_in(&canvas, window, Self::sync_panel).detach();
         cx.subscribe_in(&canvas, window, |this, canvas, event, window, cx| {
             let OpenSwatch(name) = event;
             this.open_swatch(canvas, name.clone(), window, cx);
@@ -334,6 +342,10 @@ impl Boards {
                 Some(Open::Colors(_)) => self.focus_page(window, cx),
                 _ => self.open_colors(window, cx),
             },
+            ToolEvent::Icon => match was_open {
+                Some(Open::Icons(_)) => self.focus_page(window, cx),
+                _ => self.open_icons(window, cx),
+            },
             ToolEvent::CreateMore => {
                 let was_open = matches!(was_open, Some(Open::CreateMore));
                 self.finish_editing(window, cx);
@@ -416,8 +428,44 @@ impl Boards {
         self.open = Some(Open::Colors(panel));
     }
 
-    fn sync_colors(&mut self, canvas: Entity<Canvas>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_editing(window, cx);
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let canvas = canvas.clone();
+        let Some(choice) = canvas.read(cx).board_choice() else {
+            return;
+        };
+        let picker = cx.new(|cx| IconPicker::new(choice, window, cx));
+        cx.subscribe_in(&picker, window, move |this, _, event, window, cx| {
+            match event {
+                IconEvent::Pick(icon) => {
+                    canvas.update(cx, |canvas, cx| canvas.change_icon(icon, window, cx));
+                }
+                IconEvent::Upload => this.choose_cover(window, cx),
+                IconEvent::RemoveCover => {
+                    canvas.update(cx, |canvas, cx| canvas.remove_cover(window, cx));
+                }
+                IconEvent::Close => {
+                    this.open = None;
+                    this.focus_page(window, cx);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.open = Some(Open::Icons(picker));
+    }
+
+    fn sync_panel(&mut self, canvas: Entity<Canvas>, window: &mut Window, cx: &mut Context<Self>) {
         let (panel, color) = match &self.open {
+            Some(Open::Icons(picker)) => {
+                if let Some(choice) = canvas.read(cx).board_choice() {
+                    picker.update(cx, |picker, cx| picker.show(choice, cx));
+                }
+                return;
+            }
             Some(Open::Colors(panel)) => {
                 let tools = canvas.read(cx).card_tools(cx);
                 (panel, tools.map(|tools| tools.color))
@@ -509,6 +557,7 @@ impl Boards {
                 (Menu::CreateMore, menu)
             }
             Open::Colors(panel) => (Menu::Color, panel.clone().into_any_element()),
+            Open::Icons(picker) => (Menu::Icon, picker.clone().into_any_element()),
             Open::CardMore => {
                 let menu = toolbar::convert_menu(self.card_tools.convert?, on_event, cx);
                 (Menu::CardMore, menu.into_any_element())
@@ -573,6 +622,33 @@ impl Boards {
             let answer = answer.await;
             let _ = canvas.update_in(cx, |canvas, window, cx| match answer {
                 Ok(Ok(Some(files))) => canvas.add_files(files, canvas.center(), window, cx),
+                Ok(Err(error)) => canvas.warn(format!("Could not choose an image: {error}"), cx),
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    fn choose_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::Board(canvas) = &self.page else {
+            return;
+        };
+        let names = canvas.read(cx).selected_boards();
+        let canvas = canvas.downgrade();
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Upload".into()),
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let answer = answer.await;
+            let _ = canvas.update_in(cx, |canvas, window, cx| match answer {
+                Ok(Ok(Some(mut files))) => {
+                    if let Some(file) = files.pop() {
+                        canvas.choose_cover(names, file, window, cx);
+                    }
+                }
                 Ok(Err(error)) => canvas.warn(format!("Could not choose an image: {error}"), cx),
                 _ => {}
             });
@@ -717,21 +793,87 @@ impl Boards {
         Some(buttons.child(undo).child(redo))
     }
 
-    fn render_path(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn crumbs(&self, scale: f64, cx: &App) -> Vec<Option<Crumb>> {
+        let mut folder = self.root.clone();
+        let look = |name: &String| {
+            let canvas = self.visited.get(&folder);
+            folder.push(name);
+            canvas?.read(cx).crumb(name, CRUMB, scale)
+        };
+        self.path.iter().map(look).collect()
+    }
+
+    fn render_square(&self, crumb: &Crumb, cx: &App) -> impl IntoElement + use<> {
+        let radius = px(3.);
+        let picture = match crumb.want {
+            Some(_) => self.crumbs.read(cx).picture(&crumb.file),
+            None => Picture::Failed,
+        };
+        let square = div().flex_none().size(px(CRUMB as f32)).rounded(radius);
+        match picture {
+            Picture::Ready(data) => square.child(images::draw_cover(data, radius)),
+            Picture::Loading => square,
+            Picture::Failed => square.bg(rgb(crumb.color)),
+        }
+    }
+
+    fn render_path(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let crumbs = self.crumbs(window.scale_factor().into(), cx);
+        let wants = crumbs.iter().flatten();
+        let wants = wants.filter_map(|crumb| crumb.want.clone()).collect();
+        self.crumbs
+            .update(cx, |images, cx| images.show(wants, false, cx));
         let names = [HOME]
             .into_iter()
             .chain(self.path.iter().map(String::as_str));
-        let items = names.enumerate().map(|(level, name)| {
-            let item = BreadcrumbItem::new(name.to_string())
-                .when(level > 0, |item| item.min_w_0().truncate());
-            if level == self.path.len() {
-                return item;
-            }
-            let path = self.path[..level].to_vec();
-            item.on_click(cx.listener(move |this, _, window, cx| {
-                this.go(path.clone(), window, cx);
-            }))
+        let looks = [None].into_iter().chain(crumbs);
+        let items = names.zip(looks).enumerate().map(|(level, (name, look))| {
+            let is_last = level == self.path.len();
+            let (colors, path) = (palette(cx), self.path[..level].to_vec());
+            let separator = (level > 0).then(|| {
+                Icon::new(IconName::ChevronRight)
+                    .flex_none()
+                    .size(px(14.))
+                    .text_color(colors.muted)
+            });
+            let item = div()
+                .id(level)
+                .role(if is_last { Role::ListItem } else { Role::Link })
+                .aria_label(name.to_string())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .map(|item| {
+                    if level > 0 {
+                        item.min_w_0()
+                    } else {
+                        item.flex_none()
+                    }
+                })
+                .text_color(if is_last { colors.text } else { colors.muted })
+                .when(!is_last, |item| {
+                    item.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.go(path.clone(), window, cx);
+                        }))
+                })
+                .children(look.map(|look| self.render_square(&look, cx)))
+                .child(div().min_w_0().truncate().child(name.to_string()));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .map(|step| {
+                    if level > 0 {
+                        step.min_w_0()
+                    } else {
+                        step.flex_none()
+                    }
+                })
+                .children(separator)
+                .child(item)
         });
+        let items: Vec<_> = items.collect();
         let another = Button::new("open-another")
             .ghost()
             .flex_none()
@@ -752,7 +894,17 @@ impl Boards {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(another)
-            .child(Breadcrumb::new().id("path").min_w_0().children(items))
+            .child(
+                div()
+                    .id("path")
+                    .role(Role::Navigation)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .text_sm()
+                    .children(items),
+            )
             .children(self.render_travel(cx))
     }
 
@@ -821,11 +973,15 @@ impl Render for Boards {
                 let draft = self.render_draft(canvas, cx);
                 let page = canvas.clone().into_any_element();
                 let cards = canvas.read(cx).card_tools(cx);
-                if let Some(cards) = cards {
-                    self.card_tools = cards;
+                if let Some(cards) = &cards {
+                    self.card_tools = cards.clone();
                 }
                 let fits = match &self.open {
                     Some(Open::Colors(_) | Open::CardMore) => cards.is_some(),
+                    Some(Open::Icons(_)) => {
+                        let mut cards = cards.iter();
+                        cards.any(|cards| cards.board_icon.is_some())
+                    }
                     Some(Open::CreateMore) => cards.is_none(),
                     Some(Open::Swatch(name, _)) => canvas.read(cx).swatch(name).is_some(),
                     None => true,
@@ -835,7 +991,7 @@ impl Render for Boards {
                 }
                 let bar = Bar {
                     cards,
-                    last_cards: self.card_tools,
+                    last_cards: self.card_tools.clone(),
                     hovered: self.hovered,
                     open: self.render_menu(window, cx),
                 };
@@ -862,7 +1018,7 @@ impl Render for Boards {
             .flex_col()
             .capture_key_down(cx.listener(Self::close_menu))
             .child(listener.absolute().size_full())
-            .child(self.render_path(cx))
+            .child(self.render_path(window, cx))
             .child(
                 div()
                     .relative()
@@ -1735,7 +1891,7 @@ mod tests {
     #[gpui_kit::test]
     fn the_selected_cards_change_color_together(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
-        let (before, first) = (layout(&dir), colors(&dir));
+        let before = layout(&dir);
         select(
             &boards,
             &["Welcome.md", "Guest list.md", "Lantern.svg", "Menu"],
@@ -1744,7 +1900,7 @@ mod tests {
         use_tool("Color", cx);
         press("Teal", cx);
         let teal = Some(0x62dbc8);
-        assert_eq!(colors(&dir), [teal, teal, teal, first[3]]);
+        assert_eq!(colors(&dir), [teal, teal, teal, teal]);
         assert!(has_tool("Teal", cx));
 
         let shown = |cx: &mut VisualTestContext| {
@@ -1757,9 +1913,9 @@ mod tests {
         keys("secondary-z", cx);
         assert_eq!((layout(&dir), shown(cx)), (before, None));
         keys("secondary-y", cx);
-        assert_eq!(colors(&dir), [teal, teal, teal, first[3]]);
+        assert_eq!(colors(&dir), [teal, teal, teal, teal]);
         press("No color", cx);
-        assert_eq!(colors(&dir), [None, None, None, first[3]]);
+        assert_eq!(colors(&dir), [None, None, None, None]);
 
         keys("escape", cx);
         assert!(!has_tool("Teal", cx) && has_tool("Color", cx));
@@ -2235,6 +2391,147 @@ mod tests {
             window.click(id, cx);
         });
         settle(cx);
+    }
+
+    fn menu(dir: &TempDir) -> Card {
+        let mut cards = board::read(dir.path()).unwrap().into_iter();
+        cards.find(|card| card.name == "Menu").unwrap()
+    }
+
+    fn look_of_menu(dir: &TempDir) -> (Option<u32>, Option<String>) {
+        let place = board::Place::of(&menu(dir));
+        (place.color, place.icon)
+    }
+
+    #[gpui_kit::test]
+    fn a_board_takes_a_color_and_an_icon_and_they_are_undone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = look_of_menu(&dir);
+        select(&boards, &["Menu"], cx);
+        use_tool("Color", cx);
+        press("Teal", cx);
+        assert_eq!(look_of_menu(&dir), (Some(0x62dbc8), before.1.clone()));
+
+        use_tool("Icon", cx);
+        press("text:MEN", cx);
+        assert_eq!(look_of_menu(&dir).1.as_deref(), Some("text:MEN"));
+        press("Letters & numbers", cx);
+        press("text:7", cx);
+        assert_eq!(look_of_menu(&dir).1.as_deref(), Some("text:7"));
+        use_tool("Icon", cx);
+        use_tool("Icon", cx);
+        cx.simulate_input("stew");
+        press("cooking-pot", cx);
+        let after = (Some(0x62dbc8), Some("cooking-pot".into()));
+        assert_eq!(look_of_menu(&dir), after);
+
+        for _ in 0..4 {
+            keys("secondary-z", cx);
+        }
+        assert_eq!(look_of_menu(&dir), before);
+        for _ in 0..4 {
+            keys("secondary-y", cx);
+        }
+        assert_eq!(look_of_menu(&dir), after);
+    }
+
+    #[gpui_kit::test]
+    fn a_cover_is_set_removed_and_undone(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let outside = tempfile::tempdir().unwrap();
+        let photo = outside.path().join("Photo.PNG");
+        image::RgbImage::new(90, 30).save(&photo).unwrap();
+        let cover = || match menu(&dir).content {
+            board::Content::Board(board) => board.cover.map(|cover| cover.file),
+            _ => None,
+        };
+        let png = Some(".portada.png".to_string());
+        let pick = |file: PathBuf, cx: &mut VisualTestContext| {
+            use_tool("Icon", cx);
+            press("Upload an image", cx);
+            press("Upload image", cx);
+            cx.simulate_path_prompt_response(|_| Some(vec![file]));
+            settle(cx);
+        };
+        select(&boards, &["Menu"], cx);
+        pick(photo.clone(), cx);
+        assert_eq!(cover(), png);
+        assert!(has_tool("Remove image", cx));
+        use_tool("Icon", cx);
+
+        let text = outside.path().join("Text.png");
+        fs::write(&text, "text").unwrap();
+        let notice = |cx: &mut VisualTestContext| {
+            boards.read_with(cx, |boards, cx| match &boards.page {
+                Page::Board(canvas) => canvas.read(cx).notice(),
+                Page::Problem(_) => None,
+            })
+        };
+        pick(text, cx);
+        assert_eq!(cover(), png);
+        assert!(notice(cx).unwrap().contains("Text.png"));
+        use_tool("Icon", cx);
+        pick(photo.clone(), cx);
+        assert_eq!(notice(cx), None);
+
+        keys("secondary-z", cx);
+        assert_eq!(cover(), None);
+        keys("secondary-y", cx);
+        assert_eq!(cover(), png);
+        press("Remove image", cx);
+        assert_eq!(cover(), None);
+        assert!(!has_tool("Remove image", cx));
+        keys("secondary-z", cx);
+        assert_eq!(cover(), png);
+        let saved = fs::read(dir.path().join("Menu/.portada.png")).unwrap();
+        assert_eq!(saved, fs::read(&photo).unwrap());
+        keys("secondary-z", cx);
+        assert_eq!(cover(), None);
+        keys("secondary-y", cx);
+        assert_eq!(cover(), png);
+
+        fs::write(dir.path().join("Menu/.portada.png"), "theirs").unwrap();
+        keys("secondary-z", cx);
+        let left = fs::read(dir.path().join("Menu/.portada.png")).unwrap();
+        assert_eq!(left, b"theirs");
+        assert!(fs::exists(&photo).unwrap());
+    }
+
+    #[gpui_kit::test]
+    fn the_path_shows_the_look_of_each_board(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let crumbs = |cx: &mut VisualTestContext| {
+            boards.read_with(cx, |boards, cx| {
+                let crumbs = boards.crumbs(1.0, cx).into_iter().flatten();
+                let look = |crumb: Crumb| (crumb.color, crumb.want.is_some());
+                crumbs.map(look).collect::<Vec<_>>()
+            })
+        };
+        assert!(crumbs(cx).is_empty());
+        select(&boards, &["Menu"], cx);
+        use_tool("Color", cx);
+        press("Teal", cx);
+        fs::create_dir(dir.path().join("Menu/Deep")).unwrap();
+        let cover = dir.path().join("Menu/Deep/.portada.png");
+        image::RgbImage::new(30, 30).save(cover).unwrap();
+        enter(&boards, "Menu", cx);
+        assert_eq!(crumbs(cx), [(0x62dbc8, false)]);
+        enter(&boards, "Deep", cx);
+        assert_eq!(crumbs(cx), [(0x62dbc8, false), (0xa6dba0, true)]);
+    }
+
+    #[gpui_kit::test]
+    fn only_boards_take_an_icon(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        select(&boards, &["Menu"], cx);
+        use_tool("Icon", cx);
+        assert!(has_tool("Recommended", cx));
+        keys("escape", cx);
+        assert!(!has_tool("Recommended", cx) && has_tool("Icon", cx));
+        select(&boards, &["Menu", "Welcome.md"], cx);
+        assert!(!has_tool("Icon", cx) && has_tool("Color", cx));
+        select(&boards, &["Welcome.md"], cx);
+        assert!(!has_tool("Icon", cx));
     }
 
     #[gpui_kit::test]

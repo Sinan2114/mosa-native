@@ -1,3 +1,4 @@
+mod cover;
 mod create;
 mod edit;
 mod image;
@@ -20,6 +21,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use edit::number;
 
+pub use cover::{Cover, CoverFile, change_cover, is_cover, load_cover, read_cover};
 pub use create::{
     clean_name, copy_image, create_board, create_heading, create_note, create_swatch, rename_board,
     save_image,
@@ -60,6 +62,7 @@ pub struct Board {
     pub boards: usize,
     pub cards: usize,
     pub icon: Option<String>,
+    pub cover: Option<Cover>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,7 +90,7 @@ impl Move {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Place {
     pub position: Option<(f64, f64)>,
     pub width: Option<f64>,
@@ -95,6 +98,7 @@ pub struct Place {
     pub edit: Edit,
     pub color: Option<u32>,
     pub style: Option<Style>,
+    pub icon: Option<String>,
 }
 
 impl Place {
@@ -109,6 +113,10 @@ impl Place {
             },
             color: card.color,
             style: card.style,
+            icon: match &card.content {
+                Content::Board(board) => board.icon.clone(),
+                _ => None,
+            },
         }
     }
 
@@ -117,11 +125,19 @@ impl Place {
         [("x", x), ("y", y), ("w", self.width), ("h", self.height)]
     }
 
-    fn looks(&self) -> [(&'static str, Option<Value>); 5] {
+    fn looks(&self) -> [(&'static str, Option<Value>); 6] {
         let [crop, rotate, flip] = self.edit.values();
         let color = self.color.map(|color| write_color(color).into());
         let style = self.style.map(|style| style.name().into());
-        [crop, rotate, flip, ("color", color), ("style", style)]
+        let icon = self.icon.clone().map(Value::from);
+        [
+            crop,
+            rotate,
+            flip,
+            ("color", color),
+            ("style", style),
+            ("icon", icon),
+        ]
     }
 }
 
@@ -176,6 +192,7 @@ pub enum Error {
     NotText,
     BadName,
     Taken,
+    NotCover,
 }
 
 impl fmt::Display for Error {
@@ -194,6 +211,10 @@ impl fmt::Display for Error {
                 "a name can't be empty, start or end with a dot, or have \\ / : * ? \" < > |"
             ),
             Error::Taken => write!(f, "something with that name already exists"),
+            Error::NotCover => write!(
+                f,
+                "it is not a PNG, JPG, GIF or WebP image that can be read"
+            ),
         }
     }
 }
@@ -325,6 +346,7 @@ fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
             boards,
             cards,
             icon: text("icon").map(String::from),
+            cover: read_cover(path),
         });
     }
     if !path.is_file() {
@@ -450,6 +472,7 @@ impl Layout {
             edit: Edit::read(entry),
             color: read_color(&value),
             style: Style::read(&value),
+            icon: value.get("icon").and_then(Value::as_str).map(String::from),
             ..Place::default()
         };
         let looks = from.looks().into_iter().zip(to.looks());

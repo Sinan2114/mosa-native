@@ -212,11 +212,12 @@ impl TrashPanel {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let (restored, deleted) = (card.clone(), card.clone());
+        let file = preview.picture_file(card.file(&self.root));
         div()
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(preview.draw(self.images.read(cx).picture(&card.file(&self.root)), cx))
+            .child(preview.draw(self.images.read(cx).picture(&file), cx))
             .child(
                 div()
                     .text_size(px(11.))

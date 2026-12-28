@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use board::{Place, Removed, Shift};
+use board::{CoverFile, Place, Removed, Shift};
 
 use crate::geometry::Spot;
 
@@ -10,7 +10,7 @@ pub enum Way {
     Redo,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Seat {
     pub spot: Spot,
     pub place: Place,
@@ -35,8 +35,8 @@ impl Moved {
     pub fn shift(&self) -> Shift {
         Shift {
             name: self.name.clone(),
-            from: self.from.place,
-            to: self.to.place,
+            from: self.from.place.clone(),
+            to: self.to.place.clone(),
         }
     }
 }
@@ -54,10 +54,18 @@ pub struct Dyed {
     pub to: String,
 }
 
+#[derive(Clone)]
+pub struct Covered {
+    pub name: String,
+    pub from: Vec<CoverFile>,
+    pub to: Vec<CoverFile>,
+}
+
 pub enum Step {
     Move(Vec<Moved>),
     Rename { from: String, to: String },
     Swatch(Dyed),
+    Cover(Vec<Covered>),
     Trash(Vec<String>),
     Restore(Vec<Gone>),
 }
@@ -122,6 +130,7 @@ impl History {
             match step {
                 Step::Move(moved) => moved.iter_mut().for_each(|moved| follow(&mut moved.name)),
                 Step::Trash(names) => names.iter_mut().for_each(follow),
+                Step::Cover(covered) => covered.iter_mut().for_each(|it| follow(&mut it.name)),
                 Step::Swatch(dyed) => follow(&mut dyed.name),
                 Step::Restore(_) => {}
                 Step::Rename { from: name, .. } => {

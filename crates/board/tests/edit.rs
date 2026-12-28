@@ -110,8 +110,11 @@ fn an_edit_is_saved_and_undone_without_touching_the_image() {
     };
     let edited = Shift {
         name: "Lantern.svg".into(),
-        from,
-        to: Place { edit, ..from },
+        from: from.clone(),
+        to: Place {
+            edit,
+            ..from.clone()
+        },
     };
     shift(dir.path(), std::slice::from_ref(&edited)).unwrap();
     let card = lantern(dir.path());
