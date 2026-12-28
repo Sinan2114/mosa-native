@@ -43,7 +43,10 @@ pub use line::{Arrow, Bend, End, Line, LineChange, Weight};
 pub use link::{Link, fill_link, is_link, web_address};
 use style::read_color;
 pub use style::{Style, parse_color, write_color};
-pub use tags::{TAG_LIMIT, clean_tag, tag_key};
+pub use tags::{
+    RemovedTag, TAG_LIMIT, Tag, Tags, clean_tag, find_tag, list_tags, next_tag_color, recolor_tag,
+    remove_tag, rename_tag, restore_tag, tag_key,
+};
 use tags::{read_tags, write_tags};
 pub use trash::{
     Removed, Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash, undo_trash,
@@ -217,6 +220,10 @@ pub enum Error {
     Io(io::Error),
     Damaged(String),
     DamagedTrash(String),
+    DamagedTags(String),
+    Unreadable(Vec<String>),
+    NoTag(String),
+    TagTaken(String),
     Changed,
     Moved(String),
     LineMoved,
@@ -233,6 +240,14 @@ impl fmt::Display for Error {
             Error::Io(error) => write!(f, "{error}"),
             Error::Damaged(reason) => write!(f, "{LAYOUT_FILE} is damaged: {reason}"),
             Error::DamagedTrash(reason) => write!(f, "the trash index is damaged: {reason}"),
+            Error::DamagedTags(reason) => write!(f, ".tags.json is damaged: {reason}"),
+            Error::Unreadable(boards) => write!(
+                f,
+                "nothing was changed, because the board.json of {} can't be read",
+                boards.join(", ")
+            ),
+            Error::NoTag(name) => write!(f, "there is no tag called \"{name}\""),
+            Error::TagTaken(name) => write!(f, "there is already a tag called \"{name}\""),
             Error::Changed => write!(f, "the file was changed by another program"),
             Error::Moved(name) => {
                 write!(f, "{name} was changed or deleted by another program")
