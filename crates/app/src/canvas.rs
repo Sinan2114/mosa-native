@@ -2055,6 +2055,19 @@ impl Canvas {
         cx: &mut Context<Self>,
     ) {
         let file = self.file(index);
+        let work = self
+            .saver
+            .update(cx, |saver, cx| saver.wait_for_work(window, cx));
+        if let Some(work) = work {
+            self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+                let _ = work.recv().await;
+                let _ = this.update_in(cx, |this, window, cx| match this.index_of(&file.name) {
+                    Some(index) => this.open_note(index, at, window, cx),
+                    None => this.opening = None,
+                });
+            }));
+            return;
+        }
         if self.saver.read(cx).is_busy_with(&file) {
             self.edit(index, at, window, cx);
             return;
@@ -3806,6 +3819,28 @@ mod tests {
 
         assert_eq!(on_disk(&dir), "all");
         assert_eq!(spot(&canvas, 0, cx), (0.0, 0.0));
+    }
+
+    #[gpui_kit::test]
+    fn a_note_opens_after_the_changes_that_wait(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_file("one", None, cx);
+        let file = dir.path().join("Note.md");
+        canvas.update_in(cx, |canvas, window, cx| {
+            canvas.saver.update(cx, |saver, cx| {
+                let work = move || std::fs::write(file, "corrected").unwrap();
+                saver.run(work, |(), _, _| {}, window, cx);
+            });
+            canvas.open_note(0, None, window, cx);
+            assert!(canvas.editing.is_none());
+        });
+        cx.run_until_parked();
+        assert!(canvas.read_with(cx, |canvas, _| canvas.is_editing(0)));
+        cx.simulate_keystrokes("end");
+        cx.simulate_input("!");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(canvas.read_with(cx, |canvas, cx| canvas.saver.read(cx).conflict().is_none()));
+        assert_eq!(on_disk(&dir), "corrected!");
     }
 
     fn conflict(
