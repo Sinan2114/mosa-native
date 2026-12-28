@@ -2226,7 +2226,7 @@ mod tests {
     }
 
     fn click_board_name(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) {
-        let at = grip(boards, name, cx) + point(px(62.), px(84.));
+        let at = grip(boards, name, cx) + point(px(0.), px(54.));
         cx.simulate_click(at, Modifiers::default());
         settle(cx);
     }
@@ -2630,7 +2630,7 @@ mod tests {
         let long = "Menu for the summer garden party";
         let start = |boards: &Entity<Boards>, name: &str, x: f32, cx: &mut VisualTestContext| {
             for _ in 0..2 {
-                let at = grip(boards, name, cx) + point(px(x), px(84.));
+                let at = grip(boards, name, cx) + point(px(x - 62.), px(54.));
                 cx.simulate_click(at, Modifiers::default());
                 settle(cx);
                 wait_for_double_click(cx);

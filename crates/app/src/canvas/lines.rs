@@ -1,10 +1,10 @@
-use board::{End, Line, Weight};
+use board::{End, Line, LineChange, Weight};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{BOARD_TILE, Canvas, Placed};
+use super::{Action, BOARD_TILE, Canvas, Placed, Pressed, SELECTION_WIDTH, adds_to_selection};
 use crate::geometry::{Area, Spot};
-use crate::lines::{Curve, Path, Shape, Stroke};
+use crate::lines::{Curve, Path, Shape, Stroke, bend_through};
 use crate::theme::{Paper, palette};
 
 const BOARD_PADDING: f64 = 4.0;
@@ -15,6 +15,54 @@ const LABEL_SIZE: f64 = 12.0;
 const LABEL_LINE_HEIGHT: f64 = 15.6;
 const LABEL_PADDING: (f64, f64) = (5.0, 2.0);
 const LABEL_RADIUS: f64 = 4.0;
+
+const REACH: f64 = 10.0;
+const GRIP_REACH: f64 = 15.0;
+const GRIP: Pixels = px(8.);
+const GRIP_EDGE: Pixels = px(1.5);
+const DOT_STEP: f64 = 6.0;
+const DOT: f64 = 2.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Grip {
+    From,
+    Middle,
+    To,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Target {
+    Grip(String, Grip),
+    Label(String),
+    Line(String),
+}
+
+#[derive(Clone)]
+pub(super) struct LineDrag {
+    before: Line,
+    grip: Grip,
+    grip_at: Spot,
+}
+
+impl LineDrag {
+    pub(super) fn tip(&self, cursor: Spot, from: Spot) -> Spot {
+        Spot {
+            x: self.grip_at.x + cursor.x - from.x,
+            y: self.grip_at.y + cursor.y - from.y,
+        }
+    }
+}
+
+impl Action {
+    pub(super) fn waits(&self) -> bool {
+        let is_line = |pressed: &Pressed| matches!(pressed, Pressed::Line(_));
+        match self {
+            Action::Line(_) => true,
+            Action::Move { pressed, .. } => is_line(pressed),
+            Action::Resize { .. } | Action::Select { .. } => false,
+        }
+    }
+}
 
 struct Drawn {
     line: Line,
@@ -53,6 +101,23 @@ impl Pen {
             if let Ok(shape) = pen.build() {
                 window.paint_path(shape, color);
             }
+        }
+    }
+
+    fn dot(&self, curve: &Curve, color: Hsla, window: &mut Window) {
+        let mut left = 0.0;
+        let points: Vec<_> = curve.points().collect();
+        for pair in points.windows(2) {
+            let length = pair[0].distance(pair[1]);
+            while left < length {
+                let at = self.at(pair[0].toward(pair[1], left / length));
+                let size = self.scaled(DOT);
+                let corner = at - point(size / 2., size / 2.);
+                let dot = Bounds::new(corner, gpui_kit::size(size, size));
+                window.paint_quad(gpui_kit::fill(dot, color).corner_radii(size / 2.));
+                left += DOT_STEP;
+            }
+            left -= length;
         }
     }
 
@@ -139,6 +204,349 @@ impl Canvas {
         curves.chain(self.label_areas.values().copied())
     }
 
+    pub(super) fn shown_lines(&self) -> impl Iterator<Item = &Line> {
+        let has_card = |end: &&End| end.card().is_none_or(|name| self.index_of(name).is_some());
+        let is_shown = move |line: &&Line| line.ends().iter().all(has_card);
+        self.lines.iter().filter(is_shown)
+    }
+
+    pub(super) fn is_touched(&self, line: &Line, area: &Area) -> bool {
+        self.path_of(line)
+            .is_some_and(|path| path.shown.touches(area))
+    }
+
+    fn line(&self, id: &str) -> Option<&Line> {
+        self.lines.iter().find(|line| line.id == id)
+    }
+
+    pub(super) fn select_only_line(&mut self, id: String) {
+        self.selected.clear();
+        self.selected_lines = [id].into();
+    }
+
+    pub(super) fn holds_lines(&self) -> bool {
+        match self.drag.as_ref().map(|drag| &drag.action) {
+            Some(Action::Line(_)) => true,
+            Some(Action::Move { lines, .. }) => !lines.is_empty(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn loose_lines(&self) -> Vec<Line> {
+        let moves = |line: &&Line| {
+            let is_loose = line.ends().iter().any(|end| end.is_loose());
+            is_loose && !line.is_locked && self.selected_lines.contains(&line.id)
+        };
+        self.shown_lines().filter(moves).cloned().collect()
+    }
+
+    pub(super) fn move_lines(&mut self, started_at: &[Line], dx: f64, dy: f64) {
+        for before in started_at {
+            let mut line = before.clone();
+            for end in line.ends_mut() {
+                if let End::Loose { x, y } = end {
+                    let moved = Spot { x: *x, y: *y }.moved(dx, dy);
+                    (*x, *y) = (moved.x, moved.y);
+                }
+            }
+            self.show_line(Some(before), Some(&line));
+        }
+    }
+
+    pub(super) fn changes_since(&self, before: Vec<Line>) -> Vec<LineChange> {
+        let change = |before: Line| LineChange {
+            to: self.line(&before.id).cloned(),
+            from: Some(before),
+        };
+        let changes = before.into_iter().map(change);
+        changes
+            .filter(|it| it.to.is_some() && it.from != it.to)
+            .collect()
+    }
+
+    pub(super) fn show_line(&mut self, from: Option<&Line>, to: Option<&Line>) {
+        let Some(id) = from.or(to).map(|line| line.id.clone()) else {
+            return;
+        };
+        let index = self.lines.iter().position(|line| line.id == id);
+        match (index, to) {
+            (Some(index), Some(to)) => self.lines[index] = to.clone(),
+            (None, Some(to)) => self.lines.push(to.clone()),
+            (Some(index), None) => {
+                self.lines.remove(index);
+                self.selected_lines.remove(&id);
+            }
+            (None, None) => {}
+        }
+    }
+
+    pub(super) fn refuse_lines(&mut self, changes: &[LineChange]) {
+        for change in changes {
+            if self.line(change.id()) == change.to.as_ref() {
+                self.show_line(change.to.as_ref(), change.from.as_ref());
+            }
+        }
+    }
+
+    fn change_line(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut Line),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.line(id).cloned() else {
+            return;
+        };
+        let mut to = from.clone();
+        change(&mut to);
+        if from != to {
+            let (from, to) = (Some(from), Some(to));
+            self.put_back(Vec::new(), vec![LineChange { from, to }], None, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn delete_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.lines.iter();
+        let chosen = chosen.filter(|line| self.selected_lines.contains(&line.id));
+        let gone = |line: &Line| LineChange {
+            from: Some(line.clone()),
+            to: None,
+        };
+        let gone: Vec<_> = chosen.map(gone).collect();
+        if !gone.is_empty() {
+            self.put_back(Vec::new(), gone, None, window, cx);
+        }
+    }
+
+    fn grips(&self, line: &Line, path: &Path) -> Vec<(Grip, Spot)> {
+        if line.is_locked || !self.selected_lines.contains(&line.id) {
+            return Vec::new();
+        }
+        let middle = shown_label(line).is_none();
+        let middle = middle.then_some((Grip::Middle, path.middle));
+        let ends = [(Grip::From, path.shown.start), (Grip::To, path.shown.end)];
+        middle.into_iter().chain(ends).collect()
+    }
+
+    fn target_at(&self, position: Point<Pixels>) -> Option<Target> {
+        let spot = self.view.to_canvas(self.on_canvas(position));
+        let zoom = self.view.zoom;
+        let paths: Vec<_> = self
+            .shown_lines()
+            .filter_map(|line| Some((line, self.path_of(line)?)))
+            .collect();
+        let grips = paths.iter().flat_map(|(line, path)| {
+            let grips = self.grips(line, path).into_iter();
+            grips.map(|(grip, at)| (&line.id, grip, at.distance(spot) * zoom))
+        });
+        let near = grips.filter(|(_, _, distance)| *distance <= GRIP_REACH);
+        if let Some((id, grip, _)) = near.min_by(|a, b| a.2.total_cmp(&b.2)) {
+            return Some(Target::Grip(id.clone(), grip));
+        }
+        let is_on = |area: &Area| {
+            let across = (area.x..=area.x + area.w).contains(&spot.x);
+            across && (area.y..=area.y + area.h).contains(&spot.y)
+        };
+        let mut labels = paths
+            .iter()
+            .rev()
+            .filter(|(line, _)| shown_label(line).is_some());
+        if let Some((line, _)) =
+            labels.find(|(line, _)| self.label_areas.get(&line.id).is_some_and(is_on))
+        {
+            return Some(Target::Label(line.id.clone()));
+        }
+        let distances = paths.iter().rev();
+        let distances = distances.map(|(line, path)| (line, path.shown.distance(spot) * zoom));
+        let near = distances.filter(|(_, distance)| *distance <= REACH);
+        let (line, _) = near.min_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some(Target::Line(line.id.clone()))
+    }
+
+    pub(super) fn point_at(&mut self, is_over: bool, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let pointed = is_over.then(|| self.target_at(at)).flatten();
+        if self.pointed != pointed {
+            self.pointed = pointed;
+            cx.notify();
+        }
+    }
+
+    fn line_cursor(&self) -> Option<CursorStyle> {
+        match self.drag.as_ref().map(|drag| &drag.action) {
+            Some(Action::Line(_)) => return Some(CursorStyle::ClosedHand),
+            Some(_) => return None,
+            None => {}
+        }
+        Some(match self.pointed.as_ref()? {
+            Target::Grip(..) => CursorStyle::OpenHand,
+            Target::Label(_) | Target::Line(_) => CursorStyle::PointingHand,
+        })
+    }
+
+    pub(super) fn press_line(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.target_at(event.position) else {
+            return;
+        };
+        cx.stop_propagation();
+        window.prevent_default();
+        self.stop_editing(window, cx);
+        self.focus.focus(window, cx);
+        cx.notify();
+        let is_double = event.click_count == 2;
+        let (id, grip, can_straighten) = match target {
+            Target::Grip(id, grip) => (id, Some(grip), grip == Grip::Middle),
+            Target::Label(id) => (id, None, false),
+            Target::Line(id) => (id, None, true),
+        };
+        let Some(line) = self.line(&id).cloned() else {
+            return;
+        };
+        if is_double && !line.is_locked && can_straighten {
+            self.change_line(&id, |line| line.bend = None, window, cx);
+            return;
+        }
+        if let Some(grip) = grip {
+            self.grab_line(line, grip, event);
+            return;
+        }
+        if adds_to_selection(event) {
+            if !self.selected_lines.remove(&id) {
+                self.selected_lines.insert(id);
+            }
+            return;
+        }
+        if !self.selected_lines.contains(&id) {
+            self.select_only_line(id.clone());
+        }
+        if line.is_locked {
+            return;
+        }
+        let is_chosen = |line: &&Line| !line.is_locked && self.selected_lines.contains(&line.id);
+        let ends = self.shown_lines().filter(is_chosen).flat_map(Line::ends);
+        let joined: Vec<_> = ends.filter_map(End::card).collect();
+        let moves = |card: &Placed| {
+            self.selected.contains(&card.name) || joined.contains(&card.name.as_str())
+        };
+        let cards = self.cards.iter().enumerate();
+        let started_at = cards.filter(|(_, card)| moves(card));
+        let action = Action::Move {
+            pressed: Pressed::Line(id),
+            started_at: started_at.map(|(index, card)| (index, card.spot)).collect(),
+            lines: self.loose_lines(),
+        };
+        self.start_drag(event, action);
+    }
+
+    fn grab_line(&mut self, before: Line, grip: Grip, event: &MouseDownEvent) {
+        let Some(path) = self.path_of(&before) else {
+            return;
+        };
+        let grip_at = match grip {
+            Grip::From => path.shown.start,
+            Grip::Middle => path.middle,
+            Grip::To => path.shown.end,
+        };
+        let drag = LineDrag {
+            before,
+            grip,
+            grip_at,
+        };
+        self.start_drag(event, Action::Line(drag));
+    }
+
+    pub(super) fn pull_line(&mut self, drag: &LineDrag, tip: Spot) {
+        let mut line = drag.before.clone();
+        let loose = End::Loose { x: tip.x, y: tip.y };
+        match drag.grip {
+            Grip::From => line.from = loose,
+            Grip::To => line.to = loose,
+            Grip::Middle => {
+                let Some(path) = self.path_of(&line) else {
+                    return;
+                };
+                line.bend = Some(bend_through(path.full.start, path.full.end, tip));
+            }
+        }
+        self.show_line(Some(&drag.before), Some(&line));
+    }
+
+    fn card_at(&self, spot: Spot) -> Option<usize> {
+        let point = Area {
+            x: spot.x,
+            y: spot.y,
+            w: 0.0,
+            h: 0.0,
+        };
+        let is_over = |card: &Placed| card.drawn_or_guessed_area().overlaps(&point);
+        self.cards.iter().rposition(is_over)
+    }
+
+    fn landing(&self, drag: &LineDrag) -> Option<(usize, End)> {
+        let line = self.line(&drag.before.id)?;
+        let (pulled, other) = match drag.grip {
+            Grip::From => (&line.from, &line.to),
+            Grip::To => (&line.to, &line.from),
+            Grip::Middle => return None,
+        };
+        let End::Loose { x, y } = pulled else {
+            return None;
+        };
+        let index = self.card_at(Spot { x: *x, y: *y })?;
+        let end = End::Card(self.cards[index].name.clone());
+        end.can_join(other).then_some((index, end))
+    }
+
+    fn aimed(&self) -> Option<usize> {
+        let drag = self.drag.as_ref().filter(|drag| drag.is_moving)?;
+        let Action::Line(line) = &drag.action else {
+            return None;
+        };
+        self.landing(line).map(|(index, _)| index)
+    }
+
+    pub(super) fn drop_line(
+        &mut self,
+        drag: LineDrag,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut line) = self.line(&drag.before.id).cloned() else {
+            return;
+        };
+        let landing = self.landing(&drag).map(|(_, end)| end);
+        let mut end = match drag.grip {
+            Grip::From => Some(&mut line.from),
+            Grip::To => Some(&mut line.to),
+            Grip::Middle => None,
+        };
+        if let Some(End::Loose { x, y }) = &mut end {
+            let spot = Spot { x: *x, y: *y };
+            (*x, *y) = (x.round(), y.round());
+            if self.card_at(spot).is_some() && landing.is_none() {
+                self.show_line(Some(&line), Some(&drag.before));
+                cx.notify();
+                return;
+            }
+        }
+        if let (Some(end), Some(landing)) = (end, landing) {
+            *end = landing;
+        }
+        let change = LineChange {
+            from: Some(drag.before),
+            to: Some(line),
+        };
+        if change.from != change.to {
+            self.put_back(Vec::new(), vec![change], None, window, cx);
+        }
+    }
+
     fn drawn_lines(&self) -> Vec<Drawn> {
         let drawn = |line: &Line| {
             let path = self.path_of(line)?;
@@ -151,9 +559,10 @@ impl Canvas {
     }
 
     pub(super) fn render_lines(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let this = cx.entity();
+        let (this, painted) = (cx.entity(), cx.entity());
         canvas(
             move |bounds, window, cx| {
+                let over_all = window.insert_hitbox(bounds, HitboxBehavior::Normal);
                 let (pen, over, drawn) = this.update(cx, |this, cx| {
                     let lines = &this.lines;
                     this.label_areas.retain(|id, _| {
@@ -167,11 +576,23 @@ impl Canvas {
                     };
                     (pen, this.render_over(&drawn, cx), drawn)
                 });
-                (pen, drawn, over.prepaint_in(bounds, window, cx))
+                (pen, drawn, over.prepaint_in(bounds, window, cx), over_all)
             },
-            |_, (pen, drawn, mut over), window, cx| {
+            move |_, (pen, drawn, mut over, over_all), window, cx| {
+                let (selected, cursor) = {
+                    let this = painted.read(cx);
+                    (this.selected_lines.clone(), this.line_cursor())
+                };
                 for drawn in &drawn {
                     pen.draw(drawn, color_of(&drawn.line, cx), window);
+                }
+                for drawn in drawn.iter().filter(|it| selected.contains(&it.line.id)) {
+                    let color = color_of(&drawn.line, cx).opacity(0.3);
+                    let hidden = drawn.path.hidden();
+                    hidden.iter().for_each(|part| pen.dot(part, color, window));
+                }
+                if let Some(cursor) = cursor {
+                    window.set_cursor_style(cursor, &over_all);
                 }
                 over.paint(window, cx);
             },
@@ -187,8 +608,60 @@ impl Canvas {
         div()
             .relative()
             .size_full()
+            .children(self.render_aim(cx))
             .children(labels)
+            .children(drawn.iter().flat_map(|drawn| self.render_grips(drawn, cx)))
             .into_any_element()
+    }
+
+    fn render_aim(&self, cx: &App) -> Option<Div> {
+        let card = &self.cards[self.aimed()?];
+        let mut area = card.drawn_or_guessed_area();
+        if card.look.is_some() {
+            area = Area {
+                x: area.x + (area.w - BOARD_TILE) / 2.0,
+                y: area.y + BOARD_PADDING,
+                w: BOARD_TILE,
+                h: BOARD_TILE,
+            };
+        }
+        let corner = self.view.to_screen(Spot {
+            x: area.x,
+            y: area.y,
+        });
+        let scaled = |length: f64| px((length * self.view.zoom) as f32);
+        let radius = if card.look.is_some() { 14.0 } else { 4.0 };
+        Some(
+            div()
+                .absolute()
+                .left(px(corner.x as f32) - SELECTION_WIDTH)
+                .top(px(corner.y as f32) - SELECTION_WIDTH)
+                .w(scaled(area.w) + SELECTION_WIDTH * 2.)
+                .h(scaled(area.h) + SELECTION_WIDTH * 2.)
+                .rounded(scaled(radius) + SELECTION_WIDTH)
+                .border(SELECTION_WIDTH)
+                .border_color(palette(cx).text),
+        )
+    }
+
+    fn render_grips(&self, drawn: &Drawn, cx: &App) -> Vec<Div> {
+        let color = color_of(&drawn.line, cx);
+        let shade = palette(cx).shade.opacity(0.5);
+        let grip = |(grip, spot)| {
+            let dot = div().flex_none().size(GRIP).rounded_full();
+            let dot = if grip == Grip::Middle {
+                let shadow = BoxShadow::new(px(0.), px(0.), shade).blur_radius(px(2.));
+                dot.bg(white()).shadow(vec![shadow])
+            } else {
+                let edge = BoxShadow::new(px(0.), px(0.), white()).spread_radius(GRIP_EDGE);
+                dot.bg(color).shadow(vec![edge])
+            };
+            self.centered(spot, dot)
+        };
+        self.grips(&drawn.line, &drawn.path)
+            .into_iter()
+            .map(grip)
+            .collect()
     }
 
     fn render_label(&self, drawn: &Drawn, cx: &Context<Self>) -> Option<Div> {
@@ -258,5 +731,265 @@ impl PrepaintIn for AnyElement {
         self.layout_as_root(bounds.size.into(), window, cx);
         self.prepaint_at(bounds.origin, window, cx);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::prelude::v1::test;
+
+    use board::Contents;
+    use gpui_kit::test::TestWindowExt;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::images::Images;
+    use crate::saver::Saver;
+
+    const BOARD: &str = r##"{
+  "cards": [
+    { "name": "A.md", "x": 0, "y": 0, "w": 200, "h": 100 },
+    { "name": "B.md", "x": 400, "y": 0, "w": 200, "h": 100 },
+    { "name": "C.md", "x": 400, "y": 300, "w": 200, "h": 100 }
+  ],
+  "lines": [
+    { "id": "1", "from": "A.md", "to": "B.md", "arrow": "end", "extra": 1 },
+    { "id": "2", "from": { "x": 0, "y": 400 }, "to": { "x": 200, "y": 400 }, "arrow": "none" },
+    { "id": "gone", "from": "A.md", "to": "Gone.md", "arrow": "end" }
+  ]
+}
+"##;
+
+    fn open<'a>(
+        layout: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (TempDir, Entity<Canvas>, &'a mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("board.json"), layout).unwrap();
+        for name in ["A.md", "B.md", "C.md"] {
+            fs::write(dir.path().join(name), "A note").unwrap();
+        }
+        let folder = dir.path().to_path_buf();
+        let contents = board::open(&folder).unwrap();
+        let (canvas, cx) = cx.add_window_view(|window, cx| {
+            let saver = cx.new(|_| Saver::default());
+            let images = cx.new(|_| Images::default());
+            Canvas::new(folder.clone(), folder, contents, saver, images, window, cx)
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        (dir, canvas, cx)
+    }
+
+    fn at(x: f32, y: f32) -> Point<Pixels> {
+        point(px(x + 40.), px(y + 40.))
+    }
+
+    fn click(x: f32, y: f32, modifiers: Modifiers, cx: &mut VisualTestContext) {
+        cx.simulate_mouse_move(at(x, y), None, modifiers);
+        cx.simulate_click(at(x, y), modifiers);
+        cx.simulate_modifiers_change(Modifiers::default());
+        settle(cx);
+    }
+
+    fn drag(from: (f32, f32), to: (f32, f32), cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.drag(at(from.0, from.1), at(to.0, to.1), cx));
+        settle(cx);
+    }
+
+    fn keys(keys: &str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(keys);
+        settle(cx);
+    }
+
+    fn settle(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+
+    fn saved(dir: &TempDir) -> Contents {
+        board::open(dir.path()).unwrap()
+    }
+
+    fn text(dir: &TempDir) -> String {
+        fs::read_to_string(dir.path().join("board.json")).unwrap()
+    }
+
+    fn layout(dir: &TempDir) -> serde_json::Value {
+        serde_json::from_str(&text(dir)).unwrap()
+    }
+
+    fn card(name: &str) -> End {
+        End::Card(name.into())
+    }
+
+    fn check(dir: &TempDir, canvas: &Entity<Canvas>, cx: &mut VisualTestContext) {
+        let shown = canvas.read_with(cx, |canvas, _| {
+            assert!(canvas.notice.is_none(), "{:?}", canvas.notice);
+            canvas.lines.clone()
+        });
+        assert_eq!(shown, saved(dir).lines);
+    }
+
+    fn chosen(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Vec<String> {
+        canvas.read_with(cx, |canvas, _| {
+            let mut ids: Vec<_> = canvas.selected_lines.iter().cloned().collect();
+            ids.sort();
+            ids
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_line_follows_its_card_while_it_is_dragged(cx: &mut TestAppContext) {
+        let (_dir, canvas, cx) = open(BOARD, cx);
+        let start = |cx: &mut VisualTestContext| {
+            canvas.read_with(cx, |canvas, _| {
+                canvas.path_of(&canvas.lines[0]).unwrap().full.start
+            })
+        };
+        assert_eq!(start(cx), Spot { x: 100.0, y: 50.0 });
+        cx.simulate_mouse_down(at(20., 20.), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(at(50., 90.), MouseButton::Left, Modifiers::default());
+        assert_eq!(start(cx), Spot { x: 130.0, y: 120.0 });
+    }
+
+    #[gpui_kit::test]
+    fn a_line_is_easy_to_click_at_every_zoom(cx: &mut TestAppContext) {
+        let thin = BOARD.replace(r#""arrow": "none""#, r#""arrow": "none", "weight": "thin""#);
+        let (_dir, canvas, cx) = open(&thin, cx);
+        for zoom in [0.25, 1.0, 2.0] {
+            canvas.update(cx, |canvas, cx| {
+                canvas.view.zoom = zoom;
+                cx.notify();
+            });
+            settle(cx);
+            let middle = canvas.read_with(cx, |canvas, _| {
+                canvas.view.to_screen(Spot { x: 100.0, y: 400.0 })
+            });
+            for (off, found) in [(8.0, true), (-8.0, true), (12.0, false)] {
+                let at = point(px(middle.x as f32), px((middle.y + off) as f32));
+                canvas.update(cx, |canvas, _| canvas.clear_selection());
+                cx.simulate_mouse_move(at, None, Modifiers::default());
+                cx.simulate_click(at, Modifiers::default());
+                assert_eq!(chosen(&canvas, cx) == ["2"], found, "{zoom} {off}");
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn moving_a_line_takes_its_cards_and_loose_ends(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let before = layout(&dir);
+        drag((300., 50.), (310., 80.), cx);
+        let cards = saved(&dir).cards;
+        assert_eq!(cards[0].position, Some((10.0, 30.0)));
+        assert_eq!(cards[1].position, Some((410.0, 30.0)));
+        assert_eq!(chosen(&canvas, cx), ["1"]);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        drag((100., 400.), (120., 390.), cx);
+        assert_eq!(saved(&dir).lines[1].from, End::Loose { x: 20.0, y: 390.0 });
+        check(&dir, &canvas, cx);
+        keys("right", cx);
+        assert_eq!(saved(&dir).lines[1].to, End::Loose { x: 225.0, y: 390.0 });
+        keys("secondary-z secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        keys("secondary-y", cx);
+        assert_eq!(saved(&dir).lines[1].from, End::Loose { x: 20.0, y: 390.0 });
+        check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_line_is_curved_by_its_middle_and_straightened(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let before = layout(&dir);
+        click(300., 50., Modifiers::default(), cx);
+        drag((300., 50.), (300., 150.), cx);
+        let bend = saved(&dir).lines[0].bend.unwrap();
+        assert_eq!((bend.along, bend.off), (0.5, 100.0));
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                position: at(300., 150.),
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_mouse_up(at(300., 150.), MouseButton::Left, Modifiers::default());
+        }
+        settle(cx);
+        assert_eq!(layout(&dir), before);
+        keys("secondary-z", cx);
+        assert_eq!(saved(&dir).lines[0].bend, Some(bend));
+        check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn an_end_can_go_to_another_card_or_to_the_board(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        click(300., 50., Modifiers::default(), cx);
+        drag((400., 50.), (450., 350.), cx);
+        assert_eq!(saved(&dir).lines[0].to, card("C.md"));
+        keys("secondary-z", cx);
+        assert_eq!(saved(&dir).lines[0].to, card("B.md"));
+        drag((400., 50.), (300., 220.), cx);
+        assert_eq!(saved(&dir).lines[0].to, End::Loose { x: 300.0, y: 220.0 });
+        let before = layout(&dir);
+        drag((300., 220.), (60., 60.), cx);
+        assert_eq!(layout(&dir), before);
+        check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_locked_line_is_selected_but_stays_where_it_is(cx: &mut TestAppContext) {
+        let locked = BOARD.replace(r#""arrow": "none""#, r#""arrow": "none", "locked": true"#);
+        let (dir, canvas, cx) = open(&locked, cx);
+        let before = layout(&dir);
+        drag((100., 400.), (120., 300.), cx);
+        assert_eq!(chosen(&canvas, cx), ["2"]);
+        drag((200., 400.), (120., 300.), cx);
+        keys("right", cx);
+        assert_eq!(layout(&dir), before);
+    }
+
+    #[gpui_kit::test]
+    fn a_box_and_shift_choose_lines_and_delete_can_be_undone(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        drag((250., 200.), (350., 20.), cx);
+        assert_eq!(chosen(&canvas, cx), ["1"]);
+        click(100., 400., Modifiers::shift(), cx);
+        assert_eq!(chosen(&canvas, cx), ["1", "2"]);
+        keys("delete", cx);
+        assert!(saved(&dir).lines.is_empty());
+        assert!(text(&dir).contains("gone"));
+        assert_eq!(saved(&dir).cards.len(), 3);
+        keys("secondary-z", cx);
+        assert_eq!(saved(&dir).lines.len(), 2);
+        assert!(text(&dir).contains(r#""extra": 1"#));
+        check(&dir, &canvas, cx);
+        click(700., 600., Modifiers::default(), cx);
+        assert!(chosen(&canvas, cx).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_line_changed_by_another_program_shows_up_and_is_not_overwritten(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        click(300., 50., Modifiers::default(), cx);
+        drag((300., 50.), (300., 150.), cx);
+        let theirs = text(&dir).replace(r#""off": 100"#, r#""off": 30"#);
+        fs::write(dir.path().join("board.json"), &theirs).unwrap();
+        keys("secondary-z", cx);
+        assert_eq!(text(&dir), theirs);
+        let notice = canvas.read_with(cx, |canvas, _| canvas.notice()).unwrap();
+        assert!(
+            notice.contains("Couldn't undo: the line was changed"),
+            "{notice}"
+        );
+        let contents = saved(&dir);
+        canvas.update_in(cx, |canvas, window, cx| {
+            canvas.refresh(contents, window, cx)
+        });
+        let off = canvas.read_with(cx, |canvas, _| canvas.lines[0].bend.unwrap().off);
+        assert_eq!(off, 30.0);
     }
 }

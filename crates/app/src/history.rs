@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use board::{CoverFile, Place, Removed, Shift};
+use board::{CoverFile, Line, LineChange, Place, Removed, Shift};
 
 use crate::geometry::Spot;
 
@@ -62,7 +62,7 @@ pub struct Covered {
 }
 
 pub enum Step {
-    Move(Vec<Moved>),
+    Move(Vec<Moved>, Vec<LineChange>),
     Rename { from: String, to: String },
     Swatch(Dyed),
     Cover(Vec<Covered>),
@@ -128,7 +128,12 @@ impl History {
         };
         for step in self.steps(way).iter_mut().rev() {
             match step {
-                Step::Move(moved) => moved.iter_mut().for_each(|moved| follow(&mut moved.name)),
+                Step::Move(moved, lines) => {
+                    moved.iter_mut().for_each(|moved| follow(&mut moved.name));
+                    let lines = lines.iter_mut().flat_map(|it| [&mut it.from, &mut it.to]);
+                    let ends = lines.flatten().flat_map(Line::ends_mut);
+                    ends.for_each(|end| end.rename(from, to));
+                }
                 Step::Trash(names) => names.iter_mut().for_each(follow),
                 Step::Cover(covered) => covered.iter_mut().for_each(|it| follow(&mut it.name)),
                 Step::Swatch(dyed) => follow(&mut dyed.name),
