@@ -14,18 +14,20 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::canvas::{
-    COMMENT_HEIGHT, Canvas, Crumb, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released,
+    COMMENT_HEIGHT, Canvas, Commented, Crumb, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released,
     RenamedBoard, TrashedCard, draw_draft,
 };
 use crate::colors::{ColorEvent, ColorPanel};
+use crate::comment_panel::CommentPanel;
 use crate::history::Way;
 use crate::icon_picker::{IconEvent, IconPicker};
 use crate::image_editor::{CloseImageEditor, ImageEditor};
 use crate::images::Images;
 use crate::saver::{Saver, moved_path};
 use crate::search::{SearchEvent, SearchPanel};
+use crate::side_panel::PanelEvent;
 use crate::tag_menu::{TagEvent, TagMenu};
-use crate::tag_panel::{PanelEvent, TagPanel};
+use crate::tag_panel::TagPanel;
 use crate::tags::TagList;
 use crate::theme::palette;
 use crate::toolbar::{self, Bar, CardTools, Kind, Menu, Tool, ToolEvent};
@@ -68,6 +70,11 @@ enum Open {
     Swatch(String, Entity<ColorPanel>),
 }
 
+enum SidePanel {
+    Tags(Entity<TagPanel>),
+    Comments(Entity<CommentPanel>),
+}
+
 pub struct Boards {
     root: PathBuf,
     path: Vec<String>,
@@ -88,7 +95,7 @@ pub struct Boards {
     open: Option<Open>,
     trash: Option<Entity<TrashPanel>>,
     search: Option<Entity<SearchPanel>>,
-    tag_panel: Option<Entity<TagPanel>>,
+    side_panel: Option<SidePanel>,
     viewed: Viewed,
     viewed_file: Option<PathBuf>,
     wanted: Option<(Vec<String>, Place)>,
@@ -154,7 +161,7 @@ impl Boards {
             open: None,
             trash: None,
             search: None,
-            tag_panel: None,
+            side_panel: None,
             viewed: vec![Vec::new()],
             viewed_file: None,
             wanted: None,
@@ -210,6 +217,8 @@ impl Boards {
             cx.notify();
         })
         .detach();
+        cx.subscribe(&canvas, |this, _, _: &Commented, cx| this.read_panel(cx))
+            .detach();
         cx.subscribe(&canvas, |this, _, event, cx| this.follow(event, cx))
             .detach();
         cx.subscribe_in(&canvas, window, |this, _, _: &Released, window, cx| {
@@ -367,9 +376,7 @@ impl Boards {
                     if let Some(search) = &this.search {
                         search.update(cx, |search, cx| search.read(cx));
                     }
-                    if let Some(panel) = &this.tag_panel {
-                        panel.update(cx, |panel, cx| panel.read(cx));
-                    }
+                    this.read_panel(cx);
                     if change == Change::Root {
                         this.watch(window, cx);
                     } else if change.concerns(&this.visit(this.path.clone(), cx).folder) {
@@ -1009,44 +1016,88 @@ impl Boards {
         self.reveal(false, window, cx);
     }
 
+    fn read_panel(&self, cx: &mut App) {
+        match &self.side_panel {
+            Some(SidePanel::Tags(panel)) => panel.update(cx, |panel, cx| panel.read(cx)),
+            Some(SidePanel::Comments(panel)) => panel.update(cx, |panel, cx| panel.read(cx)),
+            None => {}
+        }
+    }
+
+    fn on_panel<T>(
+        &mut self,
+        _: &Entity<T>,
+        event: &PanelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PanelEvent::Pick(path, place) => {
+                self.visit_place(path.clone(), place.clone(), window, cx);
+                self.focus_page(window, cx);
+            }
+            PanelEvent::Close => self.close_panel(window, cx),
+        }
+    }
+
     fn browse_tags(&mut self, tag: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(panel) = &self.tag_panel {
+        if let Some(SidePanel::Tags(panel)) = &self.side_panel {
             panel.update(cx, |panel, cx| panel.show(tag, cx));
             return;
         }
         let (root, tags) = (self.root.clone(), self.tags.clone());
         let panel = cx.new(|cx| TagPanel::new(root, tags, tag, cx));
-        cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
-            PanelEvent::Pick(path, place) => {
-                this.visit_place(path.clone(), place.clone(), window, cx);
-                this.focus_page(window, cx);
-            }
-            PanelEvent::Close => this.close_tags(window, cx),
-        })
-        .detach();
-        self.tag_panel = Some(panel);
+        cx.subscribe_in(&panel, window, Self::on_panel).detach();
+        self.side_panel = Some(SidePanel::Tags(panel));
         cx.notify();
     }
 
-    fn close_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tag_panel = None;
+    fn browse_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (root, tags) = (self.root.clone(), self.tags.clone());
+        let panel = cx.new(|cx| CommentPanel::new(root, tags, window, cx));
+        cx.subscribe_in(&panel, window, Self::on_panel).detach();
+        self.side_panel = Some(SidePanel::Comments(panel));
+        cx.notify();
+    }
+
+    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.side_panel = None;
         self.focus_page(window, cx);
         cx.notify();
     }
 
     fn render_tags_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let is_open = matches!(self.side_panel, Some(SidePanel::Tags(_)));
         Button::new("browse-tags")
             .ghost()
             .size(px(28.))
-            .selected(self.tag_panel.is_some())
+            .selected(is_open)
             .icon(Icon::default().path("icons/tag.svg").size_4())
             .accessibility_label("Tags")
             .tooltip("Tags")
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.tag_panel.is_some() {
-                    this.close_tags(window, cx);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if is_open {
+                    this.close_panel(window, cx);
                 } else {
                     this.browse_tags(None, window, cx);
+                }
+            }))
+    }
+
+    fn render_comments_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let is_open = matches!(self.side_panel, Some(SidePanel::Comments(_)));
+        Button::new("browse-comments")
+            .ghost()
+            .size(px(28.))
+            .selected(is_open)
+            .icon(Icon::default().path("icons/message-square.svg").size_4())
+            .accessibility_label("Comments")
+            .tooltip("Comments")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if is_open {
+                    this.close_panel(window, cx);
+                } else {
+                    this.browse_comments(window, cx);
                 }
             }))
     }
@@ -1343,6 +1394,7 @@ impl Boards {
                     .ml_auto()
                     .child(self.render_search(cx))
                     .child(self.render_tags_button(cx))
+                    .child(self.render_comments_button(cx))
                     .children(self.render_travel(cx))
                     .child(view_menu::draw(cx)),
             )
@@ -1492,7 +1544,10 @@ impl Render for Boards {
                             .child(page)
                             .children(self.trash.clone()),
                     )
-                    .children(self.tag_panel.clone()),
+                    .children(self.side_panel.as_ref().map(|panel| match panel {
+                        SidePanel::Tags(panel) => panel.clone().into_any_element(),
+                        SidePanel::Comments(panel) => panel.clone().into_any_element(),
+                    })),
             )
             .children(draft)
             .children(self.render_swatch_panel(cx))
@@ -4042,9 +4097,10 @@ mod tests {
     }
 
     fn panel(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> Vec<String> {
-        boards.read_with(cx, |boards, cx| {
-            let panel = boards.tag_panel.as_ref();
-            panel.map_or(Vec::new(), |panel| panel.read(cx).rows(cx))
+        boards.read_with(cx, |boards, cx| match &boards.side_panel {
+            Some(SidePanel::Tags(panel)) => panel.read(cx).rows(cx),
+            Some(SidePanel::Comments(panel)) => panel.read(cx).rows(),
+            None => Vec::new(),
         })
     }
 
@@ -4090,7 +4146,64 @@ mod tests {
         click("all-tags", cx);
         assert_eq!(panel(&boards, cx), ["Idea 1", "People 2"]);
         click("close-tags", cx);
-        assert!(boards.read_with(cx, |boards, _| boards.tag_panel.is_none()));
+        assert!(boards.read_with(cx, |boards, _| boards.side_panel.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn the_panel_lists_and_filters_the_comments_of_every_board(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        cx.executor().allow_parking();
+        boards.update_in(cx, |boards, window, cx| boards.watch(window, cx));
+        let rain = ":Rain plan: Ask who has the key";
+        click("browse-tags", cx);
+        click("browse-comments", cx);
+        until("the comments are read", cx, |cx| {
+            panel(&boards, cx) == [rain]
+        });
+        let layout = r#"{ "cards": [{ "name": "Drinks.md", "x": 0, "y": 0, "comment": "¿Más té?" }],
+            "columns": [{ "id": "c", "x": 900, "y": 0, "cards": [], "comment": "Too\nlong" }] }"#;
+        fs::write(dir.path().join("Menu/board.json"), layout).unwrap();
+        let all = [rain, "Menu:Drinks: ¿Más té?", "Menu:Untitled: Too\nlong"];
+        until("the new comments", cx, |cx| panel(&boards, cx) == all);
+
+        let filter = |text: &str, cx: &mut VisualTestContext| {
+            boards.update_in(cx, |boards, window, cx| match &boards.side_panel {
+                Some(SidePanel::Comments(panel)) => {
+                    panel.update(cx, |panel, cx| panel.type_text(text, window, cx));
+                }
+                _ => panic!("the panel is closed"),
+            });
+            settle(cx);
+            panel(&boards, cx)
+        };
+        assert_eq!(filter(" MAS te", cx), all[1..2]);
+        assert_eq!(filter("rain", cx), all[..1]);
+        assert!(filter("nothing", cx).is_empty());
+        assert_eq!(filter("", cx), all);
+
+        click("card Menu/Drinks.md", cx);
+        assert_eq!(path(&boards, cx), "Menu");
+        assert_eq!(selected(&boards, cx)[0], ["Drinks.md"]);
+        click("column Menu/c", cx);
+        assert_eq!(selected(&boards, cx)[1], ["c"]);
+        click("close-comments", cx);
+        assert!(boards.read_with(cx, |boards, _| boards.side_panel.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn the_panel_follows_what_is_written_and_undone_here(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        click("browse-comments", cx);
+        assert_eq!(panel(&boards, cx).len(), 1);
+        select(&boards, &["Menu"], cx);
+        click("Comment", cx);
+        cx.simulate_input("Too short");
+        keys("ctrl-enter", cx);
+        settle(cx);
+        assert_eq!(panel(&boards, cx)[0], ":Menu: Too short");
+        keys("secondary-z", cx);
+        settle(cx);
+        assert_eq!(panel(&boards, cx).len(), 1);
     }
 
     #[gpui_kit::test]

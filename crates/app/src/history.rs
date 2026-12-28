@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use board::{ColumnChange, CoverFile, LineChange, Place, Removed, RemovedTag, Shift};
+use board::{Column, ColumnChange, CoverFile, LineChange, Place, Removed, RemovedTag, Shift};
 
 use crate::geometry::Spot;
 
@@ -51,6 +51,13 @@ pub struct Changes {
 impl Changes {
     pub fn is_empty(&self) -> bool {
         self.cards.is_empty() && self.columns.is_empty() && self.lines.is_empty()
+    }
+
+    pub fn has_comments(&self) -> bool {
+        let of = |column: &Option<Column>| column.as_ref().and_then(|it| it.comment.clone());
+        let mut cards = self.cards.iter();
+        cards.any(|card| card.from.place.comment != card.to.place.comment)
+            || self.columns.iter().any(|it| of(&it.from) != of(&it.to))
     }
 
     pub fn back(self) -> Self {

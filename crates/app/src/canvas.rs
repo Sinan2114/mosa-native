@@ -372,6 +372,8 @@ pub struct OpenSwatch(pub String);
 
 pub struct OpenTags;
 
+pub struct Commented;
+
 pub struct Released;
 
 pub struct TrashedCard(pub PathBuf);
@@ -1645,7 +1647,12 @@ impl Canvas {
         let done = move |result: Result<(), Error>, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
                 let step = match result {
-                    Ok(()) => Some(Step::Move(changes.back())),
+                    Ok(()) => {
+                        if changes.has_comments() {
+                            cx.emit(Commented);
+                        }
+                        Some(Step::Move(changes.back()))
+                    }
                     Err(error) => {
                         this.refuse(&changes.cards);
                         this.refuse_columns(&changes.columns);
@@ -3488,6 +3495,7 @@ impl EventEmitter<OpenBoard> for Canvas {}
 impl EventEmitter<OpenImage> for Canvas {}
 impl EventEmitter<OpenSwatch> for Canvas {}
 impl EventEmitter<OpenTags> for Canvas {}
+impl EventEmitter<Commented> for Canvas {}
 impl EventEmitter<Released> for Canvas {}
 impl EventEmitter<RenamedBoard> for Canvas {}
 impl EventEmitter<TrashedCard> for Canvas {}

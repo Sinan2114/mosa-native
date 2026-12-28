@@ -1,30 +1,27 @@
 use std::mem;
 use std::path::PathBuf;
 
-use board::search::{Group, Hit, Place, Texts};
+use board::search::{Group, Place, Texts};
 use board::{Tag, find_tag};
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::images::Images;
-use crate::search::{crumb_of, draw_board, draw_hit, hit_id};
+use crate::search::crumb_of;
+use crate::side_panel::{
+    Chosen, PanelEvent, draw_group, draw_header, draw_list, draw_message, draw_panel,
+    header_button, title,
+};
 use crate::tags::{TagList, chip};
-use crate::theme::{HEADING_FONT, palette};
-
-const WIDTH: Pixels = px(320.);
-
-pub enum PanelEvent {
-    Pick(Vec<String>, Option<Place>),
-    Close,
-}
+use crate::theme::palette;
 
 pub struct TagPanel {
     root: PathBuf,
     tags: Entity<TagList>,
     tag: Option<String>,
     found: Option<Vec<Group>>,
-    chosen: Option<(Vec<String>, Place)>,
+    chosen: Chosen,
     reading: Option<Task<()>>,
     is_stale: bool,
     list: ScrollHandle,
@@ -100,61 +97,27 @@ impl TagPanel {
         find_tag(self.tags.read(cx).all(), self.tag.as_ref()?).cloned()
     }
 
-    fn render_header(&self, tag: Option<&Tag>, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let (colors, hover) = (palette(cx), cx.theme().accent);
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .test_support()
-                .role(Role::Button)
-                .aria_label(label)
-                .tab_index(0)
-                .absolute()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(transparent_black())
-                .focus_visible(move |button| button.border_color(colors.focus))
-                .hover(move |button| button.bg(hover))
-                .cursor_pointer()
-                .text_color(colors.muted)
-        };
+    fn pick(&mut self, path: Vec<String>, place: Option<Place>, cx: &mut Context<Self>) {
+        if let Some(place) = &place {
+            self.chosen = Some((path.clone(), place.clone()));
+        }
+        cx.emit(PanelEvent::Pick(path, place));
+        cx.notify();
+    }
+
+    fn render_header(&self, tag: Option<&Tag>, cx: &Context<Self>) -> Div {
         let back = tag.map(|_| {
-            button("all-tags", "All tags")
+            header_button("all-tags", "All tags", cx)
+                .test_support()
                 .left(px(12.))
                 .p(px(3.))
                 .on_click(cx.listener(|this, _, _, cx| this.show(None, cx)))
                 .child(Icon::default().path("icons/chevron-left.svg").size(px(20.)))
         });
-        let close = button("close-tags", "Close")
-            .right(px(12.))
-            .px(px(7.))
-            .py(px(3.))
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close)))
-            .child("Close");
-        let title = match tag {
-            Some(tag) => chip(&tag.name, tag.color, true),
-            None => div()
-                .font_family(HEADING_FONT)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(17.))
-                .child("Tags"),
-        };
-        div()
-            .relative()
-            .flex_none()
-            .h(px(48.))
-            .px(px(64.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .children(back)
-            .child(div().min_w_0().child(title))
-            .child(close)
+        let close = header_button("close-tags", "Close", cx)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close)));
+        let title = tag.map_or_else(|| title("Tags"), |tag| chip(&tag.name, tag.color, true));
+        draw_header(back, title, close, cx)
     }
 
     fn render_tag(&self, tag: &Tag, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -188,61 +151,6 @@ impl TagPanel {
                     .child(tag.count.to_string()),
             )
     }
-
-    fn render_hit(
-        &self,
-        path: &[String],
-        hit: &Hit,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let picked = (path.to_vec(), hit.place.clone());
-        let is_chosen = self.chosen.as_ref() == Some(&picked);
-        let focus = palette(cx).focus;
-        draw_hit(
-            hit_id(path, &hit.place),
-            hit,
-            is_chosen,
-            self.tags.read(cx),
-            cx,
-        )
-        .test_support()
-        .role(Role::Button)
-        .tab_index(0)
-        .border_1()
-        .border_color(transparent_black())
-        .focus_visible(move |row| row.border_color(focus))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.chosen = Some(picked.clone());
-            let (path, place) = picked.clone();
-            cx.emit(PanelEvent::Pick(path, Some(place)));
-            cx.notify();
-        }))
-    }
-
-    fn render_group(&self, group: &Group, cx: &Context<Self>) -> Div {
-        let (path, hover) = (group.about.path.clone(), cx.theme().accent);
-        let board = draw_board(&self.root, &group.about, self.images.read(cx), cx);
-        let board = board.when(!path.is_empty(), |board| {
-            let label = format!("Open {}", path.join(" / "));
-            let path = path.clone();
-            board
-                .role(Role::Button)
-                .aria_label(label)
-                .cursor_pointer()
-                .hover(move |board| board.bg(hover))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(PanelEvent::Pick(path.clone(), None));
-                }))
-        });
-        let hits = group.hits.iter().map(|hit| self.render_hit(&path, hit, cx));
-        div()
-            .flex_none()
-            .pb(px(4.))
-            .border_b_1()
-            .border_color(cx.theme().secondary)
-            .child(board)
-            .children(hits)
-    }
 }
 
 impl Render for TagPanel {
@@ -264,16 +172,12 @@ impl Render for TagPanel {
             (Some(_), Some(groups)) if groups.is_empty() => Some("No cards have this tag"),
             _ => None,
         };
-        let message = message.map(|message| {
-            div()
-                .px(px(40.))
-                .py(px(24.))
-                .text_center()
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .text_color(palette(cx).subtle)
-                .child(message)
-        });
+        let message = message.map(|message| draw_message(message, cx));
+        let this = cx.weak_entity();
+        let on_pick = move |path, place, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.pick(path, place, cx));
+        };
+        let shared = (self.images.read(cx), self.tags.read(cx));
         let rows: Vec<AnyElement> = match &tag {
             None => all
                 .iter()
@@ -282,34 +186,17 @@ impl Render for TagPanel {
             Some(_) => groups
                 .into_iter()
                 .flatten()
-                .map(|group| self.render_group(group, cx).into_any_element())
+                .map(|group| {
+                    let on_pick = on_pick.clone();
+                    draw_group(&self.root, group, &self.chosen, shared, on_pick, cx)
+                        .into_any_element()
+                })
                 .collect(),
         };
-        div()
-            .id("tag-panel")
-            .role(Role::Complementary)
-            .aria_label("Tags")
-            .occlude()
-            .flex_none()
-            .w(WIDTH)
-            .h_full()
-            .flex()
-            .flex_col()
-            .border_l_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().popover)
-            .text_color(cx.theme().popover_foreground)
+        draw_panel("tag-panel", "Tags", cx)
             .child(self.render_header(tag.as_ref(), cx))
             .child(
-                div()
-                    .id("tagged")
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .py(px(8.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.list)
+                draw_list("tagged", &self.list)
                     .children(rows)
                     .children(message),
             )

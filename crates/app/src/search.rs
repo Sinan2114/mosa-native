@@ -656,6 +656,14 @@ pub fn draw_hit(
             .text_color(colors.muted)
             .child(draw_marked(around, colors.found))
     });
+    let comment = hit.comment.as_ref().map(|comment| {
+        div()
+            .mt(px(2.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(colors.muted)
+            .child(draw_marked(comment, colors.found))
+    });
     div()
         .id(id)
         .aria_label(hit.label.text.clone())
@@ -693,6 +701,7 @@ pub fn draw_hit(
                         .child(draw_marked(&hit.label, colors.found)),
                 )
                 .children(chips)
+                .children(comment)
                 .children(around),
         )
 }

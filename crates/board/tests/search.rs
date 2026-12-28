@@ -171,3 +171,31 @@ fn cards_and_columns_are_found_by_their_tags() {
     assert_eq!(found(tagged), [hit("note", ""), hit("Untitled", "")]);
     assert!(Texts::read(dir.path()).tagged("Ide").is_empty());
 }
+
+#[test]
+fn comments_are_listed_whole_and_filtered_by_their_text_or_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = r#"{
+      "cards": [{ "name": "note.md", "comment": " ¿Más té?\nAsk " }, { "name": "other.md" }],
+      "columns": [{ "id": "c", "title": "Drinks", "cards": [], "comment": "Too long" }]
+    }"#;
+    fs::write(dir.path().join("board.json"), layout).unwrap();
+    for name in ["note.md", "other.md"] {
+        fs::write(dir.path().join(name), "text").unwrap();
+    }
+    let texts = Texts::read_names(dir.path());
+    let found = |typed: &str| -> Vec<(String, String, usize)> {
+        let hits = texts.commented(typed).into_iter().flat_map(|it| it.hits);
+        hits.map(|hit| {
+            let comment = hit.comment.unwrap();
+            (hit.label.text, comment.text, comment.marks.len())
+        })
+        .collect()
+    };
+    let hit = |label: &str, text: &str, marks| (label.to_string(), text.to_string(), marks);
+    let note = |marks| hit("note", "¿Más té?\nAsk", marks);
+    assert_eq!(found(""), [note(0), hit("Drinks", "Too long", 0)]);
+    assert_eq!(found(" MAS te "), [note(1)]);
+    assert_eq!(found("drínks"), [hit("Drinks", "Too long", 0)]);
+    assert!(found("text").is_empty());
+}
