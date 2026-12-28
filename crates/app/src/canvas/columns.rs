@@ -313,7 +313,10 @@ impl Canvas {
     }
 
     pub(super) fn holds_columns(&self) -> bool {
-        let is_busy = self.editing.is_some() || self.naming.is_some() || self.titling.is_some();
+        let is_busy = self.editing.is_some()
+            || self.naming.is_some()
+            || self.captioning.is_some()
+            || self.titling.is_some();
         let action = self.drag.as_ref().map(|drag| &drag.action);
         is_busy || matches!(action, Some(Action::Move { .. } | Action::ResizeColumn(_)))
     }

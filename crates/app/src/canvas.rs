@@ -1,3 +1,4 @@
+mod caption;
 mod columns;
 mod files;
 mod lines;
@@ -21,6 +22,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use self::caption::{Captioning, draw_caption};
 use self::columns::{Gap, Layer, Slot, Titling, area_of, stack};
 use self::files::{FILE_HEIGHT, draw_file, draw_link, guessed_link_height, paper_box};
 use self::lines::{Labeling, LineDrag, Target};
@@ -62,9 +64,6 @@ const SWATCH_NAME: f64 = 32.0;
 const NO_COLOR: u32 = 0xd5d9de;
 const PREVIEW_WIDTH: f64 = 200.0;
 const PADDING: f64 = 12.0;
-const CAPTION_SIDE: f64 = 24.0;
-const CAPTION_TOP: f64 = 16.0;
-const CAPTION_BOTTOM: f64 = 20.0;
 const BORDER: Pixels = px(1.);
 const LETTER_WIDTH: f64 = 7.0;
 const WHEEL_LINE: Pixels = px(20.);
@@ -332,7 +331,8 @@ impl Placed {
             return lines(&self.text, PADDING) + 2.0 * PADDING;
         };
         let title = image.title.as_ref();
-        let caption = title.map(|title| lines(title, CAPTION_SIDE) + CAPTION_TOP + CAPTION_BOTTOM);
+        let caption =
+            title.map(|title| lines(title, caption::SIDE) + caption::TOP + caption::BOTTOM);
         let (width, height) = image.seen_size();
         self.width * height / width + caption.unwrap_or_default()
     }
@@ -515,6 +515,7 @@ pub struct Canvas {
     waits_for_new: bool,
     selected: HashSet<String>,
     naming: Option<Naming>,
+    captioning: Option<Captioning>,
     link_form: Option<LinkForm>,
     may_name: bool,
     naming_soon: Option<Task<()>>,
@@ -578,6 +579,7 @@ impl Canvas {
             waits_for_new: false,
             selected: HashSet::new(),
             naming: None,
+            captioning: None,
             link_form: None,
             may_name: false,
             naming_soon: None,
@@ -1222,6 +1224,7 @@ impl Canvas {
         };
         held.extend(self.editing.as_ref().map(|editing| editing.index));
         held.extend(self.naming.as_ref().map(|naming| naming.index));
+        held.extend((0..self.cards.len()).filter(|at| self.is_captioning(&self.cards[*at].name)));
         let saver = self.saver.read(cx);
         held.extend((0..self.cards.len()).filter(|index| saver.is_busy_with(&self.file(*index))));
         held.into_iter()
@@ -1269,6 +1272,7 @@ impl Canvas {
         self.editing.is_some()
             || self.opening.is_some()
             || self.naming.is_some()
+            || self.captioning.is_some()
             || self.labeling.is_some()
             || self.titling.is_some()
             || self.link_form.is_some()
@@ -2218,6 +2222,7 @@ impl Canvas {
             self.rename(index, &typed, window, cx);
             self.focus.focus(window, cx);
         }
+        self.stop_captioning(window, cx);
         self.stop_labeling(window, cx);
         self.stop_titling(window, cx);
         if let Some(Editing { index, editor, .. }) = self.editing.take() {
@@ -2324,10 +2329,11 @@ impl Canvas {
     }
 
     fn show_caret(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = &self.editing else {
-            return;
+        let field = match (&self.editing, &self.captioning) {
+            (Some(editing), _) => editing.editor.read(cx).field().read(cx),
+            (None, Some(captioning)) => captioning.field.read(cx),
+            (None, None) => return,
         };
-        let field = editing.editor.read(cx).field().read(cx);
         let Some(caret) = field.prepaint_caret_geometry() else {
             return;
         };
@@ -2673,7 +2679,8 @@ impl Canvas {
             }
             None => self.is_near(&card.drawn_area()),
         };
-        !card.is_hidden() && (card.drawn_height == 0.0 || self.is_naming(index) || is_near())
+        let is_typed = self.is_naming(index) || self.is_captioning(&card.name);
+        !card.is_hidden() && (card.drawn_height == 0.0 || is_typed || is_near())
     }
 
     fn is_near(&self, area: &Area) -> bool {
@@ -2733,7 +2740,14 @@ impl Canvas {
             }
             None if card.image.is_some() => {
                 let picture = self.images.read(cx).picture(&self.folder.join(&card.name));
-                draw_picture(card, picture, is_selected, zoom, cx)
+                draw_picture(
+                    card,
+                    picture,
+                    self.render_caption(card, cx),
+                    is_selected,
+                    zoom,
+                    cx,
+                )
             }
             None if card.is_heading() => {
                 let ring = is_selected.then(|| selection_ring(cx));
@@ -3079,7 +3093,14 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         })
 }
 
-fn draw_picture(card: &Placed, picture: Picture, is_selected: bool, zoom: f64, cx: &App) -> Div {
+fn draw_picture(
+    card: &Placed,
+    picture: Picture,
+    caption: Option<impl IntoElement>,
+    is_selected: bool,
+    zoom: f64,
+    cx: &App,
+) -> Div {
     let scaled = |length: f64| px((length * zoom) as f32);
     let ring = is_selected.then(|| selection_ring(cx));
     let Some(image) = card.image.as_ref() else {
@@ -3099,17 +3120,6 @@ fn draw_picture(card: &Placed, picture: Picture, is_selected: bool, zoom: f64, c
             .when_some(card.paper(), |shown, paper| shown.bg(paper.color))
             .child(images::draw(data, &image.edit)),
     };
-    let caption = image.title.clone().map(|title| {
-        div()
-            .w_full()
-            .px(scaled(CAPTION_SIDE))
-            .pt(scaled(CAPTION_TOP))
-            .pb(scaled(CAPTION_BOTTOM))
-            .text_size(scaled(TEXT_SIZE))
-            .line_height(scaled(LINE_HEIGHT))
-            .bg(cx.theme().background)
-            .child(title)
-    });
     div()
         .relative()
         .w(scaled(card.width))
@@ -3249,7 +3259,14 @@ impl Preview {
 
     pub fn draw(&self, picture: Picture, cx: &App) -> Div {
         if self.0.image.is_some() {
-            return draw_picture(&self.0, picture, false, 1.0, cx);
+            return draw_picture(
+                &self.0,
+                picture,
+                draw_caption(&self.0, 1.0, cx),
+                false,
+                1.0,
+                cx,
+            );
         }
         let Some(look) = &self.0.look else {
             return card_box(&self.0, None, 1.0, cx);
