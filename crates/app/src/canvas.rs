@@ -1,11 +1,13 @@
+mod lines;
+
 use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use board::{
-    Board, Card, Content, Cover, CoverFile, Edit, Error, Height, Image, Move, Place, Removed,
-    Style, Trashed,
+    Board, Card, Content, Contents, Cover, CoverFile, Edit, Error, Height, Image, Move, Place,
+    Removed, Style, Trashed,
 };
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
@@ -384,6 +386,8 @@ pub struct Canvas {
     focus: FocusHandle,
     folder: PathBuf,
     cards: Vec<Placed>,
+    lines: Vec<board::Line>,
+    label_areas: HashMap<String, Area>,
     view: View,
     bounds: Bounds<Pixels>,
     drag: Option<Drag>,
@@ -406,12 +410,13 @@ impl Canvas {
     pub fn new(
         root: PathBuf,
         folder: PathBuf,
-        cards: Vec<Card>,
+        contents: impl Into<Contents>,
         saver: Entity<Saver>,
         images: Entity<Images>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Contents { cards, lines } = contents.into();
         let view = View::around(
             cards
                 .iter()
@@ -428,6 +433,8 @@ impl Canvas {
             focus: cx.focus_handle(),
             folder,
             cards,
+            lines,
+            label_areas: HashMap::new(),
             view,
             bounds: Bounds::default(),
             drag: None,
@@ -483,7 +490,8 @@ impl Canvas {
     }
 
     pub fn areas(&self) -> Vec<Area> {
-        self.cards.iter().map(Placed::drawn_area).collect()
+        let cards = self.cards.iter().map(Placed::drawn_area);
+        cards.chain(self.line_areas()).collect()
     }
 
     pub fn look_from(&mut self, view: View, cx: &mut Context<Self>) {
@@ -911,7 +919,13 @@ impl Canvas {
         }
     }
 
-    pub fn refresh(&mut self, mut cards: Vec<Card>, window: &Window, cx: &mut Context<Self>) {
+    pub fn refresh(
+        &mut self,
+        contents: impl Into<Contents>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Contents { mut cards, lines } = contents.into();
         let held = self.held(cx);
         self.is_behind = !held.is_empty();
         let places: Vec<_> = cards.iter().map(Place::of).collect();
@@ -924,7 +938,7 @@ impl Canvas {
         for (card, place) in cards.iter_mut().zip(places) {
             card.place = place;
         }
-        if held.is_empty() && self.shows(&mut cards) {
+        if held.is_empty() && self.shows(&mut cards) && self.lines == lines {
             return;
         }
         let names: Vec<_> = self.cards.iter().map(|card| card.name.clone()).collect();
@@ -938,6 +952,7 @@ impl Canvas {
             }
         }
         self.cards = cards;
+        self.lines = lines;
         self.follow_cards(&names);
         self.selected
             .retain(|name| self.cards.iter().any(|card| card.name == *name));
@@ -1621,6 +1636,8 @@ impl Canvas {
             card.text = name.clone();
         }
         if name != from {
+            let ends = self.lines.iter_mut().flat_map(board::Line::ends_mut);
+            ends.for_each(|end| end.rename(from, &name));
             self.saver
                 .update(cx, |saver, _| saver.renamed(&self.folder, from, &name));
             if self.selected.remove(from) {
@@ -2782,6 +2799,7 @@ impl Render for Canvas {
                 .size_full(),
             )
             .children(order.map(|index| self.render_card(index, cx)))
+            .child(self.render_lines(cx))
             .children(self.render_box(cx))
             .child(self.render_messages(cx))
     }

@@ -239,6 +239,15 @@ pub struct Contents {
     pub lines: Vec<Line>,
 }
 
+impl From<Vec<Card>> for Contents {
+    fn from(cards: Vec<Card>) -> Self {
+        Self {
+            cards,
+            lines: Vec::new(),
+        }
+    }
+}
+
 pub fn read(dir: &Path) -> Result<Vec<Card>, Error> {
     open(dir).map(|contents| contents.cards)
 }

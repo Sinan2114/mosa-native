@@ -31,6 +31,8 @@ pub struct Palette {
     pub can_shade: Hsla,
     pub box_fill: Hsla,
     pub box_edge: Hsla,
+    pub line: Hsla,
+    pub line_ink: Hsla,
 }
 
 pub const HEADING_FONT: &str = "Source Serif 4";
@@ -78,6 +80,8 @@ pub fn palette(cx: &App) -> Palette {
             can_shade: rgb(0x333333).into(),
             box_fill: rgba(0xc8c8dc14).into(),
             box_edge: rgba(0xc8c8dccc).into(),
+            line: rgb(0xcccccc).into(),
+            line_ink: rgb(0x282828).into(),
         }
     } else {
         Palette {
@@ -108,6 +112,8 @@ pub fn palette(cx: &App) -> Palette {
             can_shade: rgb(0xa3a7ae).into(),
             box_fill: rgba(0x0059dc14).into(),
             box_edge: rgba(0x0059dccc).into(),
+            line: rgb(0x323b4a).into(),
+            line_ink: white(),
         }
     }
 }

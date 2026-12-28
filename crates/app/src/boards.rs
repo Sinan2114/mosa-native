@@ -4,7 +4,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use board::{Card, Error};
+use board::{Contents, Error};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName};
 use gpui_kit::prelude::*;
@@ -79,7 +79,7 @@ pub struct Boards {
 impl Boards {
     pub fn new(
         root: PathBuf,
-        cards: Vec<Card>,
+        contents: Contents,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -93,7 +93,7 @@ impl Boards {
         let crumbs = cx.new(|_| Images::default());
         cx.observe(&crumbs, |_, _, cx| cx.notify()).detach();
         let shared = (&saver, &images);
-        let home = Self::canvas(root.clone(), root.clone(), cards, shared, window, cx);
+        let home = Self::canvas(root.clone(), root.clone(), contents, shared, window, cx);
         Self {
             visited: HashMap::from([(root.clone(), home.clone())]),
             root,
@@ -120,13 +120,13 @@ impl Boards {
     fn canvas(
         root: PathBuf,
         folder: PathBuf,
-        cards: Vec<Card>,
+        contents: Contents,
         (saver, images): (&Entity<Saver>, &Entity<Images>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Canvas> {
         let (saver, images) = (saver.clone(), images.clone());
-        let canvas = cx.new(|cx| Canvas::new(root, folder, cards, saver, images, window, cx));
+        let canvas = cx.new(|cx| Canvas::new(root, folder, contents, saver, images, window, cx));
         cx.subscribe_in(&canvas, window, |this, _, OpenBoard(name), window, cx| {
             let mut path = this.path.clone();
             path.push(name.clone());
@@ -213,8 +213,10 @@ impl Boards {
         let visit = self.visit(path, cx);
         let reading = read_patiently(folder, cx);
         self.reading = Some(cx.spawn_in(window, async move |this, cx| {
-            let cards = reading.await;
-            let _ = this.update_in(cx, |this, window, cx| this.arrive(visit, cards, window, cx));
+            let contents = reading.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.arrive(visit, contents, window, cx)
+            });
         }));
     }
 
@@ -268,10 +270,10 @@ impl Boards {
                 }) else {
                     return;
                 };
-                let cards = reading.await;
+                let contents = reading.await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     if this.path == visit.path {
-                        this.arrive(visit, cards, window, cx);
+                        this.arrive(visit, contents, window, cx);
                     }
                     this.is_looking = this.look_after.is_some();
                 });
@@ -283,7 +285,7 @@ impl Boards {
     fn arrive(
         &mut self,
         visit: Visit,
-        cards: Result<Vec<Card>, Error>,
+        contents: Result<Contents, Error>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -293,7 +295,7 @@ impl Boards {
             settled,
         } = visit;
         let visited = self.visited.get(&folder).cloned();
-        let (canvas, trouble) = match (cards, visited) {
+        let (canvas, trouble) = match (contents, visited) {
             (Err(error), None) => {
                 if !is_missing(&error) {
                     self.look(RETRY, window, cx);
@@ -305,17 +307,17 @@ impl Boards {
                 let problem = describe(&folder, &error);
                 return self.show(path, Page::Problem(problem), window, cx);
             }
-            (Ok(cards), None) => {
+            (Ok(contents), None) => {
                 let root = self.root.clone();
                 let shared = (&self.saver, &self.images);
-                let canvas = Self::canvas(root, folder.clone(), cards, shared, window, cx);
+                let canvas = Self::canvas(root, folder.clone(), contents, shared, window, cx);
                 self.visited.insert(folder, canvas.clone());
                 self.look(PAUSE, window, cx);
                 (canvas, self.unwatched.clone())
             }
-            (Ok(cards), Some(canvas)) => {
+            (Ok(contents), Some(canvas)) => {
                 if settled.is_some() && self.saver.read(cx).settled(&folder) == settled {
-                    canvas.update(cx, |canvas, cx| canvas.refresh(cards, window, cx));
+                    canvas.update(cx, |canvas, cx| canvas.refresh(contents, window, cx));
                 } else {
                     self.look(RETRY, window, cx);
                 }
@@ -937,16 +939,16 @@ impl Boards {
     }
 }
 
-pub fn read_patiently(folder: PathBuf, cx: &App) -> Task<Result<Vec<Card>, Error>> {
+pub fn read_patiently(folder: PathBuf, cx: &App) -> Task<Result<Contents, Error>> {
     let executor = cx.background_executor().clone();
     cx.background_spawn(async move {
         for _ in 0..EXTRA_READS {
-            match board::read(&folder) {
+            match board::open(&folder) {
                 Err(error) if !is_missing(&error) => executor.timer(READ_AGAIN).await,
                 result => return result,
             }
         }
-        board::read(&folder)
+        board::open(&folder)
     })
 }
 
@@ -1073,10 +1075,10 @@ mod tests {
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/Garden Party");
         copy(&example, dir.path());
         let root = dir.path().to_path_buf();
-        let cards = board::read(&root).unwrap();
+        let contents = board::open(&root).unwrap();
         let mut boards = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| Boards::new(root, cards, window, cx));
+            let view = cx.new(|cx| Boards::new(root, contents, window, cx));
             boards = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -1423,10 +1425,10 @@ mod tests {
             folder: dir.path().into(),
             settled: boards.saver.read(cx).settled(dir.path()),
         });
-        let cards = board::read(dir.path());
+        let contents = board::open(dir.path());
         between(cx);
         boards.update_in(cx, |boards, window, cx| {
-            boards.arrive(visit, cards, window, cx);
+            boards.arrive(visit, contents, window, cx);
         });
     }
 
@@ -2393,7 +2395,7 @@ mod tests {
         settle(cx);
     }
 
-    fn menu(dir: &TempDir) -> Card {
+    fn menu(dir: &TempDir) -> board::Card {
         let mut cards = board::read(dir.path()).unwrap().into_iter();
         cards.find(|card| card.name == "Menu").unwrap()
     }
