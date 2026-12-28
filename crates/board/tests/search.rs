@@ -144,3 +144,30 @@ fn marks_cover_whole_letters() {
     let shown = around("각각", "\u{1100}\u{1161}");
     assert_eq!(shown.as_deref(), Some("{각}{각}"));
 }
+
+#[test]
+fn cards_and_columns_are_found_by_their_tags() {
+    let dir = note(&"long ".repeat(40));
+    let layout = r#"{
+      "cards": [{ "name": "note.md", "x": 0, "y": 0, "tags": ["Por aprobár", "Idea"] }],
+      "columns": [{ "id": "c", "cards": [], "tags": ["idéa"] }, { "id": "d", "cards": [] }]
+    }"#;
+    fs::write(dir.path().join("board.json"), layout).unwrap();
+    let found = |groups: Vec<Group>| {
+        let hits = groups.into_iter().flat_map(|group| group.hits);
+        hits.map(|hit| (hit.label.text, hit.tags.join(",")))
+            .collect::<Vec<_>>()
+    };
+    let hit = |label: &str, tags: &str| (label.to_string(), tags.to_string());
+    let expected = [hit("note", "Idea"), hit("Untitled", "idéa")];
+    assert_eq!(found(find(dir.path(), "idea")), expected);
+    let approve = [hit("note", "Por aprobár")];
+    assert_eq!(found(find(dir.path(), "aprobar")), approve);
+    assert!(find(dir.path(), "untitled").is_empty());
+
+    let tagged = Texts::read(dir.path()).tagged("IDEA");
+    let around = tagged[0].hits[0].around.clone().unwrap();
+    assert_eq!(around.text.chars().count(), 91);
+    assert_eq!(found(tagged), [hit("note", ""), hit("Untitled", "")]);
+    assert!(Texts::read(dir.path()).tagged("Ide").is_empty());
+}

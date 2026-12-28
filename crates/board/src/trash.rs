@@ -15,7 +15,7 @@ use crate::{
     rename_ends, replace, write_file,
 };
 
-const TRASH: &str = ".trash";
+pub(crate) const TRASH: &str = ".trash";
 const INDEX: &str = "index.json";
 const STEP: f64 = 120.0;
 const ENDS: [&str; 2] = ["from", "to"];
@@ -54,8 +54,8 @@ pub struct Removed {
 }
 
 pub(crate) struct Entry {
-    id: String,
-    name: String,
+    pub(crate) id: String,
+    pub(crate) name: String,
     path: Vec<String>,
 }
 
@@ -101,7 +101,7 @@ pub(crate) fn is_plain(name: &str) -> bool {
         && !name.contains(['/', '\\'])
 }
 
-fn read_index(root: &Path) -> Result<Vec<Value>, Error> {
+pub(crate) fn read_index(root: &Path) -> Result<Vec<Value>, Error> {
     let bytes = match fs::read(root.join(TRASH).join(INDEX)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -114,7 +114,7 @@ fn read_index(root: &Path) -> Result<Vec<Value>, Error> {
     }
 }
 
-fn write_index(root: &Path, entries: &[Value]) -> Result<(), Error> {
+pub(crate) fn write_index(root: &Path, entries: &[Value]) -> Result<(), Error> {
     let mut bytes = serde_json::to_vec_pretty(entries).map_err(io::Error::from)?;
     bytes.push(b'\n');
     Ok(write_file(&root.join(TRASH).join(INDEX), &bytes)?)
@@ -336,6 +336,9 @@ fn bring_back(root: &Path, id: &str, removed: Option<&Removed>) -> Result<Restor
     match removed {
         Some(removed) if [&entry.name, &removed.name] == [&name; 2] && layout == removed.after => {
             layout = removed.before.clone();
+            if let Some(saved) = saved.get("layout") {
+                layout.put_in_place(saved);
+            }
         }
         _ => {
             let same_board = path == entry.path;
@@ -377,6 +380,14 @@ pub fn empty_trash(root: &Path) -> Result<(), Error> {
 }
 
 impl Layout {
+    fn put_in_place(&mut self, saved: &Value) {
+        let name = entry_name(saved);
+        let mut cards = self.list("cards");
+        if let Some(card) = cards.find(|card| entry_name(card) == name) {
+            *card = saved.clone();
+        }
+    }
+
     fn take(&mut self, name: &str, entry: &mut Map<String, Value>) {
         let is_card = |value: &Value| entry_name(value).as_deref() == Some(name);
         let is_name = |value: &Value| value.as_str().map(normalized).as_deref() == Some(name);

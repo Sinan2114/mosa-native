@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use board::{ColumnChange, CoverFile, LineChange, Place, Removed, Shift};
+use board::{ColumnChange, CoverFile, LineChange, Place, Removed, RemovedTag, Shift};
 
 use crate::geometry::Spot;
 
@@ -132,11 +132,20 @@ pub struct Covered {
     pub to: Vec<CoverFile>,
 }
 
+#[derive(Clone)]
+pub enum TagChange {
+    Rename { from: String, to: String },
+    Recolor { name: String, from: u32, to: u32 },
+    Remove(String),
+    Restore(Box<RemovedTag>),
+}
+
 pub enum Step {
     Move(Changes),
     Rename { from: String, to: String },
     Swatch(Dyed),
     Cover(Vec<Covered>),
+    Tag(TagChange),
     Trash(Doomed),
     Restore(Vec<Gone>, Changes),
 }
@@ -204,6 +213,7 @@ impl History {
                 Step::Cover(covered) => covered.iter_mut().for_each(|it| follow(&mut it.name)),
                 Step::Swatch(dyed) => follow(&mut dyed.name),
                 Step::Restore(_, changes) => changes.rename(from, to),
+                Step::Tag(_) => {}
                 Step::Rename { from: name, .. } => {
                     if name == from {
                         *name = to.into();

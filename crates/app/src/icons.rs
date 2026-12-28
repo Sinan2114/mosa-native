@@ -46,8 +46,11 @@ gpui_kit::assets::icon_assets!(
     [
         ArrowUpRight,
         Ban,
+        Check,
+        ChevronLeft,
         ChevronsUpDown,
         Crop,
+        Ellipsis,
         File,
         FileArchive,
         FileMusic,
@@ -69,6 +72,8 @@ gpui_kit::assets::icon_assets!(
         SquareCenterlineDashedHorizontal,
         SquareCenterlineDashedVertical,
         StickyNote,
+        Tag,
+        Trash,
     ]
 );
 

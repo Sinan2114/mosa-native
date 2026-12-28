@@ -44,6 +44,7 @@ const HEADING_FILE: &[u8] = include_bytes!("../assets/SourceSerif4-Semibold.ttf"
 pub const BOARD: u32 = 0xa6dba0;
 const BOARD_INK: u32 = 0x25402a;
 const DARK: f32 = 0.179;
+const DARK_TAG: f32 = 0.32;
 const SLATE: u32 = 0x323b4a;
 const READABLE: f32 = 4.5;
 pub const LOGO: u32 = 0x5882f8;
@@ -162,6 +163,14 @@ pub fn ink_on(color: u32) -> Hsla {
         white()
     } else {
         rgb(BOARD_INK).into()
+    }
+}
+
+pub fn tag_ink(color: u32) -> Hsla {
+    if luminance(color) < DARK_TAG {
+        white()
+    } else {
+        rgb(SLATE).into()
     }
 }
 

@@ -15,6 +15,7 @@ use gpui_kit::*;
 use crate::boards::{CRUMB, HOME};
 use crate::canvas::{Crumb, count_label};
 use crate::images::{Images, Want};
+use crate::tags::{TagList, chip};
 use crate::theme::{self, palette};
 use crate::toolbar;
 use crate::viewed::Viewed;
@@ -85,13 +86,20 @@ pub struct SearchPanel {
     moved: Rc<Cell<bool>>,
     list: ScrollHandle,
     images: Entity<Images>,
+    tags: Entity<TagList>,
     _typing: Subscription,
 }
 
 impl EventEmitter<SearchEvent> for SearchPanel {}
 
 impl SearchPanel {
-    pub fn new(root: PathBuf, viewed: Viewed, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        root: PathBuf,
+        viewed: Viewed,
+        tags: Entity<TagList>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let field = cx.new(|cx| {
             let field = InputState::new(window, cx).placeholder("Search");
             field.focus(window, cx);
@@ -133,6 +141,7 @@ impl SearchPanel {
             moved: Rc::default(),
             list: ScrollHandle::new(),
             images,
+            tags,
             _typing: typing,
         };
         this.read(cx);
@@ -314,62 +323,11 @@ impl SearchPanel {
         is_chosen: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let colors = palette(cx);
-        let hover = cx.theme().accent;
-        let count = count_label(&board::Board {
-            boards: about.boards,
-            cards: about.cards,
-            ..Default::default()
-        });
-        let name = about.path.last().map_or(HOME, String::as_str);
-        let square = (!about.path.is_empty()).then(|| {
-            let look = crumb_of(&self.root, about, 1.0);
-            look.draw(self.images.read(cx), CRUMB)
-        });
-        let above = about.path.split_last().map(|(_, above)| {
-            let names = [HOME]
-                .into_iter()
-                .chain(above.iter().map(String::as_str))
-                .collect::<Vec<_>>();
-            div()
-                .truncate()
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .text_color(colors.subtle)
-                .child(names.join(" / "))
-        });
+        let (colors, hover) = (palette(cx), cx.theme().accent);
         let path = about.path.clone();
         let label = format!("Open {}", path.join(" / "));
-        div()
-            .id(SharedString::from(format!("board {}", path.join("/"))))
+        draw_board(&self.root, about, self.images.read(cx), cx)
             .test_support()
-            .relative()
-            .px(px(12.))
-            .pt(px(8.))
-            .pb(px(4.))
-            .children(above)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .children(square)
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name.to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(colors.subtle)
-                            .child(count),
-                    ),
-            )
             .children(self.follow(is_chosen))
             .when(!path.is_empty(), |row| {
                 row.role(Role::Button)
@@ -395,69 +353,11 @@ impl SearchPanel {
         is_chosen: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let colors = palette(cx);
-        let hover = cx.theme().accent;
-        let icon = match hit.kind {
-            Kind::Note => "icons/sticky-note.svg",
-            Kind::Board => "icons/layout-dashboard.svg",
-            Kind::Image => "icons/image.svg",
-            Kind::Link => "icons/link-2.svg",
-            Kind::File => "icons/file.svg",
-            Kind::Column => "icons/panel-top.svg",
-            Kind::Line => "icons/spline.svg",
-        };
-        let around = hit.around.as_ref().map(|around| {
-            div()
-                .mt(px(2.))
-                .max_h(px(32.))
-                .overflow_hidden()
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .text_color(colors.muted)
-                .child(draw_marked(around, colors.found))
-        });
-        div()
-            .id(row_id(&row))
+        draw_hit(row_id(&row), hit, is_chosen, self.tags.read(cx), cx)
             .test_support()
             .role(Role::ListBoxOption)
-            .aria_label(hit.label.text.clone())
             .aria_selected(is_chosen)
-            .relative()
-            .flex()
-            .gap(px(10.))
-            .py(px(6.))
-            .pl(px(24.))
-            .pr(px(12.))
-            .cursor_pointer()
-            .map(|it| {
-                if is_chosen {
-                    it.bg(colors.track)
-                } else {
-                    it.hover(move |it| it.bg(hover))
-                }
-            })
             .on_click(cx.listener(move |this, _, _, cx| this.pick(row.clone(), cx)))
-            .child(
-                Icon::default()
-                    .path(icon)
-                    .flex_none()
-                    .mt(px(3.))
-                    .size(px(14.))
-                    .text_color(colors.subtle),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
-                            .child(draw_marked(&hit.label, colors.found)),
-                    )
-                    .children(around),
-            )
             .children(self.follow(is_chosen))
     }
 
@@ -658,13 +558,160 @@ impl SearchPanel {
     }
 }
 
+pub fn draw_board(root: &Path, about: &About, images: &Images, cx: &App) -> Stateful<Div> {
+    let colors = palette(cx);
+    let count = count_label(&board::Board {
+        boards: about.boards,
+        cards: about.cards,
+        ..Default::default()
+    });
+    let name = about.path.last().map_or(HOME, String::as_str);
+    let square = (!about.path.is_empty()).then(|| {
+        let look = crumb_of(root, about, 1.0);
+        look.draw(images, CRUMB)
+    });
+    let above = about.path.split_last().map(|(_, above)| {
+        let names = [HOME]
+            .into_iter()
+            .chain(above.iter().map(String::as_str))
+            .collect::<Vec<_>>();
+        div()
+            .truncate()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(colors.subtle)
+            .child(names.join(" / "))
+    });
+    div()
+        .id(SharedString::from(format!(
+            "board {}",
+            about.path.join("/")
+        )))
+        .relative()
+        .px(px(12.))
+        .pt(px(8.))
+        .pb(px(4.))
+        .children(above)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .children(square)
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(colors.subtle)
+                        .child(count),
+                ),
+        )
+}
+
+pub fn draw_hit(
+    id: SharedString,
+    hit: &Hit,
+    is_chosen: bool,
+    tags: &TagList,
+    cx: &App,
+) -> Stateful<Div> {
+    let colors = palette(cx);
+    let hover = cx.theme().accent;
+    let icon = match hit.kind {
+        Kind::Note => "icons/sticky-note.svg",
+        Kind::Board => "icons/layout-dashboard.svg",
+        Kind::Image => "icons/image.svg",
+        Kind::Link => "icons/link-2.svg",
+        Kind::File => "icons/file.svg",
+        Kind::Column => "icons/panel-top.svg",
+        Kind::Line => "icons/spline.svg",
+    };
+    let chips = (!hit.tags.is_empty()).then(|| {
+        let chips = hit.tags.iter().map(|name| {
+            let (name, color) = tags.look(name);
+            chip(&name, color, false)
+        });
+        div()
+            .my(px(2.))
+            .flex()
+            .flex_wrap()
+            .gap(px(4.))
+            .children(chips)
+    });
+    let around = hit.around.as_ref().map(|around| {
+        div()
+            .mt(px(2.))
+            .max_h(px(32.))
+            .overflow_hidden()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(colors.muted)
+            .child(draw_marked(around, colors.found))
+    });
+    div()
+        .id(id)
+        .aria_label(hit.label.text.clone())
+        .relative()
+        .flex()
+        .gap(px(10.))
+        .py(px(6.))
+        .pl(px(24.))
+        .pr(px(12.))
+        .cursor_pointer()
+        .map(|it| {
+            if is_chosen {
+                it.bg(colors.track)
+            } else {
+                it.hover(move |it| it.bg(hover))
+            }
+        })
+        .child(
+            Icon::default()
+                .path(icon)
+                .flex_none()
+                .mt(px(3.))
+                .size(px(14.))
+                .text_color(colors.subtle),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .child(draw_marked(&hit.label, colors.found)),
+                )
+                .children(chips)
+                .children(around),
+        )
+}
+
 fn row_id(row: &Row) -> SharedString {
     match row {
         Row::Recent(path) => format!("recent {}", path.join("/")),
-        Row::Hit(path, Place::Card(name)) => format!("card {}/{name}", path.join("/")),
-        Row::Hit(path, Place::Column(id)) => format!("column {}/{id}", path.join("/")),
-        Row::Hit(path, Place::Line(id)) => format!("line {}/{id}", path.join("/")),
+        Row::Hit(path, place) => return hit_id(path, place),
         Row::More(path) => format!("more {}", path.join("/")),
+    }
+    .into()
+}
+
+pub fn hit_id(path: &[String], place: &Place) -> SharedString {
+    let path = path.join("/");
+    match place {
+        Place::Card(name) => format!("card {path}/{name}"),
+        Place::Column(id) => format!("column {path}/{id}"),
+        Place::Line(id) => format!("line {path}/{id}"),
     }
     .into()
 }
@@ -678,7 +725,7 @@ fn draw_marked(Marked { text, marks }: &Marked, color: Hsla) -> StyledText {
     StyledText::new(text.clone()).with_highlights(marks)
 }
 
-fn crumb_of(root: &Path, about: &About, scale: f64) -> Crumb {
+pub fn crumb_of(root: &Path, about: &About, scale: f64) -> Crumb {
     let mut file = root.to_path_buf();
     file.extend(&about.path);
     let mut want = None;

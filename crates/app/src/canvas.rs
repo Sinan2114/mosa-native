@@ -5,6 +5,7 @@ mod lines;
 mod link_form;
 mod player;
 mod previews;
+mod tags;
 
 use std::collections::{HashMap, HashSet};
 use std::mem;
@@ -39,6 +40,7 @@ use crate::icons::Glyph;
 use crate::images::{self, Images, Picture, Want};
 use crate::note::{HEADING_SIZE, LINE_HEIGHT, Print, TEXT_SIZE, draw_line};
 use crate::saver::{File, Saver};
+use crate::tags::TagList;
 use crate::theme::{self, HEADING_FONT, Paper, ink_on, palette};
 use crate::toolbar::{CardTools, Convert, Kind};
 
@@ -366,6 +368,8 @@ pub struct OpenImage(pub String);
 
 pub struct OpenSwatch(pub String);
 
+pub struct OpenTags;
+
 pub struct Released;
 
 pub struct TrashedCard(pub PathBuf);
@@ -538,6 +542,7 @@ pub struct Canvas {
     naming_soon: Option<Task<()>>,
     saver: Entity<Saver>,
     images: Entity<Images>,
+    tags: Entity<TagList>,
     previews: Previews,
     players: Players,
     history: History,
@@ -602,6 +607,7 @@ impl Canvas {
             naming_soon: None,
             saver,
             images,
+            tags: cx.new(|_| TagList::default()),
             previews: Previews::default(),
             players: Players::default(),
             history: History::default(),
@@ -795,7 +801,8 @@ impl Canvas {
         let look = first.and_then(|card| card.look.as_ref());
         let look = look.filter(|_| self.board_choice().is_some());
         let board_icon = look.map(|look| look.glyph.clone());
-        (takes_color || convert.is_some()).then(|| CardTools {
+        let takes_tags = !self.chosen_tags().is_empty();
+        (takes_color || convert.is_some() || takes_tags).then(|| CardTools {
             line: None,
             locks_columns: self.locks_columns(),
             takes_color,
@@ -806,6 +813,7 @@ impl Canvas {
                 && self.selected_cards().all(|card| card.image.is_some()),
             can_edit_image: self.selected_image(cx).is_some(),
             loops: self.selected_loop(),
+            takes_tags,
         })
     }
 
@@ -1574,6 +1582,7 @@ impl Canvas {
             Step::Cover(covered) => {
                 self.cover(|it| Ok(cover_back(it, covered)), Some(way), window, cx)
             }
+            Step::Tag(change) => self.edit_tag(change, Some(way), window, cx),
             Step::Trash(doomed) if self.has_conflict(&doomed.cards, cx) => {
                 self.history.keep(way, Step::Trash(doomed));
             }
@@ -2355,6 +2364,7 @@ impl Canvas {
         let problem = saver
             .problem()
             .map(|problem| format!("Your last changes are not saved. {problem}").into());
+        let tags = self.tags.read(cx).problem();
         let strip = || {
             div()
                 .flex()
@@ -2390,7 +2400,7 @@ impl Canvas {
             })
             .children(conflict)
             .children(
-                [problem, self.trouble.clone(), self.notice.clone()]
+                [problem, self.trouble.clone(), tags, self.notice.clone()]
                     .into_iter()
                     .flatten()
                     .map(|message: SharedString| strip().child(message)),
@@ -2865,6 +2875,12 @@ impl Canvas {
             .group("card")
             .child(drawn)
             .children(sides.into_iter().flatten())
+            .children(self.render_badge(
+                search::Place::Card(card.name.clone()),
+                card.badge_area(),
+                &card.place.tags,
+                cx,
+            ))
             .child(measure.absolute().size_full())
             .absolute()
             .left(px(at.x as f32))
@@ -3323,6 +3339,7 @@ impl Preview {
             height: None,
             color: card.color,
             style: card.style,
+            tags: Vec::new(),
         }))
     }
 
@@ -3411,6 +3428,7 @@ fn draft(kind: Kind) -> Card {
         height: None,
         color: None,
         style,
+        tags: Vec::new(),
     }
 }
 
@@ -3452,6 +3470,7 @@ fn arrange(
 impl EventEmitter<OpenBoard> for Canvas {}
 impl EventEmitter<OpenImage> for Canvas {}
 impl EventEmitter<OpenSwatch> for Canvas {}
+impl EventEmitter<OpenTags> for Canvas {}
 impl EventEmitter<Released> for Canvas {}
 impl EventEmitter<RenamedBoard> for Canvas {}
 impl EventEmitter<TrashedCard> for Canvas {}
@@ -3580,6 +3599,7 @@ mod tests {
             height: None,
             color: None,
             style: None,
+            tags: Vec::new(),
         }
     }
 

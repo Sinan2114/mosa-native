@@ -10,6 +10,7 @@ mod references;
 pub mod search;
 mod style;
 mod synced;
+mod tags;
 mod trash;
 
 use std::collections::{HashMap, HashSet};
@@ -42,6 +43,11 @@ pub use line::{Arrow, Bend, End, Line, LineChange, Weight};
 pub use link::{Link, fill_link, is_link, web_address};
 use style::read_color;
 pub use style::{Style, parse_color, write_color};
+pub use tags::{
+    RemovedTag, TAGS_FILE, Tag, Tags, clean_tag, find_tag, list_tags, next_tag_color, recolor_tag,
+    remove_tag, rename_tag, restore_tag, tag_key,
+};
+use tags::{read_tags, write_tags};
 pub use trash::{
     Removed, Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash, undo_trash,
 };
@@ -59,6 +65,7 @@ pub struct Card {
     pub height: Option<f64>,
     pub color: Option<u32>,
     pub style: Option<Style>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -114,6 +121,7 @@ pub struct Place {
     pub style: Option<Style>,
     pub icon: Option<String>,
     pub loops: bool,
+    pub tags: Vec<String>,
 }
 
 impl Place {
@@ -137,6 +145,7 @@ impl Place {
                 _ => None,
             },
             loops: matches!(&card.content, Content::File(file) if file.loops),
+            tags: card.tags.clone(),
         }
     }
 
@@ -145,7 +154,7 @@ impl Place {
         [("x", x), ("y", y), ("w", self.width), ("h", self.height)]
     }
 
-    fn looks(&self) -> [(&'static str, Option<Value>); 8] {
+    fn looks(&self) -> [(&'static str, Option<Value>); 9] {
         let [crop, rotate, flip] = self.edit.values();
         let color = self.color.map(|color| write_color(color).into());
         let style = self.style.map(|style| style.name().into());
@@ -160,6 +169,7 @@ impl Place {
             ("style", style),
             ("icon", icon),
             ("loop", self.loops.then(|| true.into())),
+            ("tags", write_tags(&self.tags)),
         ]
     }
 }
@@ -210,6 +220,10 @@ pub enum Error {
     Io(io::Error),
     Damaged(String),
     DamagedTrash(String),
+    DamagedTags(String),
+    Unreadable(Vec<String>),
+    NoTag(String),
+    TagTaken(String),
     Changed,
     Moved(String),
     LineMoved,
@@ -226,6 +240,14 @@ impl fmt::Display for Error {
             Error::Io(error) => write!(f, "{error}"),
             Error::Damaged(reason) => write!(f, "{LAYOUT_FILE} is damaged: {reason}"),
             Error::DamagedTrash(reason) => write!(f, "the trash index is damaged: {reason}"),
+            Error::DamagedTags(reason) => write!(f, ".tags.json is damaged: {reason}"),
+            Error::Unreadable(boards) => write!(
+                f,
+                "nothing was changed, because the board.json of {} can't be read",
+                boards.join(", ")
+            ),
+            Error::NoTag(name) => write!(f, "there is no tag called \"{name}\""),
+            Error::TagTaken(name) => write!(f, "there is already a tag called \"{name}\""),
             Error::Changed => write!(f, "the file was changed by another program"),
             Error::Moved(name) => {
                 write!(f, "{name} was changed or deleted by another program")
@@ -306,6 +328,9 @@ pub fn open(dir: &Path) -> Result<Contents, Error> {
             height: number("h").filter(|h| *h > 0.0),
             color: entry.and_then(read_color),
             style: entry.and_then(Style::read),
+            tags: entry
+                .filter(|_| takes_tags(&name))
+                .map_or_else(Vec::new, read_tags),
             name,
         };
         found.push((index, card));
@@ -407,6 +432,10 @@ pub fn replace_note(dir: &Path, name: &str, text: &str) -> Result<Note, Error> {
 
 fn is_card(name: &str) -> bool {
     !name.starts_with('.') && !IGNORED.contains(&name)
+}
+
+pub fn takes_tags(name: &str) -> bool {
+    !name.to_lowercase().ends_with(synced::EXTENSION)
 }
 
 fn card_names(dir: &Path) -> io::Result<Names> {
@@ -694,6 +723,7 @@ impl Layout {
             style: Style::read(&value),
             icon: value.get("icon").and_then(Value::as_str).map(String::from),
             loops: loops(&value),
+            tags: read_tags(&value),
             ..Place::default()
         };
         let looks = from.looks().into_iter().zip(to.looks());

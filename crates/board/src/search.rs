@@ -13,8 +13,10 @@ use unicode_normalization::char::is_combining_mark;
 
 use crate::column::Names;
 use crate::image::read_title;
+use crate::tags::{read_tags, tag_key};
 use crate::{
-    Cover, Layout, Link, entry_name, is_card, is_image, is_link, normalized, read_color, read_cover,
+    Cover, Layout, Link, entry_name, is_card, is_image, is_link, normalized, read_color,
+    read_cover, takes_tags,
 };
 
 const READERS: usize = 16;
@@ -58,6 +60,7 @@ pub struct Hit {
     pub kind: Kind,
     pub label: Marked,
     pub around: Option<Marked>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -86,6 +89,7 @@ struct Entry {
     kind: Kind,
     label: Text,
     body: Option<Text>,
+    tags: Vec<String>,
 }
 
 #[derive(Default)]
@@ -203,8 +207,12 @@ impl Texts {
             names.insert(id, name);
         }
         let columns = layout.columns(&names).into_iter();
-        entries.extend(columns.filter_map(|column| {
-            Entry::written(Place::Column(column.id), Kind::Column, &column.title)
+        entries.extend(columns.map(|column| Entry {
+            place: Place::Column(column.id),
+            kind: Kind::Column,
+            label: Text::new(one_line(&column.title)),
+            body: None,
+            tags: column.tags,
         }));
         let lines = layout.lines(&names).into_iter();
         entries.extend(
@@ -224,24 +232,69 @@ impl Texts {
         boards.find(|about| about.path == path)
     }
 
+    pub fn tagged(&self, tag: &str) -> Vec<Group> {
+        let key = tag_key(tag);
+        let has_it = |entry: &&Entry| entry.tags.iter().any(|tag| tag_key(tag) == key);
+        self.groups(|entries| {
+            let tagged = entries.iter().filter(has_it);
+            tagged.map(Entry::with_start).collect()
+        })
+    }
+
+    fn groups(&self, find: impl Fn(&[Entry]) -> Vec<Hit>) -> Vec<Group> {
+        let groups = self.boards.iter().map(|(about, entries)| Group {
+            about: about.clone(),
+            hits: find(entries),
+        });
+        groups.filter(|group| !group.hits.is_empty()).collect()
+    }
+
     pub fn search(&self, typed: &str) -> Vec<Group> {
         if !is_long_enough(typed) {
             return Vec::new();
         }
         let wanted = fold(typed.trim()).0;
         let in_body = fold(&plain(typed)).0;
-        let groups = self.boards.iter().map(|(about, entries)| Group {
-            about: about.clone(),
-            hits: entries
-                .iter()
-                .filter_map(|entry| entry.find(&wanted, &in_body))
-                .collect(),
-        });
-        groups.filter(|group| !group.hits.is_empty()).collect()
+        self.groups(|entries| {
+            let hits = entries.iter();
+            hits.filter_map(|entry| entry.find(&wanted, &in_body))
+                .collect()
+        })
     }
 }
 
 impl Entry {
+    fn label(&self, wanted: &str) -> Marked {
+        if self.label.shown.is_empty() {
+            return Marked {
+                text: "Untitled".into(),
+                marks: Vec::new(),
+            };
+        }
+        self.label.mark(wanted)
+    }
+
+    fn with_start(&self) -> Hit {
+        let start = |text: &Text| {
+            let end = text.shown.char_indices().nth(AFTER);
+            match end {
+                Some((end, _)) => format!("{}…", &text.shown[..end]),
+                None => text.shown.clone(),
+            }
+        };
+        let plain = |text| Marked {
+            text,
+            marks: Vec::new(),
+        };
+        Hit {
+            place: self.place.clone(),
+            kind: self.kind,
+            label: self.label(""),
+            around: self.body.as_ref().map(start).map(plain),
+            tags: Vec::new(),
+        }
+    }
+
     fn written(place: Place, kind: Kind, text: &str) -> Option<Self> {
         let text = one_line(text);
         (!text.is_empty()).then(|| Self {
@@ -249,16 +302,21 @@ impl Entry {
             kind,
             label: Text::new(text),
             body: None,
+            tags: Vec::new(),
         })
     }
 
     fn find(&self, wanted: &str, in_body: &str) -> Option<Hit> {
         let around = self.body.as_ref().and_then(|body| body.around(in_body));
-        (around.is_some() || self.label.folded.contains(wanted)).then(|| Hit {
+        let tags = self.tags.iter().filter(|tag| fold(tag).0.contains(wanted));
+        let tags: Vec<_> = tags.cloned().collect();
+        let is_found = around.is_some() || !tags.is_empty() || self.label.folded.contains(wanted);
+        is_found.then(|| Hit {
             place: self.place.clone(),
             kind: self.kind,
-            label: self.label.mark(wanted),
+            label: self.label(wanted),
             around,
+            tags,
         })
     }
 }
@@ -287,6 +345,9 @@ fn read_card(path: &Path, name: &str, card: Option<&Value>) -> Entry {
         kind,
         label: Text::new(label.into()),
         body: title.map(|title| Text::new(one_line(&title))),
+        tags: card
+            .filter(|_| takes_tags(name))
+            .map_or_else(Vec::new, read_tags),
     }
 }
 
@@ -316,7 +377,7 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn fold(text: &str) -> (String, Vec<usize>) {
+pub(crate) fn fold(text: &str) -> (String, Vec<usize>) {
     let (mut folded, mut starts) = (String::new(), Vec::new());
     for (start, letter) in text.char_indices() {
         let letters = letter.to_lowercase().nfd();
