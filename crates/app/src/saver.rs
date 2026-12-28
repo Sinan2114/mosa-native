@@ -366,8 +366,15 @@ impl Saver {
 
     pub fn save_now(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
         let mut retries = 0;
-        while this.read(cx).has_pending() {
-            for done in this.update(cx, |this, _| this.end()) {
+        while this.read(cx).has_pending() || this.read(cx).conflict().is_some() {
+            let done = this.update(cx, |this, _| {
+                this.problem = None;
+                let pending = this.has_pending();
+                let done = if pending { this.end() } else { Vec::new() };
+                this.keep_both();
+                done
+            });
+            for done in done {
                 done(window, cx);
             }
             if this.read(cx).problem.is_some() {
@@ -376,6 +383,15 @@ impl Saver {
                 }
                 retries += 1;
                 thread::sleep(LAST_RETRY);
+            }
+        }
+    }
+
+    fn keep_both(&mut self) {
+        for (file, text) in mem::take(&mut self.conflicts) {
+            if let Err(error) = board::keep_my_version(&file.folder, &file.name, &text) {
+                self.problem = Some(format!("{file}: {error}").into());
+                self.conflicts.insert(file, text);
             }
         }
     }
@@ -875,5 +891,22 @@ mod tests {
         save_now(&saver, cx);
         assert_eq!(written(&dir), "typed");
         assert!(saver.read_with(cx, |saver, _| saver.problem().is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn saving_now_keeps_both_versions_of_a_conflict(cx: &mut TestAppContext) {
+        let (dir, saver, cx) = open(cx);
+        fs::write(dir.path().join("board.json"), "{").unwrap();
+        open_note(&dir, &saver, cx);
+        fs::write(dir.path().join("Note.md"), "theirs").unwrap();
+        type_text(&dir, &saver, "mine", cx);
+        save(&dir, &saver, 7, cx);
+        save_now(&saver, cx);
+        save_now(&saver, cx);
+
+        assert_eq!(written(&dir), "theirs");
+        let copy = |name| fs::read_to_string(dir.path().join(name));
+        assert_eq!(copy("Note (my version).md").unwrap(), "mine");
+        assert!(copy("Note (my version) 2.md").is_err());
     }
 }

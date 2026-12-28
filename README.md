@@ -219,7 +219,8 @@ from being moved or curved by mistake. When a card is deleted, its lines stay in
 end, and undo joins them again. A line to a card that does not exist is not shown, but stays in `board.json`.
 
 A note is saved when you pause typing and when you stop editing. If another program changed
-its file in the meantime, the app asks which version to keep.
+its file in the meantime, the app asks which version to keep. If Windows shuts down before you
+answer, the file stays as it is and what you typed is saved beside it, as `Note (my version).md`.
 
 To resize a card, drag its right edge, its bottom edge or the corner between them. A note grows with
 its text until you change its height. From then on that height stays, and the note grows again only

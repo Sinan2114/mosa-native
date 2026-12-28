@@ -9,8 +9,8 @@ use serde_json::json;
 use crate::references::follow;
 use crate::trash::board_dir;
 use crate::{
-    Board, Card, Content, Error, IGNORED, Layout, Style, link, normalized, read_content, replace,
-    temporary_beside, write_color,
+    Board, Card, Content, Error, IGNORED, Layout, Style, link, normalized, read_content, read_note,
+    replace, temporary_beside, write_color,
 };
 
 const FORBIDDEN: &str = r#"\/:*?"<>|"#;
@@ -228,6 +228,23 @@ pub(crate) fn free_name(dir: &Path, base: &str, extension: &str) -> io::Result<S
         number += 1;
     }
     Ok(name)
+}
+
+pub fn keep_my_version(dir: &Path, name: &str, text: &str) -> Result<Option<String>, Error> {
+    let text = text.replace("\r\n", "\n");
+    if read_note(dir, name).is_ok_and(|note| note.text() == text) {
+        return Ok(None);
+    }
+    fs::create_dir_all(dir)?;
+    let base = name.strip_suffix(".md").unwrap_or(name);
+    let name = claim(dir, &format!("{base} (my version)"), ".md", |path| {
+        let mut file = fs::File::create_new(path)?;
+        let written = file.write_all(text.as_bytes());
+        written.and_then(|()| file.sync_all()).inspect_err(|_| {
+            let _ = fs::remove_file(path);
+        })
+    })?;
+    Ok(Some(name))
 }
 
 fn claim(
