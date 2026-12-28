@@ -705,7 +705,7 @@ impl Canvas {
         let tint = palette(cx).tint;
         let accent = cx.theme().accent;
         div()
-            .id(format!("toggle-{id}"))
+            .id(format!("{label}-{id}"))
             .test_support()
             .role(Role::Button)
             .aria_label(format!("{label} column"))
