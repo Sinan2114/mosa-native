@@ -393,6 +393,7 @@ mod tests {
         menu.set_slot(Some(Slot {
             width: 300.0,
             is_hidden: false,
+            is_in_tray: false,
         }));
         assert_eq!(corner(&menu), (-10.0, -10.0, 24.0, 24.0));
         menu.place.comment = None;

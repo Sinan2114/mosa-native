@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf, absolute};
 use std::process;
 use std::time::Duration;
 
-use board::Contents;
+use board::{Card, Contents};
 use gpui_kit::*;
 use image::{ImageFormat, RgbaImage, imageops};
 
@@ -244,13 +244,17 @@ async fn take(
 ) -> Result<String, String> {
     let shown = folder.display().to_string();
     let reading = cx.update(|cx| read_patiently(folder.clone(), cx));
-    let contents = reading.await.map_err(|error| {
+    let mut contents = reading.await.map_err(|error| {
         if is_missing(&error) {
             format!("Folder not found: {shown}")
         } else {
             format!("Could not open {shown}: {error}")
         }
     })?;
+    let columns = &contents.columns;
+    let in_column = |name: &String| columns.iter().any(|column| column.cards.contains(name));
+    let is_placed = |card: &Card| card.position.is_some() || in_column(&card.name);
+    contents.cards.retain(is_placed);
     let images = cx.new(|_| Images::default());
     let (window, canvas) = cx
         .update(|cx| open_hidden(root, folder, contents, images.clone(), cx))

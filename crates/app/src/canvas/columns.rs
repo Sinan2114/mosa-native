@@ -12,7 +12,7 @@ use super::comments::column_bubble;
 use super::tags::column_badge;
 use super::{
     Action, CLICK_DISTANCE, Canvas, DOUBLE_CLICK_WAIT, Drag, EDGE, GRIP, GRIP_SIZE, Grabbed,
-    MIN_GRIP, Placed, Pressed, SELECTION_WIDTH, adds_to_selection, count_label,
+    MIN_GRIP, Placed, Pressed, SELECTION_WIDTH, adds_to_selection, count_label, tray,
 };
 use crate::geometry::{Area, Spot, reading_order};
 use crate::history::{Changes, Moved, Seat};
@@ -39,6 +39,7 @@ const SMALL_HEIGHT: f64 = 16.0;
 pub(super) struct Slot {
     pub(super) width: f64,
     pub(super) is_hidden: bool,
+    pub(super) is_in_tray: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,7 +76,8 @@ pub(super) fn stack(
         if listed.contains(&card.name) {
             places.insert(card.name.clone(), index);
         } else {
-            card.set_slot(None);
+            let is_unsorted = card.place.position.is_none() && !lifted.contains(&card.name);
+            card.set_slot(is_unsorted.then_some(tray::SLOT));
         }
     }
     let mut heights = HashMap::new();
@@ -83,6 +85,7 @@ pub(super) fn stack(
         let slot = Slot {
             width: width_of(column) - 2.0 * PADDING,
             is_hidden: column.is_collapsed,
+            is_in_tray: false,
         };
         let mut end = HEADER;
         let mut gap = gap.filter(|gap| gap.column == column.id && !column.is_collapsed);
@@ -151,7 +154,10 @@ impl Canvas {
         };
         let gap = self.gap.as_ref();
         self.column_heights = stack(&mut self.cards, &self.columns, lifted, gap);
-        for card in self.cards.iter().filter(|card| card.is_hidden()) {
+        self.tray.is_open &= self.cards.iter().any(Placed::is_in_tray);
+        let is_open = self.tray.is_open;
+        let is_unseen = |card: &&Placed| card.is_hidden() && !(is_open && card.is_in_tray());
+        for card in self.cards.iter().filter(is_unseen) {
             self.selected.remove(&card.name);
         }
     }
@@ -928,7 +934,7 @@ mod tests {
         let (dir, canvas, cx) = open(BOARD, cx);
         let refresh = |cx: &mut VisualTestContext| {
             let contents = board::open(dir.path()).unwrap();
-            canvas.update_in(cx, |it, window, cx| it.refresh(contents, window, cx));
+            canvas.update(cx, |it, cx| it.refresh(contents, cx));
             settle(cx);
         };
         let layout = BOARD.replace(r#""B.md", "Gone.md""#, r#""A.md""#);

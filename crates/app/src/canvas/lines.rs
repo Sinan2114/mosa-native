@@ -1554,7 +1554,7 @@ mod tests {
         cx.simulate_input("Hi");
         let mut theirs = saved(&dir);
         theirs.lines[0].is_dashed = true;
-        canvas.update_in(cx, |canvas, window, cx| canvas.refresh(theirs, window, cx));
+        canvas.update(cx, |canvas, cx| canvas.refresh(theirs, cx));
         let shown = canvas.read_with(cx, |canvas, _| {
             (canvas.lines[0].is_dashed, canvas.is_behind)
         });
@@ -1667,9 +1667,7 @@ mod tests {
             "{notice}"
         );
         let contents = saved(&dir);
-        canvas.update_in(cx, |canvas, window, cx| {
-            canvas.refresh(contents, window, cx)
-        });
+        canvas.update(cx, |canvas, cx| canvas.refresh(contents, cx));
         let off = canvas.read_with(cx, |canvas, _| canvas.lines[0].bend.unwrap().off);
         assert_eq!(off, 30.0);
     }

@@ -353,6 +353,7 @@ mod tests {
         heading.set_slot(Some(super::super::Slot {
             width: 300.0,
             is_hidden: false,
+            is_in_tray: false,
         }));
         let area = heading.badge_area();
         assert_eq!((area.x + area.w, area.y), (310.0, 34.0));
