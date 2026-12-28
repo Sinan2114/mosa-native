@@ -1,0 +1,40 @@
+name: Bug
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Leave out personal data, such as private notes or the paths of your computer.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened
+      description: Say also what you expected instead. A picture helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to repeat it
+      description: Start from a copy of the example board, "Garden Party", if it also happens there.
+      placeholder: |
+        1. Open the board
+        2. Drag a note over a column
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of the app
+      description: The one in the Installed apps of Windows, or the commit if you run it from the code.
+      placeholder: 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11
+    validations:
+      required: true
