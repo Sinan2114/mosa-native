@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use board::Column;
 use board::search::Place;
 use gpui_kit::base::input::Escape;
@@ -11,14 +13,18 @@ use super::{BOARD_WIDTH, Canvas, Placed};
 use crate::geometry::{Area, Spot};
 use crate::history::Changes;
 use crate::theme::palette;
+use crate::toolbar::popover;
 
 const OVER_HEADING: f64 = 20.0;
 const TEXT_WIDTH: Pixels = px(280.);
-const TEXT_HEIGHT: Pixels = px(240.);
-pub const FIELD_HEIGHT: Pixels = px(166.);
+const TEXT_HEIGHT: Pixels = px(264.);
+const LETTERS: usize = 32;
+const GAP: Pixels = px(8.);
+const LEAVE_TIME: Duration = Duration::from_millis(150);
+const FIELD_HEIGHT: Pixels = px(166.);
 
 pub(super) struct Commenting {
-    pub(super) place: Place,
+    place: Place,
     field: Entity<TextareaState>,
     before: String,
     is_at_bubble: bool,
@@ -48,28 +54,110 @@ pub(super) fn column_bubble(column: &Column) -> Option<Area> {
     column.comment.as_ref().map(|_| bubble(-OUT, -OUT))
 }
 
-struct CommentText(SharedString);
+fn guessed_height(text: &str) -> Pixels {
+    let rows = |line: &str| line.chars().count().div_ceil(LETTERS).max(1);
+    let rows: usize = text.lines().map(rows).sum();
+    (px(24.) + px(20.) * rows as f32).min(TEXT_HEIGHT)
+}
 
-impl Render for CommentText {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+#[derive(Clone, Copy)]
+enum Part {
+    Bubble,
+    Text,
+}
+
+pub(super) struct Reading {
+    place: Place,
+    is_over: [bool; 2],
+    leaving: Option<Task<()>>,
+}
+
+impl Canvas {
+    fn point_at_comment(
+        &mut self,
+        place: &Place,
+        part: Part,
+        is_over: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.commenting.is_some() {
+            return;
+        }
+        if is_over && self.reading.as_ref().is_none_or(|it| it.place != *place) {
+            self.reading = Some(Reading {
+                place: place.clone(),
+                is_over: [false; 2],
+                leaving: None,
+            });
+            cx.notify();
+        }
+        let Some(reading) = self.reading.as_mut().filter(|it| it.place == *place) else {
+            return;
+        };
+        reading.is_over[part as usize] = is_over;
+        reading.leaving = (reading.is_over == [false; 2]).then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LEAVE_TIME).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.reading = None;
+                    cx.notify();
+                });
+            })
+        });
+    }
+
+    fn render_reading(&self, cx: &Context<Self>) -> Option<(Bounds<Pixels>, Pixels, AnyElement)> {
+        let place = self.reading.as_ref()?.place.clone();
+        let text = self.comment_of(&place)?.clone();
+        let (bubble, height) = (self.bubble_bounds(&place)?, guessed_height(&text));
+        let text = div()
             .id("comment-text")
-            .occlude()
+            .test_support()
             .max_w(TEXT_WIDTH)
             .max_h(TEXT_HEIGHT)
             .overflow_y_scroll()
             .p(px(12.))
-            .rounded(px(6.))
-            .bg(cx.theme().popover)
-            .text_color(cx.theme().popover_foreground)
             .text_size(px(14.))
             .line_height(px(20.))
-            .shadow_lg()
-            .child(self.0.clone())
+            .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
+                this.point_at_comment(&place, Part::Text, *is_over, cx);
+            }))
+            .child(text);
+        Some((bubble, height, text.into_any_element()))
     }
-}
 
-impl Canvas {
+    pub fn render_over_bubble(&self, cx: &Context<Self>) -> Option<Deferred> {
+        let commenting = self.commenting.as_ref().filter(|it| it.is_at_bubble);
+        let (bubble, height, content) = match commenting {
+            Some(commenting) => {
+                let bubble = self.bubble_bounds(&commenting.place)?;
+                let field = self.render_comment_field(cx)?.into_any_element();
+                (bubble, FIELD_HEIGHT, field)
+            }
+            None => self.render_reading(cx)?,
+        };
+        let (anchor, corner) = if bubble.top() - GAP - height < GAP {
+            (Anchor::TopLeft, bubble.bottom_left() + point(px(0.), GAP))
+        } else {
+            (Anchor::BottomLeft, bubble.origin - point(px(0.), GAP))
+        };
+        let popover = popover(false, cx)
+            .on_mouse_down_out(
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if !bubble.contains(&event.position) {
+                        this.stop_commenting(window, cx);
+                    }
+                }),
+            )
+            .child(content);
+        let popover = anchored()
+            .anchor(anchor)
+            .position(corner)
+            .snap_to_window_with_margin(GAP)
+            .child(popover);
+        Some(deferred(popover))
+    }
+
     fn comment_of(&self, place: &Place) -> Option<&String> {
         match place {
             Place::Card(name) => self.cards[self.index_of(name)?].place.comment.as_ref(),
@@ -183,9 +271,8 @@ impl Canvas {
         }
     }
 
-    pub fn commented_bubble(&self) -> Option<Bounds<Pixels>> {
-        let commenting = self.commenting.as_ref().filter(|it| it.is_at_bubble)?;
-        let (corner, area) = match &commenting.place {
+    fn bubble_bounds(&self, place: &Place) -> Option<Bounds<Pixels>> {
+        let (corner, area) = match place {
             Place::Card(name) => {
                 let card = &self.cards[self.index_of(name)?];
                 (card.spot, card.bubble_area())
@@ -257,15 +344,17 @@ impl Canvas {
             .size(px((14.0 * self.view.zoom) as f32))
             .text_color(cx.theme().muted_foreground);
         let bubble = self.badge_box("comment", label, area?, cx);
-        let is_open = self.commenting.as_ref().is_some_and(|it| it.place == place);
-        let bubble = bubble.test_support().child(icon);
-        let bubble = bubble.on_click(cx.listener(move |this, _, window, cx| {
-            this.press_bubble(place.clone(), window, cx);
-        }));
-        if is_open {
-            return Some(bubble);
-        }
-        Some(bubble.hoverable_tooltip(move |_, cx| cx.new(|_| CommentText(text.clone())).into()))
+        let pointed = place.clone();
+        let bubble = bubble
+            .test_support()
+            .child(icon)
+            .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
+                this.point_at_comment(&pointed, Part::Bubble, *is_over, cx);
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.press_bubble(place.clone(), window, cx);
+            }));
+        Some(bubble)
     }
 }
 

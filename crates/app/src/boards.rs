@@ -14,8 +14,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::canvas::{
-    COMMENT_HEIGHT, Canvas, Commented, Crumb, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released,
-    RenamedBoard, TrashedCard, draw_draft,
+    Canvas, Commented, Crumb, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released, RenamedBoard,
+    TrashedCard, draw_draft,
 };
 use crate::colors::{ColorEvent, ColorPanel};
 use crate::comment_panel::CommentPanel;
@@ -597,33 +597,11 @@ impl Boards {
         })
     }
 
-    fn render_bubble_field(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn render_comment(&self, cx: &mut App) -> Option<Deferred> {
         let Page::Board(canvas) = &self.page else {
             return None;
         };
-        let bubble = canvas.read(cx).commented_bubble()?;
-        let field = self.comment_field(cx)?;
-        let gap = px(8.);
-        let above = bubble.top() - gap - COMMENT_HEIGHT;
-        let top = if above < gap {
-            bubble.bottom() + gap
-        } else {
-            above
-        };
-        let popover = toolbar::popover(false, cx)
-            .on_mouse_down_out(
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if !bubble.contains(&event.position) {
-                        this.stop_commenting(window, cx);
-                    }
-                }),
-            )
-            .child(field);
-        let popover = anchored()
-            .position(point(bubble.left(), top))
-            .snap_to_window_with_margin(gap)
-            .child(popover);
-        Some(deferred(popover))
+        canvas.update(cx, |canvas, cx| canvas.render_over_bubble(cx))
     }
 
     fn open_colors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1552,7 +1530,7 @@ impl Render for Boards {
             .children(draft)
             .children(self.render_swatch_panel(cx))
             .children(self.render_badge_menu(cx))
-            .children(self.render_bubble_field(cx))
+            .children(self.render_comment(cx))
             .children(self.viewer.clone().filter(|_| self.image_editor.is_none()))
             .children(self.image_editor.clone())
             .child(windows::title_bar(
@@ -4067,6 +4045,21 @@ mod tests {
         let (dir, boards, cx) = open(cx);
         let saved = |name: &str| saved_comment(dir.path(), name).unwrap();
         select(&boards, &["Menu"], cx);
+        let is_read = |cx: &mut VisualTestContext| {
+            settle(cx);
+            cx.update(|window, _| window.try_find("comment-text").is_some())
+        };
+        let bubble = tool("comment", cx);
+        cx.simulate_mouse_move(bubble, None, Modifiers::default());
+        assert!(is_read(cx));
+        let text = tool("comment-text", cx);
+        assert!(text.y < bubble.y);
+        cx.simulate_mouse_move(text, None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(is_read(cx));
+        cx.simulate_mouse_move(point(px(700.), px(700.)), None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(!is_read(cx));
         click("comment", cx);
         assert!(is_commenting(&boards, cx));
         assert_eq!(selected(&boards, cx)[0], ["Rain plan.md"]);

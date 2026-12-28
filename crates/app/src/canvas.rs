@@ -26,8 +26,7 @@ use gpui_kit::*;
 
 use self::caption::{Captioning, draw_caption};
 use self::columns::{Gap, Layer, Slot, Titling, area_of, stack};
-use self::comments::Commenting;
-pub use self::comments::FIELD_HEIGHT as COMMENT_HEIGHT;
+use self::comments::{Commenting, Reading};
 use self::files::{FILE_HEIGHT, draw_file, draw_link, guessed_link_height, paper_box};
 use self::lines::{Labeling, LineDrag, Target};
 use self::link_form::LinkForm;
@@ -542,6 +541,7 @@ pub struct Canvas {
     naming: Option<Naming>,
     captioning: Option<Captioning>,
     commenting: Option<Commenting>,
+    reading: Option<Reading>,
     link_form: Option<LinkForm>,
     may_name: bool,
     naming_soon: Option<Task<()>>,
@@ -608,6 +608,7 @@ impl Canvas {
             naming: None,
             captioning: None,
             commenting: None,
+            reading: None,
             link_form: None,
             may_name: false,
             naming_soon: None,
@@ -2325,6 +2326,7 @@ impl Canvas {
         }
         self.stop_captioning(window, cx);
         self.stop_commenting(window, cx);
+        self.reading = None;
         self.stop_labeling(window, cx);
         self.stop_titling(window, cx);
         if let Some(Editing { index, editor, .. }) = self.editing.take() {
