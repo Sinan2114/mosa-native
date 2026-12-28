@@ -257,7 +257,7 @@ async fn take(
         .map_err(undrawn)?;
     let frame = window
         .update(cx, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            draw_without_mouse(window, cx);
             canvas.update(cx, |canvas, _| canvas.stack_cards());
             choose(area, &canvas.read(cx).areas()).map(Frame::new)
         })
@@ -293,6 +293,15 @@ fn open_hidden(
     })
 }
 
+fn draw_without_mouse(window: &mut Window, cx: &mut App) {
+    let outside = MouseMoveEvent {
+        position: point(px(-1.), px(-1.)),
+        ..Default::default()
+    };
+    window.dispatch_event(PlatformInput::MouseMove(outside), cx);
+    window.draw(cx).clear(cx);
+}
+
 async fn draw(
     frame: &Frame,
     window: AnyWindowHandle,
@@ -314,7 +323,7 @@ async fn draw(
             let tile = loop {
                 let tile = window.update(cx, |_, window, cx| {
                     canvas.update(cx, |canvas, cx| canvas.look_from(View { corner, zoom }, cx));
-                    window.draw(cx).clear(cx);
+                    draw_without_mouse(window, cx);
                     let is_settled = images.read(cx).is_settled() && canvas.read(cx).is_settled();
                     is_settled.then(|| window.render_to_image()).transpose()
                 })??;
@@ -470,5 +479,36 @@ mod tests {
         let frame = Frame::new(area(0.0, 0.0, 8000.0, 1000.0));
         assert_eq!((frame.scale, frame.width, frame.height), (0.25, 2000, 250));
         assert!(frame.describe(Path::new("a.png")).contains("25%"));
+    }
+
+    #[gpui_kit::test]
+    fn the_mouse_leaves_nothing_in_the_picture(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_path_buf();
+        fs::write(folder.join("A.md"), "A note").unwrap();
+        let layout = r#"{"cards": [{"name": "A.md"}],
+            "columns": [{"id": "1", "title": "One", "x": 0, "y": 0, "w": 300, "cards": ["A.md"]}]}"#;
+        fs::write(folder.join("board.json"), layout).unwrap();
+        let contents = board::open(&folder).unwrap();
+        let (_canvas, cx) = cx.add_window_view(|window, cx| {
+            let saver = cx.new(|_| Saver::default());
+            let images = cx.new(|_| Images::default());
+            Canvas::new(folder.clone(), folder, contents, saver, images, window, cx)
+        });
+        let painted = |window: &Window| format!("{:?}", window.painted_quads());
+        let clean = cx.update(|window, cx| {
+            draw_without_mouse(window, cx);
+            draw_without_mouse(window, cx);
+            painted(window)
+        });
+        let toggle = point(px(320.), px(60.));
+        cx.simulate_mouse_move(toggle, None, Modifiers::default());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_ne!(painted(window), clean);
+            draw_without_mouse(window, cx);
+            assert_eq!(painted(window), clean);
+        });
     }
 }
