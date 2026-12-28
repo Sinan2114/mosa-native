@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use board::{
-    Board, Card, Content, Edit, Error, Height, Image, Move, Place, Removed, Style, Trashed,
+    Board, Card, Content, Cover, Edit, Error, Height, Image, Move, Place, Removed, Style, Trashed,
 };
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
@@ -28,6 +28,7 @@ use crate::toolbar::{CardTools, Convert, Kind};
 const CARD_WIDTH: f64 = 300.0;
 const BOARD_WIDTH: f64 = 144.0;
 const BOARD_HEIGHT: f64 = 124.0;
+const BOARD_TILE: f64 = 72.0;
 const BOARD_NAME_SIZE: f64 = 15.0;
 const NOTE_DROP_OFFSET: (f64, f64) = (150.0, 30.0);
 const BOARD_DROP_OFFSET: (f64, f64) = (72.0, 40.0);
@@ -42,6 +43,7 @@ const SWATCH_COLOR: f64 = 112.0;
 const SWATCH_NAME: f64 = 32.0;
 const NO_COLOR: u32 = 0xd5d9de;
 const PREVIEW_WIDTH: f64 = 200.0;
+const PREVIEW_TILE: f64 = 60.0;
 const PADDING: f64 = 12.0;
 const CAPTION_SIDE: f64 = 24.0;
 const CAPTION_TOP: f64 = 16.0;
@@ -86,6 +88,7 @@ struct BoardLook {
     count: SharedString,
     glyph: Glyph,
     color: u32,
+    cover: Option<Cover>,
 }
 
 impl Placed {
@@ -102,6 +105,7 @@ impl Placed {
                     count: count_label(&board).into(),
                     glyph: Glyph::new(board.icon.as_deref()),
                     color: card.color.unwrap_or(theme::BOARD),
+                    cover: board.cover,
                 });
                 (card.name.clone(), false)
             }
@@ -151,6 +155,10 @@ impl Placed {
         if let Some(image) = &mut self.image {
             image.edit = seat.place.edit;
         }
+        if let Some(look) = &mut self.look {
+            look.glyph = Glyph::new(self.place.icon.as_deref());
+            look.color = self.place.color.unwrap_or(theme::BOARD);
+        }
         self.fit();
     }
 
@@ -165,6 +173,21 @@ impl Placed {
                 self.place.height.filter(|_| self.image.is_none()),
             ),
         };
+    }
+
+    fn picture_file(&self, file: PathBuf) -> PathBuf {
+        let cover = self.look.as_ref().and_then(|look| look.cover.as_ref());
+        cover.map_or_else(|| file.clone(), |cover| file.join(&cover.file))
+    }
+
+    fn want(&self, file: PathBuf, tile: f64, scale: f64) -> Option<Want> {
+        let path = self.picture_file(file);
+        let Some(look) = &self.look else {
+            return Some(Want::new(path, self.image.as_ref()?, self.width * scale));
+        };
+        let image = look.cover.as_ref()?.image.as_ref()?;
+        let width = tile * (image.width / image.height).max(1.0);
+        Some(Want::new(path, image, width * scale))
     }
 
     fn style(&self) -> Option<Style> {
@@ -1977,11 +2000,11 @@ impl Canvas {
 
     fn wanted_images(&self, scale: f64) -> Vec<Want> {
         let want = |card: &Placed| {
-            let image = card.image.as_ref()?;
-            let area = card.drawn_or_guessed_area();
-            let path = self.folder.join(&card.name);
-            let width = card.width * self.view.zoom * scale;
-            self.is_near(&area).then(|| Want::new(path, image, width))
+            if !self.is_near(&card.drawn_or_guessed_area()) {
+                return None;
+            }
+            let file = self.folder.join(&card.name);
+            card.want(file, BOARD_TILE, self.view.zoom * scale)
         };
         self.cards.iter().filter_map(want).collect()
     }
@@ -2006,7 +2029,12 @@ impl Canvas {
         let shadow = if is_selected { vec![ring] } else { Vec::new() };
         let zoom = self.view.zoom;
         let drawn = match &card.look {
-            Some(look) => draw_board(look, self.render_name(index, cx), shadow, zoom, cx),
+            Some(look) => {
+                let file = card.picture_file(self.folder.join(&card.name));
+                let picture = self.picture(&file, cx);
+                let name = self.render_name(index, cx);
+                draw_board(look, picture, name, shadow, zoom, cx)
+            }
             None if card.image.is_some() => {
                 let picture = self.images.read(cx).picture(&self.folder.join(&card.name));
                 draw_picture(card, picture, is_selected, zoom, cx)
@@ -2341,20 +2369,27 @@ fn draw_picture(card: &Placed, picture: Picture, is_selected: bool, zoom: f64, c
         .children(ring)
 }
 
-fn draw_tile(look: &BoardLook, size: Pixels, radius: Pixels) -> Div {
-    div()
+fn draw_tile(look: &BoardLook, picture: Picture, size: Pixels, radius: Pixels, cx: &App) -> Div {
+    let has_image = look.cover.as_ref().is_some_and(|it| it.image.is_some());
+    let tile = div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(size)
-        .rounded(radius)
-        .bg(rgb(look.color))
-        .child(look.glyph.draw(size / 2., ink_on(look.color)))
+        .rounded(radius);
+    match picture {
+        Picture::Loading if has_image => tile.bg(cx.theme().secondary),
+        Picture::Ready(data) if has_image => tile.child(images::draw_cover(data, radius)),
+        _ => tile
+            .bg(rgb(look.color))
+            .child(look.glyph.draw(size / 2., ink_on(look.color))),
+    }
 }
 
 fn draw_board(
     look: &BoardLook,
+    picture: Picture,
     name: AnyElement,
     shadow: Vec<BoxShadow>,
     zoom: f64,
@@ -2368,7 +2403,7 @@ fn draw_board(
         .gap(scaled(8.0))
         .w(scaled(BOARD_WIDTH))
         .p(scaled(4.0))
-        .child(draw_tile(look, scaled(72.0), scaled(14.0)).shadow(shadow))
+        .child(draw_tile(look, picture, scaled(BOARD_TILE), scaled(14.0), cx).shadow(shadow))
         .child(
             div()
                 .flex()
@@ -2412,8 +2447,11 @@ impl Preview {
     }
 
     pub fn want(&self, path: PathBuf, scale: f64) -> Option<Want> {
-        let image = self.0.image.as_ref()?;
-        Some(Want::new(path, image, self.0.width * scale))
+        self.0.want(path, PREVIEW_TILE, scale)
+    }
+
+    pub fn picture_file(&self, path: PathBuf) -> PathBuf {
+        self.0.picture_file(path)
     }
 
     pub fn draw(&self, picture: Picture, cx: &App) -> Div {
@@ -2432,7 +2470,13 @@ impl Preview {
             .pr(px(16.))
             .pl(px(24.))
             .bg(palette(cx).tint)
-            .child(draw_tile(look, px(60.), px(13.)))
+            .child(draw_tile(
+                look,
+                picture,
+                px(PREVIEW_TILE as f32),
+                px(13.),
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -2475,7 +2519,7 @@ pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
     let drawn = match &card.look {
         Some(look) => {
             let name = card.text.clone().into_any_element();
-            draw_board(look, name, Vec::new(), zoom, cx)
+            draw_board(look, Picture::Loading, name, Vec::new(), zoom, cx)
         }
         None if card.is_heading() => card_box(&card, None, zoom, cx),
         None => card_box(&card, None, zoom, cx).shadow(shadow),
