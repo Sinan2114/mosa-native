@@ -44,8 +44,8 @@ pub use link::{Link, fill_link, is_link, web_address};
 use style::read_color;
 pub use style::{Style, parse_color, write_color};
 pub use tags::{
-    RemovedTag, TAG_LIMIT, Tag, Tags, clean_tag, find_tag, list_tags, next_tag_color, recolor_tag,
-    remove_tag, rename_tag, restore_tag, tag_key,
+    RemovedTag, TAG_LIMIT, TAGS_FILE, Tag, Tags, clean_tag, find_tag, list_tags, next_tag_color,
+    recolor_tag, remove_tag, rename_tag, restore_tag, tag_key,
 };
 use tags::{read_tags, write_tags};
 pub use trash::{

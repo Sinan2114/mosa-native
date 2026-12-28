@@ -24,6 +24,7 @@ use crate::image_editor::{CloseImageEditor, ImageEditor};
 use crate::images::Images;
 use crate::saver::{Saver, moved_path};
 use crate::search::{SearchEvent, SearchPanel};
+use crate::tags::TagList;
 use crate::theme::palette;
 use crate::toolbar::{self, Bar, CardTools, Kind, Menu, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
@@ -73,6 +74,7 @@ pub struct Boards {
     saver: Entity<Saver>,
     images: Entity<Images>,
     crumbs: Entity<Images>,
+    tags: Entity<TagList>,
     tool: Option<Tool>,
     hovered: Option<Kind>,
     card_tools: CardTools,
@@ -121,7 +123,8 @@ impl Boards {
         let images = cx.new(|_| Images::default());
         let crumbs = cx.new(|_| Images::default());
         cx.observe(&crumbs, |_, _, cx| cx.notify()).detach();
-        let shared = (&saver, &images);
+        let tags = cx.new(|_| TagList::new(root.clone()));
+        let shared = (&saver, &images, &tags);
         let home = Self::canvas(root.clone(), root.clone(), contents, shared, window, cx);
         Self {
             visited: HashMap::from([(root.clone(), home.clone())]),
@@ -136,6 +139,7 @@ impl Boards {
             saver,
             images,
             crumbs,
+            tags,
             tool: None,
             hovered: None,
             card_tools: CardTools::default(),
@@ -157,13 +161,14 @@ impl Boards {
         root: PathBuf,
         folder: PathBuf,
         contents: Contents,
-        (saver, images): (&Entity<Saver>, &Entity<Images>),
+        (saver, images, tags): (&Entity<Saver>, &Entity<Images>, &Entity<TagList>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Canvas> {
-        let (saver, images) = (saver.clone(), images.clone());
+        let (saver, images, tags) = (saver.clone(), images.clone(), tags.clone());
         let canvas = cx.new(|cx| {
             let mut canvas = Canvas::new(root, folder, contents, saver, images, window, cx);
+            canvas.share_tags(tags, cx);
             if !cfg!(test) {
                 canvas.look_up_links();
             }
@@ -335,9 +340,11 @@ impl Boards {
                     format!("Changes made by other programs won't show up: {error}").into()
                 });
                 this.look(Duration::ZERO, window, cx);
+                this.tags.update(cx, |tags, cx| tags.read(cx));
             });
             while let Ok(change) = changes.recv().await {
                 let _ = this.update_in(cx, |this, window, cx| {
+                    this.tags.update(cx, |tags, cx| tags.read(cx));
                     if let Some(search) = &this.search {
                         search.update(cx, |search, cx| search.read(cx));
                     }
@@ -407,7 +414,7 @@ impl Boards {
             }
             (Ok(contents), None) => {
                 let root = self.root.clone();
-                let shared = (&self.saver, &self.images);
+                let shared = (&self.saver, &self.images, &self.tags);
                 let canvas = Self::canvas(root, folder.clone(), contents, shared, window, cx);
                 self.visited.insert(folder, canvas.clone());
                 self.look(PAUSE, window, cx);

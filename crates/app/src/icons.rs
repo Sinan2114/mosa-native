@@ -69,6 +69,7 @@ gpui_kit::assets::icon_assets!(
         SquareCenterlineDashedHorizontal,
         SquareCenterlineDashedVertical,
         StickyNote,
+        Tag,
     ]
 );
 

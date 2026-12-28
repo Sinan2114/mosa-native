@@ -5,6 +5,7 @@ mod lines;
 mod link_form;
 mod player;
 mod previews;
+mod tags;
 
 use std::collections::{HashMap, HashSet};
 use std::mem;
@@ -39,6 +40,7 @@ use crate::icons::Glyph;
 use crate::images::{self, Images, Picture, Want};
 use crate::note::{HEADING_SIZE, LINE_HEIGHT, Print, TEXT_SIZE, draw_line};
 use crate::saver::{File, Saver};
+use crate::tags::TagList;
 use crate::theme::{self, HEADING_FONT, Paper, ink_on, palette};
 use crate::toolbar::{CardTools, Convert, Kind};
 
@@ -538,6 +540,7 @@ pub struct Canvas {
     naming_soon: Option<Task<()>>,
     saver: Entity<Saver>,
     images: Entity<Images>,
+    tags: Entity<TagList>,
     previews: Previews,
     players: Players,
     history: History,
@@ -602,6 +605,7 @@ impl Canvas {
             naming_soon: None,
             saver,
             images,
+            tags: cx.new(|_| TagList::default()),
             previews: Previews::default(),
             players: Players::default(),
             history: History::default(),
@@ -2355,6 +2359,7 @@ impl Canvas {
         let problem = saver
             .problem()
             .map(|problem| format!("Your last changes are not saved. {problem}").into());
+        let tags = self.tags.read(cx).problem();
         let strip = || {
             div()
                 .flex()
@@ -2390,7 +2395,7 @@ impl Canvas {
             })
             .children(conflict)
             .children(
-                [problem, self.trouble.clone(), self.notice.clone()]
+                [problem, self.trouble.clone(), tags, self.notice.clone()]
                     .into_iter()
                     .flatten()
                     .map(|message: SharedString| strip().child(message)),
@@ -2865,6 +2870,7 @@ impl Canvas {
             .group("card")
             .child(drawn)
             .children(sides.into_iter().flatten())
+            .children(self.render_badge(card.tag_badge(), &card.place.tags, cx))
             .child(measure.absolute().size_full())
             .absolute()
             .left(px(at.x as f32))

@@ -23,6 +23,7 @@ mod saver;
 mod search;
 mod single;
 mod start;
+mod tags;
 mod theme;
 mod toolbar;
 mod trash;

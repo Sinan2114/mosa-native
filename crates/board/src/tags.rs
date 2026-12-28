@@ -15,7 +15,7 @@ use crate::{
 
 pub const TAG_LIMIT: usize = 60;
 const TAGS: &str = "tags";
-const TAGS_FILE: &str = ".tags.json";
+pub const TAGS_FILE: &str = ".tags.json";
 const COLORS: [u32; 10] = [
     0x8074ee, 0xfa1e88, 0xffd14d, 0x4ebafd, 0x7cd651, 0xff8d48, 0x62dbc8, 0xff5757, 0x5882f8,
     0xd58558,
