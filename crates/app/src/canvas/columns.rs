@@ -219,7 +219,11 @@ impl Canvas {
             return None;
         };
         let is_free = grabbed.is_from_tray || self.selected_columns.is_empty();
-        if !matches!(pressed, Pressed::Card(_)) || !is_free || self.is_dragging_outside() {
+        if !matches!(pressed, Pressed::Card(_))
+            || !is_free
+            || self.is_dragging_outside()
+            || self.is_over_tray()
+        {
             return None;
         }
         let is_over = |column: &&Column| self.column_area(column).contains(cursor);
@@ -253,9 +257,15 @@ impl Canvas {
         &mut self,
         grabbed: Grabbed,
         gap: Option<Gap>,
+        goes_to_tray: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if goes_to_tray {
+            for line in &grabbed.lines {
+                self.show_line(None, Some(line));
+            }
+        }
         let areas = grabbed.spots.iter();
         let areas: Vec<_> = areas
             .map(|(index, _)| self.cards[*index].drawn_or_guessed_area())
@@ -279,7 +289,9 @@ impl Canvas {
         let cards = grabbed.spots.into_iter().map(|(index, spot)| {
             let card = &self.cards[index];
             let (from, mut to) = (card.seat(), card.seat());
-            if gap.is_none() {
+            if goes_to_tray {
+                to.place.position = None;
+            } else if gap.is_none() {
                 to.place.position = Some((to.spot.x, to.spot.y));
             }
             Moved {

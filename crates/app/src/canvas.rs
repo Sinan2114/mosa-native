@@ -2621,6 +2621,7 @@ impl Canvas {
     }
 
     fn drop_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let goes_to_tray = self.is_over_tray();
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -2678,8 +2679,8 @@ impl Canvas {
             }
             return;
         }
-        if gap.is_some() || !grabbed.lifted.is_empty() {
-            self.drop_cards(grabbed, gap, window, cx);
+        if goes_to_tray || gap.is_some() || !grabbed.lifted.is_empty() {
+            self.drop_cards(grabbed, gap, goes_to_tray, window, cx);
         } else {
             self.save_all(grabbed, window, cx);
         }
@@ -3495,6 +3496,7 @@ impl Canvas {
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.stack_cards();
+        self.tray.area = Bounds::default();
         self.check_links(cx);
         self.read_tracks(cx);
         let plays = window.is_window_active();
