@@ -22,6 +22,12 @@ pub(super) struct Captioning {
 }
 
 impl Canvas {
+    pub fn write_caption(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = self.selected_image(cx) {
+            self.start_captioning(name, None, window, cx);
+        }
+    }
+
     fn start_captioning(
         &mut self,
         name: String,
@@ -169,13 +175,16 @@ fn word_at(text: &str, at: usize) -> Range<usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::fs;
     use std::prelude::v1::test;
+    use std::rc::Rc;
 
     use board::Contents;
     use gpui_kit::test::TestWindowExt;
     use tempfile::TempDir;
 
+    use super::super::OpenImage;
     use super::*;
     use crate::images::Images;
     use crate::saver::Saver;
@@ -301,6 +310,47 @@ mod tests {
         keys("escape", cx);
         assert_eq!(height(&canvas, cx), plain + LINE_HEIGHT);
         assert_eq!(title(&dir, "A.png").unwrap(), "Paper lantern\ntwo");
+    }
+
+    #[gpui_kit::test]
+    fn a_caption_is_added_to_the_chosen_image(cx: &mut TestAppContext) {
+        let layout = BOARD.replace(r#", "title": "Paper lantern""#, "");
+        let (dir, canvas, cx) = open(&layout, cx);
+        let at = canvas.read_with(cx, |canvas, _| canvas.grip("A.png"));
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+        let plain = height(&canvas, cx);
+        for _ in 0..2 {
+            canvas.update_in(cx, |canvas, window, cx| canvas.write_caption(window, cx));
+            settle(cx);
+        }
+        assert_eq!(height(&canvas, cx), plain + TOP + LINE_HEIGHT + BOTTOM);
+        cx.simulate_input("New");
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+        assert_eq!(title(&dir, "A.png").as_deref(), Some("New"));
+        keys("secondary-z", cx);
+        assert_eq!(title(&dir, "A.png"), None);
+        assert_eq!(height(&canvas, cx), plain);
+    }
+
+    #[gpui_kit::test]
+    fn a_double_click_on_the_image_still_enlarges_it(cx: &mut TestAppContext) {
+        let (_dir, canvas, cx) = open(BOARD, cx);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&canvas, move |_, OpenImage(name), _| {
+                seen.borrow_mut().push(name.clone());
+            })
+            .detach();
+        });
+        double_click(on_caption(&canvas, "A.png", cx), cx);
+        assert!(opened.borrow().is_empty());
+        let at = canvas.read_with(cx, |canvas, _| canvas.grip("A.png"));
+        double_click(at, cx);
+        assert_eq!(*opened.borrow(), ["A.png"]);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.captioning.is_none()));
     }
 
     #[gpui_kit::test]
