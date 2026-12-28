@@ -340,6 +340,10 @@ and 32 GB of memory.
   app. In use is the private working set, and reserved is the private bytes. Memory on the
   graphics card is not included.
 
+## Contributing
+
+Bugs, ideas and code are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to take part.
+
 ## License
 
 [AGPL-3.0](LICENSE). You can use, study, change and share Mosa Native. If you distribute a
