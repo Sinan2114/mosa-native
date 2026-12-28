@@ -75,6 +75,7 @@ pub struct Boards {
     trash: Option<Entity<TrashPanel>>,
     viewer: Option<Entity<Viewer>>,
     image_editor: Option<Entity<ImageEditor>>,
+    _quit: Subscription,
 }
 
 impl Boards {
@@ -88,6 +89,13 @@ impl Boards {
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.close(window, cx))
                 .unwrap_or(true)
+        });
+        let (this, open) = (cx.weak_entity(), window.window_handle());
+        let quit = App::on_app_quit(cx, move |cx| {
+            let _ = open.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.save_now(window, cx))
+            });
+            async {}
         });
         let saver = cx.new(|_| Saver::default());
         let images = cx.new(|_| Images::default());
@@ -115,6 +123,7 @@ impl Boards {
             trash: None,
             viewer: None,
             image_editor: None,
+            _quit: quit,
         }
     }
 
@@ -185,6 +194,11 @@ impl Boards {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.leave(window, cx);
         self.saver.update(cx, |saver, cx| saver.close(window, cx))
+    }
+
+    fn save_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx);
+        Saver::save_now(&self.saver, window, cx);
     }
 
     fn leave(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3024,5 +3038,41 @@ mod tests {
             keys("escape", cx);
             assert_eq!(read().matches('#').count(), before.matches('#').count() + 1);
         }
+    }
+
+    #[gpui_kit::test]
+    fn quitting_saves_what_was_just_typed_in_every_window(cx: &mut TestAppContext) {
+        let (one, boards, cx) = open(cx);
+        enter(&boards, "Welcome.md", cx);
+        cx.simulate_input("last words");
+        let (two, boards, cx) = open(cx);
+        enter(&boards, "Rain plan.md", cx);
+        cx.simulate_input("more words");
+        let read = |dir: &TempDir, name| fs::read_to_string(dir.path().join(name)).unwrap();
+        assert!(!read(&one, "Welcome.md").contains("last words"));
+        assert!(!read(&two, "Rain plan.md").contains("more words"));
+
+        cx.quit();
+        assert!(read(&one, "Welcome.md").contains("last words"));
+        assert!(read(&two, "Rain plan.md").contains("more words"));
+    }
+
+    #[gpui_kit::test]
+    fn quitting_saves_nothing_after_closing_without_saving(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        enter(&boards, "Welcome.md", cx);
+        fs::write(dir.path().join("Welcome.md"), "theirs").unwrap();
+        cx.simulate_input("mine");
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Close without saving");
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        let count = || fs::read_dir(dir.path()).unwrap().count();
+        let before = count();
+
+        cx.quit();
+        let text = fs::read_to_string(dir.path().join("Welcome.md")).unwrap();
+        assert_eq!((&*text, count()), ("theirs", before));
     }
 }
