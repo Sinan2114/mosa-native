@@ -16,14 +16,20 @@ account, no database, no cloud.
 
 For Windows 10 or 11, 64 bits:
 
-1. Download `mosa-native-windows-x64.zip` from the
-   [latest version](https://github.com/esteban-abanto-2709/mosa-native/releases).
-2. Extract it and open `mosa-native.exe`. There is nothing to install.
-   Keep `mosa.exe` next to it: it is the command for the terminal.
+1. Download [`mosa-native-setup.exe`](https://github.com/esteban-abanto-2709/mosa-native/releases/latest/download/mosa-native-setup.exe).
+2. Open it. It installs the app in a few seconds, without administrator permission, and opens it.
+   After that, **Mosa Native** is in the Start menu.
 
-The app is not signed, so Windows may warn about an unknown publisher the first time. To open
-it, choose **More info** and then **Run anyway**. Each download is built on GitHub from the
-code of its version.
+The app is not signed, so Windows may warn about an unknown publisher. To go on, choose **More
+info** and then **Run anyway**. Each installer is built on GitHub from the code of its version.
+
+To update, download the new installer and open it: it replaces the previous version. If the app is
+open, it asks you to close it first, so nothing you are writing is lost. To uninstall, use
+**Installed apps** in the Windows settings. Neither of them touches the folders with your ideas or the
+list of recent projects.
+
+It can be installed next to Mosa, the web version: each one has its own folder, data and icon. If you
+used the `.zip` of an earlier version, delete its folder. Your recent projects are kept.
 
 On other systems, [run it from the code](#run-it-from-the-code). It has only been tried on
 Windows.
@@ -247,6 +253,7 @@ stays as plain text.
 | `crates/board` | Reads and saves boards, without any interface     |
 | `docs`         | How to publish a version, and images              |
 | `scripts`      | What the release needs besides Cargo              |
+| `installer`    | The installer for Windows                         |
 | `examples`     | A small board to try the app and to run the tests |
 | `target`       | What Cargo builds. It is created on its own       |
 
@@ -261,7 +268,9 @@ mosa picture "Garden Party" drinks.png --board "Menu"
 mosa picture "Garden Party" part.png --area "0,0,800,400"
 ```
 
-From the code, write `cargo run -- picture` instead of `mosa picture`.
+The command is in the folder of the app. In PowerShell, write its path in place of `mosa`:
+`& "$env:LOCALAPPDATA\Programs\Mosa Native\mosa.exe"`. From the code, write
+`cargo run -- picture` instead of `mosa picture`.
 
 - `--board` is the path of a board inside the project, such as `"Menu/Drinks"`. Without it, the
   picture is of the project itself.
@@ -283,24 +292,28 @@ That file belongs to the app, which rewrites it when it changes. Write your own 
 `.claude/CLAUDE.md`: the app never touches it, or anything else in `.claude`. The file has the path of
 the `mosa` command on your computer, so leave it out if you share the folder.
 
-## Speed and memory
+## Size, speed and memory
 
 Compared with the desktop app of Mosa, the web version:
 
 |                                | Mosa Native | Mosa   |
 | ------------------------------ | ----------- | ------ |
-| From launch to a visible board | 451 ms      | 697 ms |
-| Memory in use                  | 17 MB       | 190 MB |
-| Memory reserved                | 81 MB       | 407 MB |
+| Installer                      | 11 MB       | 125 MB |
+| Installed                      | 45 MB       | 360 MB |
+| From launch to a visible board | 404 ms      | 929 ms |
+| Memory in use                  | 20 MB       | 184 MB |
+| Memory reserved                | 94 MB       | 387 MB |
 
-Median of five runs in a row of each app, with the example board plus a few lines of text, on
-Windows 11 with an Intel Core i5-14600KF and 32 GB of memory.
+Mosa Native from the code of December 2026 and Mosa 0.3.0. Times and memory are the median of five
+runs of each app, taking turns, with the example board, on Windows 11 with an Intel Core i5-14600KF
+and 32 GB of memory.
 
 - **Mosa Native** is a release build that gets the folder when it starts. The time ends when
   the board is visible on the screen.
 - **Mosa** always shows its start screen first. Its time adds what it takes to show
-  that screen, about 340 ms, and to open the board from it, about 360 ms. The time a person
-  takes to click is not counted.
+  that screen, about 535 ms, and to open the board from it, about 400 ms. The time a person
+  takes to click is not counted. It ran with a data folder of its own, apart from the one of daily
+  use.
 - **Memory** is read five seconds after the board opens, and adds up all the processes of the
   app. In use is the private working set, and reserved is the private bytes. Memory on the
   graphics card is not included.
