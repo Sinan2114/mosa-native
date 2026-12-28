@@ -187,6 +187,7 @@ impl Placed {
         self.place = seat.place.clone();
         if let Some(image) = &mut self.image {
             image.edit = seat.place.edit;
+            image.title = seat.place.title.clone();
         }
         if let Some(look) = &mut self.look {
             look.glyph = Glyph::new(self.place.icon.as_deref());

@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use image::metadata::Orientation;
 use image::{ImageDecoder, ImageReader};
+use serde_json::Value;
 
 use crate::{Crop, Edit};
 
@@ -39,7 +40,7 @@ pub fn is_image(name: &str) -> bool {
     ["png", "jpg", "jpeg", "gif", "webp", "svg"].contains(&extension.as_str())
 }
 
-pub fn read(path: &Path, title: Option<&str>, edit: Edit) -> Option<Image> {
+pub fn read(path: &Path, title: Option<String>, edit: Edit) -> Option<Image> {
     let file = fs::metadata(path).ok()?;
     let is_vector = extension(&path.to_string_lossy()) == "svg";
     let (width, height) = if is_vector {
@@ -47,15 +48,19 @@ pub fn read(path: &Path, title: Option<&str>, edit: Edit) -> Option<Image> {
     } else {
         pixel_size(path)?
     };
-    let title = title.map(str::trim).filter(|title| !title.is_empty());
     Some(Image {
         width,
         height,
-        title: title.map(String::from),
+        title,
         edit,
         is_vector,
         stamp: (file.modified().ok(), file.len()),
     })
+}
+
+pub(crate) fn read_title(entry: &Value) -> Option<String> {
+    let title = entry.get("title")?.as_str()?.trim();
+    (!title.is_empty()).then(|| title.into())
 }
 
 fn extension(name: &str) -> String {
