@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::fs;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
+use std::thread;
 use std::time::SystemTime;
 
 use regex::Regex;
@@ -16,6 +17,7 @@ use crate::{
     Cover, Layout, Link, entry_name, is_card, is_image, is_link, normalized, read_color, read_cover,
 };
 
+const READERS: usize = 16;
 const SHORTEST: usize = 2;
 const BEFORE: usize = 40;
 const AFTER: usize = 90;
@@ -132,7 +134,31 @@ impl Texts {
     pub fn read(root: &Path) -> Self {
         let mut texts = Self::default();
         texts.read_board(root, About::default());
+        texts.read_files(root);
         texts
+    }
+
+    fn read_files(&mut self, root: &Path) {
+        let mut files = Vec::new();
+        for (about, entries) in &mut self.boards {
+            let mut dir = root.to_path_buf();
+            dir.extend(&about.path);
+            for entry in entries {
+                if let (Kind::Note | Kind::Link, Place::Card(name)) = (entry.kind, &entry.place) {
+                    files.push((dir.join(name), entry));
+                }
+            }
+        }
+        let share = files.len().div_ceil(READERS).max(1);
+        thread::scope(|scope| {
+            for files in files.chunks_mut(share) {
+                scope.spawn(|| {
+                    for (file, entry) in files {
+                        entry.body = read_body(file, entry.kind);
+                    }
+                });
+            }
+        });
     }
 
     fn read_board(&mut self, dir: &Path, mut about: About) {
@@ -173,7 +199,7 @@ impl Texts {
             } else {
                 about.cards += 1;
             }
-            entries.push(read_card(path, &name, card));
+            entries.push(read_card(&path, &name, card));
             names.insert(id, name);
         }
         let columns = layout.columns(&names).into_iter();
@@ -241,36 +267,41 @@ pub fn is_long_enough(typed: &str) -> bool {
     fold(typed.trim()).0.chars().count() >= SHORTEST
 }
 
-fn read_card(path: PathBuf, name: &str, card: Option<&Value>) -> Entry {
-    let read = || {
-        let bytes = fs::read(&path).unwrap_or_default();
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-    let (kind, body) = if path.is_dir() {
-        (Kind::Board, None)
+fn read_card(path: &Path, name: &str, card: Option<&Value>) -> Entry {
+    let kind = if path.is_dir() {
+        Kind::Board
     } else if is_image(name) {
-        (Kind::Image, card.and_then(read_title))
+        Kind::Image
     } else if is_link(name) {
-        let link = Link::read(&read());
-        let parts = [link.title, link.description, link.url];
-        let parts: Vec<_> = parts.into_iter().flatten().collect();
-        (Kind::Link, Some(parts.join(" · ")))
+        Kind::Link
     } else if name.to_lowercase().ends_with(".md") {
-        (Kind::Note, Some(plain(&read())))
+        Kind::Note
     } else {
-        (Kind::File, None)
+        Kind::File
     };
     let stem = Path::new(name).file_stem().filter(|_| kind != Kind::Board);
     let label = stem.map_or(name.into(), |stem| stem.to_string_lossy());
+    let title = card.and_then(read_title).filter(|_| kind == Kind::Image);
     Entry {
         place: Place::Card(name.into()),
         kind,
         label: Text::new(label.into()),
-        body: body
-            .map(|body| one_line(&body))
-            .filter(|body| !body.is_empty())
-            .map(Text::new),
+        body: title.map(|title| Text::new(one_line(&title))),
     }
+}
+
+fn read_body(file: &Path, kind: Kind) -> Option<Text> {
+    let bytes = fs::read(file).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let body = if kind == Kind::Link {
+        let link = Link::read(&text);
+        let parts = [link.title, link.description, link.url];
+        let parts: Vec<_> = parts.into_iter().flatten().collect();
+        one_line(&parts.join(" · "))
+    } else {
+        plain(&text)
+    };
+    (!body.is_empty()).then(|| Text::new(body))
 }
 
 fn plain(text: &str) -> String {
