@@ -3746,6 +3746,25 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn an_unsorted_card_is_reached_in_the_tray(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        for index in 10..40 {
+            fs::write(dir.path().join(format!("New {index}.md")), "Text").unwrap();
+        }
+        fs::write(dir.path().join("New 39.md"), "An accordion").unwrap();
+        let (view, _) = shown(&boards, cx);
+        search_and_enter("accordion", cx);
+        assert_eq!(selected(&boards, cx), only("New 39.md"));
+        assert_eq!(shown(&boards, cx).0, view);
+        let is_seen = cx.update(|window, _| {
+            let panel = window.find("unsorted-panel").bounds();
+            let card = window.find("unsorted-New 39.md").bounds();
+            panel.top() <= card.top() && card.bottom() <= panel.bottom()
+        });
+        assert!(is_seen);
+    }
+
+    #[gpui_kit::test]
     fn a_card_written_after_the_board_was_open_is_reached(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         fs::write(dir.path().join("Music.md"), "An accordion").unwrap();

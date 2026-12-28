@@ -672,6 +672,11 @@ impl Canvas {
             return false;
         };
         self.settle_down(window, cx);
+        if let Card(name) = place
+            && self.reveal_unsorted(name, cx)
+        {
+            return true;
+        }
         self.unfold(&cards, window, cx);
         match place {
             Card(name) => {

@@ -11,7 +11,7 @@ use crate::geometry::Spot;
 use crate::side_panel::{draw_header, draw_panel, header_button, title};
 use crate::theme::palette;
 
-const WIDTH: f64 = 280.0;
+const WIDTH: f64 = 279.0;
 const DROP_OFFSET: f64 = 20.0;
 const GAP: f64 = 20.0;
 pub(super) const SLOT: Slot = Slot {
@@ -24,6 +24,7 @@ pub(super) const SLOT: Slot = Slot {
 pub(super) struct Tray {
     pub(super) is_open: bool,
     pub(super) area: Bounds<Pixels>,
+    scroll: ScrollHandle,
 }
 
 impl Tray {
@@ -48,6 +49,18 @@ impl Canvas {
 
     pub(super) fn unsorted(&self) -> impl Iterator<Item = &Placed> {
         self.cards.iter().filter(|card| card.is_in_tray())
+    }
+
+    pub(super) fn reveal_unsorted(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        let Some(row) = self.unsorted().position(|card| card.name == name) else {
+            return false;
+        };
+        self.tray.is_open = true;
+        self.tray.scroll.scroll_to_item(row);
+        self.clear_selection();
+        self.selected.insert(name.into());
+        cx.notify();
+        true
     }
 
     pub(super) fn drags_from_tray(&self) -> bool {
@@ -229,6 +242,7 @@ impl Canvas {
             .gap(px(12.))
             .p(px(20.))
             .overflow_y_scroll()
+            .track_scroll(&self.tray.scroll)
             .children(cards);
         let ring = self.is_over_tray().then(|| {
             let edge = div().absolute().inset_0().border(SELECTION_WIDTH);
@@ -236,6 +250,7 @@ impl Canvas {
         });
         Some(
             draw_panel("unsorted-panel", "Unsorted", cx)
+                .test_support()
                 .relative()
                 .bg(cx.theme().muted)
                 .on_mouse_down(
