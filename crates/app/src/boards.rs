@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use board::search::Place;
 use board::{Contents, Error};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, WindowExt};
@@ -77,6 +78,7 @@ pub struct Boards {
     open: Option<Open>,
     trash: Option<Entity<TrashPanel>>,
     search: Option<Entity<SearchPanel>>,
+    wanted: Option<(Vec<String>, Place)>,
     search_button: Rc<Cell<Bounds<Pixels>>>,
     viewer: Option<Entity<Viewer>>,
     image_editor: Option<Entity<ImageEditor>>,
@@ -137,6 +139,7 @@ impl Boards {
             open: None,
             trash: None,
             search: None,
+            wanted: None,
             search_button: Rc::default(),
             viewer: None,
             image_editor: None,
@@ -233,6 +236,7 @@ impl Boards {
             old.update(cx, |canvas, _| canvas.silence());
         }
         if self.path != path {
+            self.wanted.take_if(|(wanted, _)| *wanted != path);
             self.trash = None;
             if let Page::Board(canvas) = &page {
                 canvas.update(cx, |canvas, _| canvas.forget());
@@ -343,6 +347,7 @@ impl Boards {
             settled,
         } = visit;
         let visited = self.visited.get(&folder).cloned();
+        let mut is_fresh = true;
         let (canvas, trouble) = match (contents, visited) {
             (Err(error), None) => {
                 if !is_missing(&error) {
@@ -367,11 +372,13 @@ impl Boards {
                 if settled.is_some() && self.saver.read(cx).settled(&folder) == settled {
                     canvas.update(cx, |canvas, cx| canvas.refresh(contents, window, cx));
                 } else {
+                    is_fresh = false;
                     self.look(RETRY, window, cx);
                 }
                 (canvas, self.unwatched.clone())
             }
             (Err(error), Some(canvas)) => {
+                is_fresh = false;
                 self.look(RETRY, window, cx);
                 let trouble = format!("This is the last version that could be read. {error}");
                 (canvas, Some(trouble.into()))
@@ -382,6 +389,7 @@ impl Boards {
         if !is_shown || self.path != path {
             self.show(path, Page::Board(canvas), window, cx);
         }
+        self.reveal(is_fresh, window, cx);
     }
 
     fn on_tool(&mut self, event: ToolEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -773,12 +781,35 @@ impl Boards {
         let root = self.root.clone();
         let search = cx.new(|cx| SearchPanel::new(root, window, cx));
         cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
-            SearchEvent::Pick(path) => this.go(path.clone(), window, cx),
+            SearchEvent::Pick(path, place) => {
+                this.wanted = place.clone().map(|place| (path.clone(), place));
+                this.go(path.clone(), window, cx);
+                this.reveal(false, window, cx);
+            }
             SearchEvent::Close => this.close_search(window, cx),
         })
         .detach();
         self.search = Some(search);
         cx.notify();
+    }
+
+    fn reveal(&mut self, is_fresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some((path, place)), Page::Board(canvas)) = (&self.wanted, &self.page) else {
+            return;
+        };
+        if *path != self.path {
+            return;
+        }
+        let is_done = canvas.update(cx, |canvas, cx| {
+            let is_found = canvas.reveal(place, window, cx);
+            if is_fresh && !is_found {
+                canvas.warn("It is no longer on this board.".into(), cx);
+            }
+            is_fresh || is_found
+        });
+        if is_done {
+            self.wanted = None;
+        }
     }
 
     fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3266,5 +3297,111 @@ mod tests {
             fs::write(dir.path().join("Menu/Music.md"), "An accordion").unwrap();
             found(&boards, cx) == ["Music"]
         });
+    }
+
+    fn search_and_enter(typed: &str, cx: &mut VisualTestContext) {
+        keys("secondary-k", cx);
+        cx.simulate_input(typed);
+        settle(cx);
+        keys("enter", cx);
+        for _ in 0..12 {
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+            });
+            settle(cx);
+        }
+    }
+
+    fn selected(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> [Vec<String>; 3] {
+        boards.read_with(cx, |boards, cx| match &boards.page {
+            Page::Board(canvas) => canvas.read(cx).chosen(),
+            Page::Problem(problem) => panic!("{problem}"),
+        })
+    }
+
+    fn off_center(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> f64 {
+        boards.read_with(cx, |boards, cx| match &boards.page {
+            Page::Board(canvas) => canvas.read(cx).off_center(),
+            Page::Problem(problem) => panic!("{problem}"),
+        })
+    }
+
+    fn only(card: &str) -> [Vec<String>; 3] {
+        [vec![card.into()], vec![], vec![]]
+    }
+
+    #[gpui_kit::test]
+    fn the_chosen_result_is_selected_and_in_view(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        search_and_enter("lemonade", cx);
+        assert_eq!(path(&boards, cx), "Menu");
+        assert_eq!(selected(&boards, cx), only("Drinks.md"));
+        assert!(off_center(&boards, cx) < 1.0);
+
+        for (typed, card) in [
+            ("pinata", "Piñata.md"),
+            ("number 12", "Guest list.md"),
+            ("paper lantern", "Lantern.svg"),
+        ] {
+            scroll(point(px(300.), px(300.)), -4000., false, cx);
+            search_and_enter(typed, cx);
+            assert_eq!(path(&boards, cx), "");
+            assert_eq!(selected(&boards, cx), only(card));
+            assert!(off_center(&boards, cx) < 1.0, "{card}");
+        }
+        let before = spot(&boards, "Lantern.svg", cx);
+        keys("right", cx);
+        assert_ne!(spot(&boards, "Lantern.svg", cx), before);
+
+        search_and_enter("same table", cx);
+        assert_eq!(
+            selected(&boards, cx),
+            [vec![], vec![], vec!["line-2".to_string()]]
+        );
+        assert!(off_center(&boards, cx) < 1.0);
+    }
+
+    #[gpui_kit::test]
+    fn a_folded_column_opens_for_the_result_and_folds_on_undo(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let menu = dir.path().join("Menu");
+        let column = r#"{"columns": [{"id": "c", "title": "Cold ones", "x": 4000, "y": 3000,
+            "collapsed": true, "cards": ["Long.md", "Drinks.md"]}]}"#;
+        fs::write(menu.join("board.json"), column).unwrap();
+        fs::write(menu.join("Long.md"), "Line\n".repeat(40)).unwrap();
+        let is_folded = || board::open(&menu).unwrap().columns[0].is_collapsed;
+
+        search_and_enter("cold ones", cx);
+        assert_eq!(
+            selected(&boards, cx),
+            [vec![], vec!["c".to_string()], vec![]]
+        );
+        assert!(off_center(&boards, cx) < 1.0 && is_folded());
+
+        search_and_enter("lemonade", cx);
+        assert_eq!(selected(&boards, cx), only("Drinks.md"));
+        assert!(off_center(&boards, cx) < 1.0);
+        assert!(!is_folded());
+        keys("secondary-z", cx);
+        assert!(is_folded());
+    }
+
+    #[gpui_kit::test]
+    fn a_card_written_after_the_board_was_open_is_reached(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        fs::write(dir.path().join("Music.md"), "An accordion").unwrap();
+        search_and_enter("accordion", cx);
+        assert_eq!(selected(&boards, cx), only("Music.md"));
+        assert!(off_center(&boards, cx) < 1.0);
+
+        keys("secondary-k", cx);
+        cx.simulate_input("accordion");
+        settle(cx);
+        fs::remove_file(dir.path().join("Music.md")).unwrap();
+        look(&boards, cx);
+        wait(cx);
+        keys("enter", cx);
+        assert!(notice(&boards, cx).unwrap().contains("no longer"));
     }
 }

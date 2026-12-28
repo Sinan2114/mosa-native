@@ -23,7 +23,7 @@ const SHOWN: usize = 5;
 const MOST_ROWS: usize = 200;
 
 pub enum SearchEvent {
-    Pick(Vec<String>),
+    Pick(Vec<String>, Option<Place>),
     Close,
 }
 
@@ -215,8 +215,10 @@ impl SearchPanel {
                     .flat_map(|group| &group.hits);
                 let is_board = hits.any(|hit| hit.place == place && hit.kind == Kind::Board);
                 let event = match place {
-                    Place::Card(name) if is_board => SearchEvent::Pick([path, vec![name]].concat()),
-                    _ => SearchEvent::Pick(path),
+                    Place::Card(name) if is_board => {
+                        SearchEvent::Pick([path, vec![name]].concat(), None)
+                    }
+                    place => SearchEvent::Pick(path, Some(place)),
                 };
                 cx.emit(event);
             }
@@ -293,7 +295,7 @@ impl SearchPanel {
                     .cursor_pointer()
                     .hover(move |row| row.bg(hover))
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(SearchEvent::Pick(path.clone()));
+                        cx.emit(SearchEvent::Pick(path.clone(), None));
                     }))
             })
     }

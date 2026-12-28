@@ -268,6 +268,10 @@ impl Canvas {
         curves.chain(self.label_areas.values().copied())
     }
 
+    pub(super) fn line_area(&self, id: &str) -> Option<Area> {
+        Some(self.path_of(self.line(id)?)?.shown.area())
+    }
+
     pub(super) fn shown_lines(&self) -> impl Iterator<Item = &Line> {
         let has_card = |end: &&End| {
             end.card().is_none_or(|name| {
@@ -288,7 +292,7 @@ impl Canvas {
             .is_some_and(|path| path.shown.touches(area))
     }
 
-    fn line(&self, id: &str) -> Option<&Line> {
+    pub(super) fn line(&self, id: &str) -> Option<&Line> {
         self.lines.iter().find(|line| line.id == id)
     }
 
