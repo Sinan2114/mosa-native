@@ -30,6 +30,7 @@ use crate::tags::TagList;
 use crate::theme::palette;
 use crate::toolbar::{self, Bar, CardTools, Kind, Menu, Tool, ToolEvent};
 use crate::trash::{TrashEvent, TrashPanel};
+use crate::view_menu;
 use crate::viewed::{self, Viewed};
 use crate::viewer::{CloseViewer, EditShown, Viewer};
 use crate::watcher::{self, Change};
@@ -1281,7 +1282,8 @@ impl Boards {
                     .ml_auto()
                     .child(self.render_search(cx))
                     .child(self.render_tags_button(cx))
-                    .children(self.render_travel(cx)),
+                    .children(self.render_travel(cx))
+                    .child(view_menu::draw(cx)),
             )
     }
 
@@ -1460,6 +1462,7 @@ mod tests {
 
     use super::*;
     use crate::geometry::{Spot, View};
+    use crate::theme::{self, Choice};
 
     fn copy(from: &Path, to: &Path) {
         fs::create_dir_all(to).unwrap();
@@ -3020,6 +3023,45 @@ mod tests {
         click("ok", cx);
         assert_eq!(count(), 0);
         assert!(boards.read_with(cx, |boards, _| boards.trash.is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn the_view_menu_chooses_the_theme(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        cx.update(|_, cx| theme::init(None, cx));
+        let before = shown(&boards, cx);
+        click("view", cx);
+        for (id, choice) in [
+            ("Dark", Choice::Dark),
+            ("Light", Choice::Light),
+            ("System", Choice::System),
+        ] {
+            click(id, cx);
+            assert_eq!(cx.update(|_, cx| theme::choice(cx)), choice);
+            let is_dark = cx.update(|_, cx| cx.theme().is_dark());
+            assert_eq!(is_dark, choice == Choice::Dark);
+        }
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(cx.update(|window, _| window.try_find("Dark").is_none()));
+        assert_eq!(shown(&boards, cx), before);
+    }
+
+    #[gpui_kit::test]
+    fn switching_the_theme_keeps_what_is_being_written(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        cx.update(|_, cx| theme::init(None, cx));
+        double_click(&boards, "Guest list.md", cx);
+        settle(cx);
+        cx.simulate_input("one ");
+        cx.simulate_keystrokes("ctrl-shift-d");
+        settle(cx);
+        assert!(cx.update(|_, cx| cx.theme().is_dark()));
+        cx.simulate_input("two ");
+        cx.simulate_click(point(px(1000.), px(690.)), Modifiers::default());
+        settle(cx);
+        let text = fs::read_to_string(dir.path().join("Guest list.md")).unwrap();
+        assert!(text.contains("one two "));
     }
 
     #[gpui_kit::test]

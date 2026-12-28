@@ -27,6 +27,14 @@ pub enum Choice {
 impl Choice {
     pub const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::System];
 
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+            Self::System => "System",
+        }
+    }
+
     fn key(self) -> &'static str {
         match self {
             Self::Light => "light",

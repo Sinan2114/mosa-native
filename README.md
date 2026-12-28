@@ -98,7 +98,8 @@ The list is stored with the data of the app, never inside the boards. On Windows
 `%LOCALAPPDATA%\mosa-native\recent.json`.
 
 The app is light or dark, like the rest of the system. `Ctrl` + `Shift` + `D` switches between
-light and dark in every window, and the app remembers it.
+light and dark in every window, and the app remembers it. **View** has both, and a third choice
+that follows the system again.
 
 On a board:
 

@@ -29,6 +29,7 @@ mod tags;
 mod theme;
 mod toolbar;
 mod trash;
+mod view_menu;
 mod viewed;
 mod viewer;
 mod watcher;
