@@ -482,6 +482,7 @@ enum Action {
 struct Grabbed {
     spots: Vec<(usize, Spot)>,
     lifted: HashSet<String>,
+    is_from_tray: bool,
     columns: Vec<Column>,
     lines: Vec<board::Line>,
 }
@@ -1753,6 +1754,7 @@ impl Canvas {
         Grabbed {
             spots: self.selected_spots(),
             lifted: HashSet::new(),
+            is_from_tray: false,
             columns: self.movable_columns(),
             lines: self.loose_lines(),
         }
@@ -2530,6 +2532,10 @@ impl Canvas {
         };
         let cursor = self.view.to_canvas(self.on_canvas(drag.cursor));
         match &drag.action {
+            Action::Move { grabbed, .. } if grabbed.is_from_tray => {
+                self.pile_up(&grabbed.clone(), cursor);
+                self.gap = self.find_gap(cursor);
+            }
             Action::Move { grabbed, .. } => {
                 let dx = (cursor.x - drag.from.x).round();
                 let dy = (cursor.y - drag.from.y).round();
@@ -2656,6 +2662,9 @@ impl Canvas {
             }
             Action::Select { .. } => return,
         };
+        if grabbed.is_from_tray && drag.is_moving && !self.bounds.contains(&drag.cursor) {
+            return;
+        }
         let mut spots = grabbed.spots.iter();
         let is_still = spots.all(|(index, spot)| self.cards[*index].spot == *spot)
             && grabbed.columns.iter().all(|it| self.columns.contains(it))
@@ -3501,6 +3510,18 @@ impl Render for Canvas {
         };
         let layers = self.layers().into_iter().filter(is_drawn);
         let layers = layers.chain(edited.map(Layer::Card));
+        let mut layers: Vec<_> = layers.collect();
+        let mut over_edge = Vec::new();
+        if self.is_dragging_outside() {
+            let dragged = self.dragged_cards();
+            let is_dragged =
+                |layer: &mut Layer| matches!(layer, Layer::Card(index) if dragged.contains(index));
+            over_edge.extend(layers.extract_if(.., is_dragged));
+        }
+        let over_edge = over_edge.into_iter().filter_map(|layer| match layer {
+            Layer::Card(index) => Some(self.render_card(index, cx)),
+            Layer::Column(_) => None,
+        });
         let board = div()
             .id("canvas")
             .size_full()
@@ -3527,7 +3548,7 @@ impl Render for Canvas {
                 .absolute()
                 .size_full(),
             )
-            .children(layers.filter_map(|layer| match layer {
+            .children(layers.into_iter().filter_map(|layer| match layer {
                 Layer::Card(index) => Some(self.render_card(index, cx).into_any_element()),
                 Layer::Column(index) => self.render_column(index, cx),
             }))
@@ -3539,9 +3560,11 @@ impl Render for Canvas {
             .child(self.render_messages(cx));
         div()
             .size_full()
+            .relative()
             .flex()
             .child(div().flex_1().min_w_0().h_full().child(board))
             .children(self.render_tray(cx))
+            .children(over_edge)
     }
 }
 

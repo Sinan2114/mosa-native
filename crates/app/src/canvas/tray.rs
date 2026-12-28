@@ -3,11 +3,17 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::columns::Slot;
-use super::{Canvas, Placed, draw_link, draw_still};
+use super::{
+    Action, Canvas, Drag, Grabbed, Placed, Pressed, adds_to_selection, draw_link, draw_still,
+    selection_ring,
+};
+use crate::geometry::Spot;
 use crate::side_panel::{draw_header, draw_panel, header_button, title};
 use crate::theme::palette;
 
 const WIDTH: f64 = 280.0;
+const DROP_OFFSET: f64 = 20.0;
+const GAP: f64 = 20.0;
 pub(super) const SLOT: Slot = Slot {
     width: WIDTH,
     is_hidden: true,
@@ -38,8 +44,70 @@ impl Canvas {
         self.tray.is_open && card.is_in_tray()
     }
 
-    fn unsorted(&self) -> impl Iterator<Item = &Placed> {
+    pub(super) fn unsorted(&self) -> impl Iterator<Item = &Placed> {
         self.cards.iter().filter(|card| card.is_in_tray())
+    }
+
+    pub(super) fn drags_from_tray(&self) -> bool {
+        matches!(&self.drag, Some(Drag { action: Action::Move { grabbed, .. }, .. })
+            if grabbed.is_from_tray)
+    }
+
+    pub(super) fn is_dragging_outside(&self) -> bool {
+        let drag = self.drag.as_ref().filter(|drag| drag.is_moving);
+        drag.is_some_and(|drag| !self.bounds.contains(&drag.cursor))
+    }
+
+    pub(super) fn pile_up(&mut self, grabbed: &Grabbed, cursor: Spot) {
+        let x = (cursor.x - DROP_OFFSET).round();
+        let mut y = cursor.y - DROP_OFFSET;
+        for (index, _) in &grabbed.spots {
+            let card = &mut self.cards[*index];
+            card.spot = Spot { x, y: y.round() };
+            y += card.drawn_or_guessed_area().h + GAP;
+        }
+    }
+
+    fn press_unsorted(
+        &mut self,
+        name: &str,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        self.stop_editing(window, cx);
+        self.focus(window, cx);
+        cx.notify();
+        let Some(index) = self.index_of(name) else {
+            return;
+        };
+        let was_selected = self.selected.contains(name);
+        self.may_name = false;
+        if adds_to_selection(event) && was_selected {
+            self.selected.remove(name);
+            return;
+        }
+        if adds_to_selection(event) {
+            self.selected.insert(name.into());
+        } else if !was_selected {
+            self.select_only(index);
+        }
+        let cards = self.cards.iter().enumerate();
+        let chosen = cards.filter(|(_, card)| card.is_in_tray());
+        let chosen = chosen.filter(|(_, card)| self.selected.contains(&card.name));
+        let spots: Vec<_> = chosen.map(|(index, card)| (index, card.spot)).collect();
+        let names = spots.iter().map(|(at, _)| self.cards[*at].name.clone());
+        let action = Action::Move {
+            pressed: Pressed::Card(index),
+            grabbed: Grabbed {
+                lifted: names.collect(),
+                is_from_tray: true,
+                spots,
+                ..Grabbed::default()
+            },
+        };
+        self.start_drag(event, action);
     }
 
     pub(super) fn close_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -137,6 +205,14 @@ impl Canvas {
         Some(
             draw_panel("unsorted-panel", "Unsorted", cx)
                 .bg(cx.theme().muted)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.stop_editing(window, cx);
+                        this.clear_selection();
+                        cx.notify();
+                    }),
+                )
                 .child(draw_header(None::<Div>, title("Unsorted"), close, cx))
                 .child(list),
         )
@@ -150,12 +226,21 @@ impl Canvas {
                 draw_still(card, self.picture(&file, cx), card.width, cx)
             }
         };
+        let (name, is_selected) = (card.name.clone(), self.selected.contains(&card.name));
         div()
             .id(format!("unsorted-{}", card.name))
             .test_support()
             .flex_none()
             .relative()
+            .cursor_grab()
             .child(drawn)
+            .children(is_selected.then(|| selection_ring(cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, window, cx| {
+                    this.press_unsorted(&name, event, window, cx);
+                }),
+            )
     }
 }
 
@@ -253,6 +338,92 @@ mod tests {
         click("close-unsorted", cx);
         assert!(has("unsorted", cx));
         assert_eq!(layout(&dir), BOARD);
+    }
+
+    fn place_of(id: &'static str, cx: &mut VisualTestContext) -> Point<Pixels> {
+        settle(cx);
+        cx.update(|window, _| window.find(id).bounds().center())
+    }
+
+    fn drag(from: Point<Pixels>, to: (f32, f32), cx: &mut VisualTestContext) {
+        let to = point(px(to.0), px(to.1));
+        cx.update(|window, cx| window.drag(from, to, cx));
+        settle(cx);
+    }
+
+    fn keys(keys: &str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(keys);
+        settle(cx);
+    }
+
+    fn position(dir: &TempDir, name: &str) -> Option<(f64, f64)> {
+        let cards = board::read(dir.path()).unwrap();
+        cards.iter().find(|it| it.name == name).unwrap().position
+    }
+
+    #[gpui_kit::test]
+    fn cards_are_dragged_together_to_the_board_and_undone_at_once(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, &["A.md", "B.md", "C.md", "D.md", "E.md"], cx);
+        click("unsorted", cx);
+        let at = place_of("unsorted-C.md", cx);
+        cx.simulate_click(at, Modifiers::default());
+        let e = place_of("unsorted-E.md", cx);
+        cx.simulate_click(e, Modifiers::shift());
+        cx.simulate_modifiers_change(Modifiers::default());
+        let at = place_of("unsorted-C.md", cx);
+        let corner = canvas.read_with(cx, |canvas, _| canvas.view.corner);
+        drag(at, (120., 320.), cx);
+        assert_eq!(unsorted(&canvas, cx), ["B.md"]);
+        let (x, y) = (corner.x + 100.0, corner.y + 300.0);
+        assert_eq!(position(&dir, "C.md"), Some((x, y)));
+        let below = position(&dir, "E.md").unwrap();
+        assert!(below.0 == x && below.1 > y + 40.0, "{below:?}");
+        assert!(layout(&dir).contains("#ffd14d"));
+
+        keys("secondary-z", cx);
+        assert_eq!(unsorted(&canvas, cx), ["C.md", "B.md", "E.md"]);
+        assert_eq!(
+            (position(&dir, "C.md"), position(&dir, "E.md")),
+            (None, None)
+        );
+        keys("secondary-y", cx);
+        assert_eq!(position(&dir, "C.md"), Some((x, y)));
+
+        let last = place_of("unsorted-B.md", cx);
+        drag(last, (400., 400.), cx);
+        assert!(!has("unsorted", cx) && !has("unsorted-panel", cx));
+        assert_eq!(canvas.read_with(cx, |it, _| it.shown_lines().count()), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_card_goes_from_the_tray_to_a_column(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, &["A.md", "B.md", "C.md", "D.md"], cx);
+        click("unsorted", cx);
+        let at = place_of("unsorted-B.md", cx);
+        drag(at, (460., 60.), cx);
+        let inside = || board::open(dir.path()).unwrap().columns[0].cards.clone();
+        assert_eq!(inside(), ["B.md", "D.md"]);
+        assert_eq!(position(&dir, "B.md"), None);
+        assert_eq!(unsorted(&canvas, cx), ["C.md"]);
+        keys("secondary-z", cx);
+        assert_eq!(inside(), ["D.md"]);
+        assert_eq!(unsorted(&canvas, cx), ["C.md", "B.md"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_card_dropped_outside_the_board_stays_in_the_tray(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open("{}", &["A.md"], cx);
+        let at = place_of("unsorted-A.md", cx);
+        drag(at, (f32::from(at.x) - 40., f32::from(at.y) + 200.), cx);
+        assert_eq!(unsorted(&canvas, cx), ["A.md"]);
+        assert!(has("unsorted-A.md", cx));
+        keys("right", cx);
+        assert_eq!(layout(&dir), "{}");
+        assert!(canvas.read_with(cx, |canvas, _| canvas.notice()).is_none());
+        keys("delete", cx);
+        assert!(!dir.path().join("A.md").exists());
+        keys("secondary-z", cx);
+        assert_eq!(unsorted(&canvas, cx), ["A.md"]);
     }
 
     #[gpui_kit::test]

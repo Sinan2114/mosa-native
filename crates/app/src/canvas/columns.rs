@@ -154,7 +154,7 @@ impl Canvas {
         };
         let gap = self.gap.as_ref();
         self.column_heights = stack(&mut self.cards, &self.columns, lifted, gap);
-        self.tray.is_open &= self.cards.iter().any(Placed::is_in_tray);
+        self.tray.is_open &= self.drags_from_tray() || self.unsorted().next().is_some();
         let is_open = self.tray.is_open;
         let is_unseen = |card: &&Placed| card.is_hidden() && !(is_open && card.is_in_tray());
         for card in self.cards.iter().filter(is_unseen) {
@@ -196,7 +196,7 @@ impl Canvas {
         all
     }
 
-    fn dragged_cards(&self) -> Vec<usize> {
+    pub(super) fn dragged_cards(&self) -> Vec<usize> {
         match self.drag.as_ref().filter(|drag| drag.is_moving) {
             Some(Drag {
                 action: Action::Move { grabbed, .. },
@@ -218,7 +218,8 @@ impl Canvas {
         let Action::Move { pressed, grabbed } = &self.drag.as_ref()?.action else {
             return None;
         };
-        if !matches!(pressed, Pressed::Card(_)) || !self.selected_columns.is_empty() {
+        let is_free = grabbed.is_from_tray || self.selected_columns.is_empty();
+        if !matches!(pressed, Pressed::Card(_)) || !is_free || self.is_dragging_outside() {
             return None;
         }
         let is_over = |column: &&Column| self.column_area(column).contains(cursor);
