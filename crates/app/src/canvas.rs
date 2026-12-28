@@ -1282,6 +1282,9 @@ impl Canvas {
                 return;
             }
             cx.emit(OpenBoard(self.cards[index].name.clone()));
+        } else if event.click_count == 2 && self.opens_outside(index) {
+            window.prevent_default();
+            self.open_outside(index, window, cx);
         } else if event.click_count == 2 && self.is_shown(index, cx) {
             window.prevent_default();
             cx.emit(OpenImage(self.cards[index].name.clone()));
@@ -3443,6 +3446,58 @@ mod tests {
         keys("secondary-y", cx);
         assert_eq!(board::read(dir.path()).unwrap().len(), 3);
         assert_eq!(canvas.read_with(cx, |canvas, _| spots(canvas)), (a, b));
+    }
+
+    #[gpui_kit::test]
+    fn a_double_click_opens_files_and_links_outside(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let files = [
+            ("Plan.pdf", "text"),
+            ("Setup.exe", "text"),
+            ("Site.link", "URL=https://example.com/a"),
+            ("Trap.link", "URL=file:///C:/Windows/calc.exe"),
+        ];
+        let mut moves = Vec::new();
+        for (index, (name, text)) in files.into_iter().enumerate() {
+            std::fs::write(dir.path().join(name), text).unwrap();
+            moves.push(Move {
+                name: name.into(),
+                y: 100 * index as i64,
+                ..Default::default()
+            });
+        }
+        board::save_moves(dir.path(), &moves).unwrap();
+        let folder = dir.path().to_path_buf();
+        let cards = board::read(&folder).unwrap();
+        let (canvas, cx) = cx.add_window_view(|window, cx| {
+            let saver = cx.new(|_| Saver::default());
+            let images = cx.new(|_| Images::default());
+            Canvas::new(folder.clone(), folder, cards, saver, images, window, cx)
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        let open = |name: &str, cx: &mut VisualTestContext| {
+            let at = canvas.read_with(cx, |canvas, _| canvas.grip(name));
+            double_click(at, cx);
+            cx.run_until_parked();
+        };
+        open("Trap.link", cx);
+        assert_eq!(cx.opened_url(), None);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.notice()).is_some());
+        open("Site.link", cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
+
+        open("Setup.exe", cx);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_path(), None);
+        open("Plan.pdf", cx);
+        assert_eq!(cx.opened_path(), Some(dir.path().join("Plan.pdf")));
+        open("Setup.exe", cx);
+        assert_eq!(cx.opened_path(), Some(dir.path().join("Plan.pdf")));
+        cx.simulate_prompt_answer("Open");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_path(), Some(dir.path().join("Setup.exe")));
     }
 
     #[gpui_kit::test]

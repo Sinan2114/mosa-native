@@ -3,7 +3,7 @@ use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{BORDER, LINE_HEIGHT, PADDING, Placed, TEXT_SIZE};
+use super::{BORDER, Canvas, LINE_HEIGHT, PADDING, Placed, TEXT_SIZE};
 use crate::theme::palette;
 
 const GAP: f64 = 12.0;
@@ -15,10 +15,168 @@ const LINK_GAP: f64 = 4.0;
 const LINK_ICON: f64 = 14.0;
 const MOST_LINES: usize = 2;
 pub(super) const FILE_HEIGHT: f64 = TILE + 2.0 * PADDING;
+const PROGRAMS: &[&str] = &[
+    "action",
+    "ade",
+    "adp",
+    "app",
+    "appimage",
+    "appinstaller",
+    "application",
+    "appref-ms",
+    "appx",
+    "appxbundle",
+    "bas",
+    "bat",
+    "chm",
+    "cmd",
+    "com",
+    "command",
+    "cpl",
+    "crt",
+    "csh",
+    "desktop",
+    "diagcab",
+    "dll",
+    "docm",
+    "dotm",
+    "exe",
+    "fxp",
+    "gadget",
+    "hlp",
+    "hta",
+    "img",
+    "inf",
+    "ins",
+    "iqy",
+    "iso",
+    "isp",
+    "jar",
+    "jnlp",
+    "js",
+    "jse",
+    "ksh",
+    "library-ms",
+    "lnk",
+    "mam",
+    "mde",
+    "msc",
+    "msh",
+    "msi",
+    "msix",
+    "msixbundle",
+    "msp",
+    "mst",
+    "ops",
+    "pcd",
+    "pif",
+    "pl",
+    "potm",
+    "ppam",
+    "ppsm",
+    "pptm",
+    "prg",
+    "ps1",
+    "ps1xml",
+    "ps2",
+    "psc1",
+    "psd1",
+    "psm1",
+    "py",
+    "pyc",
+    "pyo",
+    "pyw",
+    "pyz",
+    "rb",
+    "rdp",
+    "reg",
+    "run",
+    "scf",
+    "scpt",
+    "scr",
+    "sct",
+    "search-ms",
+    "settingcontent-ms",
+    "sh",
+    "shb",
+    "shs",
+    "slk",
+    "url",
+    "vb",
+    "vbe",
+    "vbs",
+    "vhd",
+    "vhdx",
+    "website",
+    "workflow",
+    "ws",
+    "wsc",
+    "wsf",
+    "wsh",
+    "xbap",
+    "xla",
+    "xlam",
+    "xll",
+    "xlsm",
+    "xltm",
+];
 const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
 
 fn extension(name: &str) -> Option<&str> {
     name.rsplit_once('.').map(|(_, extension)| extension)
+}
+
+fn runs_programs(name: &str) -> bool {
+    let name = name.trim_end_matches(['.', ' ']).to_lowercase();
+    extension(&name).is_some_and(|extension| PROGRAMS.contains(&extension))
+}
+
+impl Canvas {
+    pub(super) fn opens_outside(&self, index: usize) -> bool {
+        let card = &self.cards[index];
+        card.link.is_some() || card.file.is_some()
+    }
+
+    pub(super) fn open_outside(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let card = &self.cards[index];
+        if let Some(link) = &card.link {
+            match &link.url {
+                Some(url) => cx.open_url(url),
+                None => self.warn(
+                    "This link has no web address that can be opened.".into(),
+                    cx,
+                ),
+            }
+            return;
+        }
+        let (name, file) = (card.name.clone(), self.folder.join(&card.name));
+        if !file.is_file() {
+            self.warn(format!("{name} is no longer in the folder."), cx);
+            return;
+        }
+        if !runs_programs(&name) {
+            cx.open_with_system(&file);
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("{name} can run a program"),
+            Some("Open it only if you trust where it came from."),
+            &["Cancel", "Open"],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            if answer.await == Ok(1) {
+                cx.update(|cx| cx.open_with_system(&file));
+            }
+        })
+        .detach();
+    }
 }
 
 fn icon(name: &str) -> &'static str {
@@ -197,6 +355,16 @@ mod tests {
     use std::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn a_program_hides_behind_no_name() {
+        for name in ["a.exe", "a.BAT", "a.pdf.lnk", "a.exe.", "a.ps1 ."] {
+            assert!(runs_programs(name), "{name}");
+        }
+        for name in ["a.pdf", "exe", "a.exe.pdf", "a.mp4", "LICENSE"] {
+            assert!(!runs_programs(name), "{name}");
+        }
+    }
 
     #[test]
     fn sizes_and_names_are_short() {
