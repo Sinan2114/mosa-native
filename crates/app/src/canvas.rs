@@ -591,6 +591,8 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.finish_editing(window, cx);
+        self.focus(window, cx);
         let work = move |folder: &Path| {
             let cover = board::load_cover(&picked)
                 .map_err(|error| format!("{} can't be a cover: {error}", file_name(&picked)))?;

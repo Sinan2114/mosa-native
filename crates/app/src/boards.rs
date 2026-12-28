@@ -2461,9 +2461,23 @@ mod tests {
 
         let text = outside.path().join("Text.png");
         fs::write(&text, "text").unwrap();
+        let notice = |cx: &mut VisualTestContext| {
+            boards.read_with(cx, |boards, cx| match &boards.page {
+                Page::Board(canvas) => canvas.read(cx).notice(),
+                Page::Problem(_) => None,
+            })
+        };
         pick(text, cx);
         assert_eq!(cover(), png);
+        assert!(notice(cx).unwrap().contains("Text.png"));
+        use_tool("Icon", cx);
+        pick(photo.clone(), cx);
+        assert_eq!(notice(cx), None);
 
+        keys("secondary-z", cx);
+        assert_eq!(cover(), None);
+        keys("secondary-y", cx);
+        assert_eq!(cover(), png);
         press("Remove image", cx);
         assert_eq!(cover(), None);
         assert!(!has_tool("Remove image", cx));
