@@ -42,6 +42,7 @@ const MORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32
 
 const EDIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.75 11.75v10.5h10.5M6.75 14.25h12v11"/><path d="M17 8.75h3.5a4 4 0 0 1 4 4v3M19.25 6 16.5 8.75l2.75 2.75"/></svg>"##;
 
+const LINE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 28"><path d="M3.3 27.1 25.5 4.9" stroke="#000" stroke-width="1.8" stroke-linecap="round"/><path d="M30.4 0 27.3 8.3 25.4 5 22.1 3.1z"/></svg>"##;
 const START: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M8.5 16 15 12v3.1h8.2a.9.9 0 0 1 0 1.8H15V20z"/></svg>"##;
 const END: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M23.5 16 17 12v3.1H8.8a.9.9 0 0 0 0 1.8H17V20z"/></svg>"##;
 const LABEL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16h2.5M23.5 16H26"/><rect x="9.25" y="13.25" width="13.5" height="5.5" rx="1.5" stroke-width="2.5"/></svg>"##;
@@ -58,18 +59,20 @@ const CAN_LID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Note,
+    Line,
     Board,
     Swatch,
     Heading,
 }
 
 impl Kind {
-    const FIRST: [Kind; 2] = [Kind::Note, Kind::Board];
+    const FIRST: [Kind; 3] = [Kind::Note, Kind::Line, Kind::Board];
     const MORE: [Kind; 2] = [Kind::Swatch, Kind::Heading];
 
     pub fn label(self) -> &'static str {
         match self {
             Kind::Note => "Note",
+            Kind::Line => "Line",
             Kind::Board => "Board",
             Kind::Swatch => "Color",
             Kind::Heading => "Heading",
@@ -444,14 +447,14 @@ fn create_tools(
         )
 }
 
-fn kinds(
-    kinds: [Kind; 2],
+fn kinds<const COUNT: usize>(
+    kinds: [Kind; COUNT],
     hovered: Option<Kind>,
     colors: &Palette,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
-) -> [AnyElement; 2] {
+) -> [AnyElement; COUNT] {
     kinds.map(|kind| {
         let target = if hovered == Some(kind) { 1.0 } else { 0.0 };
         let id = SharedString::from(format!("lift-{}", kind.label()));
@@ -677,6 +680,7 @@ fn draw_tool(
     let (hover, press, create) = (on_event.clone(), on_event.clone(), on_event);
     let icon = match kind {
         Kind::Note => note_icon(lift, colors).into_any_element(),
+        Kind::Line => line_icon(colors).into_any_element(),
         Kind::Board => board_icon(lift, colors).into_any_element(),
         Kind::Swatch => swatch_icon(lift, colors).into_any_element(),
         Kind::Heading => heading_icon(colors).into_any_element(),
@@ -756,6 +760,13 @@ fn note_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
                 .size_full()
                 .text_color(colors.tool_mark),
         )
+}
+
+fn line_icon(colors: &Palette) -> impl IntoElement + use<> {
+    div()
+        .w(px(32.))
+        .h(px(28.))
+        .child(svg().data(LINE).size_full().text_color(colors.line))
 }
 
 fn board_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {

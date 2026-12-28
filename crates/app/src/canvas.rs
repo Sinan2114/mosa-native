@@ -68,6 +68,8 @@ const EDGE: Pixels = px(6.);
 const GRIP_SIZE: f64 = 14.0;
 const MIN_GRIP: Pixels = px(10.);
 const GRIP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round"><path d="M11 3 3 11M11 7 7 11"/></svg>"##;
+const LINE_HALF: f64 = 60.0;
+const LINE_DRAFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><path d="M0 120 114 6" stroke="#000" stroke-width="2"/><path d="M120 0 116 11 109 4z"/></svg>"##;
 const VIEW_MARGIN: f64 = 200.0;
 const NUDGE: f64 = 5.0;
 const BIG_NUDGE: f64 = 20.0;
@@ -783,14 +785,18 @@ impl Canvas {
             return;
         }
         self.leave(window, cx);
-        self.waits_for_new = true;
         let spot = self.view.to_canvas(self.on_canvas(at));
+        if kind == Kind::Line {
+            self.add_line(spot, window, cx);
+            return;
+        }
+        self.waits_for_new = true;
         let (left, top) = drop_offset(kind);
         let x = (spot.x - left).round() as i64;
         let y = (spot.y - top).round() as i64;
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let work = move || match kind {
-            Kind::Note => board::create_note(&folder, x, y),
+            Kind::Note | Kind::Line => board::create_note(&folder, x, y),
             Kind::Board => board::create_board(&folder, x, y),
             Kind::Swatch => board::create_swatch(&folder, x, y),
             Kind::Heading => board::create_heading(&folder, x, y),
@@ -2803,6 +2809,7 @@ impl Preview {
 fn drop_offset(kind: Kind) -> (f64, f64) {
     match kind {
         Kind::Note => NOTE_DROP_OFFSET,
+        Kind::Line => (LINE_HALF, LINE_HALF),
         Kind::Board => BOARD_DROP_OFFSET,
         Kind::Swatch => SWATCH_DROP_OFFSET,
         Kind::Heading => HEADING_DROP_OFFSET,
@@ -2810,8 +2817,17 @@ fn drop_offset(kind: Kind) -> (f64, f64) {
 }
 
 pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
-    let card = Placed::new(draft(kind));
     let scaled = |length: f64| px((length * zoom) as f32);
+    if kind == Kind::Line {
+        let line = svg().data(LINE_DRAFT).size_full();
+        return div()
+            .absolute()
+            .left(scaled(-LINE_HALF))
+            .top(scaled(-LINE_HALF))
+            .size(scaled(2.0 * LINE_HALF))
+            .child(line.text_color(palette(cx).line));
+    }
+    let card = Placed::new(draft(kind));
     let shade = palette(cx).shade.opacity(0.22);
     let shadow = vec![BoxShadow::new(px(0.), scaled(12.), shade).blur_radius(scaled(28.))];
     let (left, top) = drop_offset(kind);
@@ -2829,7 +2845,7 @@ pub fn draw_draft(kind: Kind, zoom: f64, cx: &App) -> Div {
 fn draft(kind: Kind) -> Card {
     let note = |text: &str| Content::Note(text.into());
     let (content, name, style) = match kind {
-        Kind::Note => (note(""), "Note.md", None),
+        Kind::Note | Kind::Line => (note(""), "Note.md", None),
         Kind::Board => (Content::Board(Board::default()), "Untitled", None),
         Kind::Swatch => (note("#A9CDF0"), "Color.md", Some(Style::Swatch)),
         Kind::Heading => (note("Heading"), "Heading.md", Some(Style::Heading)),

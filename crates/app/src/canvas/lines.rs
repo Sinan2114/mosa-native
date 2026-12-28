@@ -7,8 +7,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{
-    Action, BOARD_TILE, CARET_WIDTH, CLICK_DISTANCE, Canvas, Placed, Pressed, SELECTION_WIDTH,
-    adds_to_selection,
+    Action, BOARD_TILE, CARET_WIDTH, CLICK_DISTANCE, Canvas, LINE_HALF, Placed, Pressed,
+    SELECTION_WIDTH, adds_to_selection,
 };
 use crate::geometry::{Area, Spot};
 use crate::lines::{Curve, Path, Shape, Stroke, bend_through};
@@ -638,6 +638,24 @@ impl Canvas {
             lines: self.loose_lines(),
         };
         self.start_drag(event, action);
+    }
+
+    pub(super) fn add_line(&mut self, at: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let (x, y) = (at.x.round(), at.y.round());
+        let from = End::Loose {
+            x: x - LINE_HALF,
+            y: y + LINE_HALF,
+        };
+        let to = End::Loose {
+            x: x + LINE_HALF,
+            y: y - LINE_HALF,
+        };
+        let line = Line::new(from, to);
+        self.focus(window, cx);
+        self.select_only_line(line.id.clone());
+        let (from, to) = (None, Some(line));
+        self.put_back(Vec::new(), vec![LineChange { from, to }], None, window, cx);
+        cx.notify();
     }
 
     fn start_line(&mut self, card: String, event: &MouseDownEvent) {
@@ -1398,6 +1416,22 @@ mod tests {
         keys("enter", cx);
         assert_eq!(saved(&dir).lines[0].label.as_deref(), Some("Hi"));
         assert!(canvas.read_with(cx, |canvas, _| !canvas.is_behind));
+    }
+
+    #[gpui_kit::test]
+    fn the_line_tool_adds_a_loose_arrow(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        canvas.update_in(cx, |canvas, window, cx| {
+            canvas.create(crate::toolbar::Kind::Line, at(300., 250.), window, cx);
+        });
+        settle(cx);
+        let line = saved(&dir).lines.pop().unwrap();
+        assert_eq!(line.from, End::Loose { x: 240.0, y: 310.0 });
+        assert_eq!(line.to, End::Loose { x: 360.0, y: 190.0 });
+        assert_eq!(chosen(&canvas, cx), [line.id]);
+        keys("secondary-z", cx);
+        assert_eq!(saved(&dir).lines.len(), 2);
+        check(&dir, &canvas, cx);
     }
 
     #[gpui_kit::test]
