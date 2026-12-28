@@ -8,10 +8,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{
-    Action, CLICK_DISTANCE, Canvas, DOUBLE_CLICK_WAIT, EDGE, GRIP, GRIP_SIZE, MIN_GRIP, Placed,
-    Pressed, SELECTION_WIDTH, adds_to_selection, count_label,
+    Action, CLICK_DISTANCE, Canvas, DOUBLE_CLICK_WAIT, Drag, EDGE, GRIP, GRIP_SIZE, Grabbed,
+    MIN_GRIP, Placed, Pressed, SELECTION_WIDTH, adds_to_selection, count_label,
 };
-use crate::geometry::{Area, Spot};
+use crate::geometry::{Area, Spot, reading_order};
+use crate::history::{Changes, Moved, Seat};
 use crate::theme::{HEADING_FONT, Paper, palette};
 
 const WIDTH: f64 = 338.0;
@@ -36,6 +37,13 @@ pub(super) struct Slot {
     pub(super) is_hidden: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Gap {
+    column: String,
+    index: usize,
+    size: f64,
+}
+
 pub(super) struct Titling {
     id: String,
     field: Entity<InputState>,
@@ -51,7 +59,12 @@ fn width_of(column: &Column) -> f64 {
     column.width.unwrap_or(WIDTH).max(MIN_WIDTH)
 }
 
-pub(super) fn stack(cards: &mut [Placed], columns: &[Column]) -> HashMap<String, f64> {
+pub(super) fn stack(
+    cards: &mut [Placed],
+    columns: &[Column],
+    lifted: &HashSet<String>,
+    gap: Option<&Gap>,
+) -> HashMap<String, f64> {
     let listed: HashSet<_> = columns.iter().flat_map(|column| &column.cards).collect();
     let mut places = HashMap::new();
     for (index, card) in cards.iter_mut().enumerate() {
@@ -68,7 +81,12 @@ pub(super) fn stack(cards: &mut [Placed], columns: &[Column]) -> HashMap<String,
             is_hidden: column.is_collapsed,
         };
         let mut end = HEADER;
-        for index in column.cards.iter().filter_map(|name| places.get(name)) {
+        let mut gap = gap.filter(|gap| gap.column == column.id && !column.is_collapsed);
+        let stays = column.cards.iter().filter(|name| !lifted.contains(*name));
+        for (at, index) in stays.filter_map(|name| places.get(name)).enumerate() {
+            if let Some(gap) = gap.take_if(|gap| gap.index == at) {
+                end += gap.size + GAP;
+            }
             let card = &mut cards[*index];
             card.set_slot(Some(slot));
             card.spot = Spot {
@@ -77,10 +95,12 @@ pub(super) fn stack(cards: &mut [Placed], columns: &[Column]) -> HashMap<String,
             };
             end += card.drawn_or_guessed_area().h + GAP;
         }
+        let is_empty = end == HEADER;
+        end += gap.map_or(0.0, |gap| gap.size + GAP);
         let height = if column.is_collapsed {
             HEADER
-        } else if end == HEADER {
-            HEADER + FOOT
+        } else if is_empty {
+            (HEADER + FOOT).max(end - GAP + PADDING)
         } else {
             end - GAP + PADDING
         };
@@ -101,7 +121,15 @@ pub(super) fn area_of(column: &Column, heights: &HashMap<String, f64>) -> Area {
 impl Canvas {
     pub fn stack_cards(&mut self) {
         self.is_unsettled = false;
-        self.column_heights = stack(&mut self.cards, &self.columns);
+        let lifted = match self.drag.as_ref().filter(|drag| drag.is_moving) {
+            Some(Drag {
+                action: Action::Move { grabbed, .. },
+                ..
+            }) => &grabbed.lifted,
+            _ => &HashSet::new(),
+        };
+        let gap = self.gap.as_ref();
+        self.column_heights = stack(&mut self.cards, &self.columns, lifted, gap);
         for card in self.cards.iter().filter(|card| card.is_hidden()) {
             self.selected.remove(&card.name);
         }
@@ -135,7 +163,111 @@ impl Canvas {
             let inside = inside.iter().filter_map(|name| self.index_of(name));
             all.extend(inside.map(Layer::Card));
         }
+        let dragged = self.dragged_cards();
+        all.retain(|layer| !matches!(layer, Layer::Card(index) if dragged.contains(index)));
+        all.extend(dragged.into_iter().map(Layer::Card));
         all
+    }
+
+    fn dragged_cards(&self) -> Vec<usize> {
+        match self.drag.as_ref().filter(|drag| drag.is_moving) {
+            Some(Drag {
+                action: Action::Move { grabbed, .. },
+                ..
+            }) => grabbed.spots.iter().map(|(index, _)| *index).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn liftable_cards(&self) -> Vec<usize> {
+        let columns = self.columns.iter();
+        let columns = columns.filter(|column| !self.selected_columns.contains(&column.id));
+        let names = columns.flat_map(|column| &column.cards);
+        let names = names.filter(|name| self.selected.contains(*name));
+        names.filter_map(|name| self.index_of(name)).collect()
+    }
+
+    pub(super) fn find_gap(&self, cursor: Spot) -> Option<Gap> {
+        let Action::Move { pressed, grabbed } = &self.drag.as_ref()?.action else {
+            return None;
+        };
+        if !matches!(pressed, Pressed::Card(_)) || !self.selected_columns.is_empty() {
+            return None;
+        }
+        let is_over = |column: &&Column| self.column_area(column).contains(cursor);
+        let layers = self.layers().into_iter().rev();
+        let columns = layers.filter_map(|layer| match layer {
+            Layer::Column(index) => Some(&self.columns[index]),
+            Layer::Card(_) => None,
+        });
+        let column = { columns }.find(is_over)?;
+        let stays = column.cards.iter().filter_map(|name| self.index_of(name));
+        let stays = stays.map(|index| &self.cards[index]);
+        let stays = stays.filter(|card| !grabbed.lifted.contains(&card.name));
+        let (mut index, mut top) = (0, column.y + HEADER);
+        for card in stays {
+            let height = card.drawn_or_guessed_area().h;
+            if column.is_collapsed || top + height / 2.0 < cursor.y {
+                index += 1;
+            }
+            top += height + GAP;
+        }
+        let dragged = grabbed.spots.iter();
+        let heights = dragged.map(|(index, _)| self.cards[*index].drawn_or_guessed_area().h);
+        Some(Gap {
+            column: column.id.clone(),
+            index,
+            size: heights.sum::<f64>() + GAP * (grabbed.spots.len() - 1) as f64,
+        })
+    }
+
+    pub(super) fn drop_cards(
+        &mut self,
+        grabbed: Grabbed,
+        gap: Option<Gap>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let areas = grabbed.spots.iter();
+        let areas: Vec<_> = areas
+            .map(|(index, _)| self.cards[*index].drawn_or_guessed_area())
+            .collect();
+        let names = reading_order(&areas).into_iter();
+        let names: Vec<_> = names
+            .map(|at| self.cards[grabbed.spots[at].0].name.clone())
+            .collect();
+        let ids = self
+            .columns
+            .iter()
+            .map(|column| column.id.clone())
+            .collect();
+        let columns = self.changed_columns(&ids, |column| {
+            column.cards.retain(|card| !names.contains(card));
+            if let Some(gap) = gap.as_ref().filter(|gap| gap.column == column.id) {
+                let index = gap.index.min(column.cards.len());
+                column.cards.splice(index..index, names.iter().cloned());
+            }
+        });
+        let cards = grabbed.spots.into_iter().map(|(index, spot)| {
+            let card = &self.cards[index];
+            let (from, mut to) = (card.seat(), card.seat());
+            if gap.is_none() {
+                to.place.position = Some((to.spot.x, to.spot.y));
+            }
+            Moved {
+                name: card.name.clone(),
+                from: Seat { spot, ..from },
+                to,
+            }
+        });
+        let changes = Changes {
+            cards: cards.collect(),
+            columns,
+            lines: self.changes_since(grabbed.lines),
+        };
+        if gap.is_none() || !changes.columns.is_empty() || !changes.lines.is_empty() {
+            self.put_back(changes, None, window, cx);
+        }
     }
 
     fn column(&self, id: &str) -> Option<&Column> {
@@ -460,7 +592,7 @@ impl Canvas {
                     .line_height(scaled(TITLE_HEIGHT)),
             )
             .child(small(self.count(column).into()));
-        let is_empty = !column.is_collapsed && area.h == HEADER + FOOT && column.cards.is_empty();
+        let is_empty = !column.is_collapsed && column.cards.is_empty();
         let hint = is_empty.then(|| {
             small("Drag cards here".into())
                 .flex()
@@ -469,7 +601,9 @@ impl Canvas {
                 .h(scaled(FOOT))
         });
         let is_selected = self.selected_columns.contains(&column.id);
-        let ring = BoxShadow::new(px(0.), px(0.), colors.text).spread_radius(SELECTION_WIDTH);
+        let is_aimed = self.gap.as_ref().is_some_and(|gap| gap.column == column.id);
+        let ring = |color| BoxShadow::new(px(0.), px(0.), color).spread_radius(SELECTION_WIDTH);
+        let (ring, aim) = (ring(colors.text), ring(colors.focus));
         let drawn = div()
             .id(format!("column-{}", column.id))
             .absolute()
@@ -480,6 +614,7 @@ impl Canvas {
             .group("column")
             .bg(paper.map_or(cx.theme().background, |paper| paper.color))
             .when(is_selected, |frame| frame.shadow(vec![ring]))
+            .when(is_aimed, |frame| frame.shadow(vec![aim]))
             .child(header)
             .children(hint)
             .child(self.render_toggle(column, faint(colors.subtle), cx))
@@ -869,6 +1004,128 @@ mod tests {
         assert_eq!(layout(&dir)["columns"][0]["title"], "Theirs");
         let notice = canvas.read_with(cx, |canvas, _| canvas.notice()).unwrap();
         assert!(notice.starts_with("Couldn't change the column"), "{notice}");
+    }
+
+    fn listed(dir: &TempDir) -> [Vec<String>; 2] {
+        let saved = layout(dir);
+        [0, 1].map(|at| {
+            let cards = saved["columns"][at]["cards"].as_array().unwrap();
+            cards.iter().map(|it| it.as_str().unwrap().into()).collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn cards_enter_leave_and_change_column(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let before = layout(&dir);
+        drag((100.0, 80.0), (400.0, 60.0), cx);
+        assert_eq!(listed(&dir)[0], ["A.md", "B.md", "Gone.md", "Inside"]);
+        assert_eq!(area(&canvas, "A.md", cx), [308.0, 78.0, 322.0, 44.0]);
+        assert_eq!(area(&canvas, "B.md", cx)[1], 130.0);
+        check(&dir, &canvas, cx);
+
+        drag((400.0, 100.0), (800.0, 150.0), cx);
+        assert_eq!(listed(&dir)[1], ["A.md"]);
+        assert_eq!(area(&canvas, "A.md", cx), [708.0, 78.0, 234.0, 44.0]);
+        check(&dir, &canvas, cx);
+
+        drag((750.0, 100.0), (150.0, 520.0), cx);
+        assert_eq!(listed(&dir)[1], [""; 0]);
+        assert_eq!(area(&canvas, "A.md", cx), [108.0, 498.0, 200.0, 100.0]);
+        assert_eq!(layout(&dir)["cards"][0]["x"], 108);
+        check(&dir, &canvas, cx);
+
+        keys("secondary-z secondary-z secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        assert_eq!(area(&canvas, "A.md", cx), [0.0, 0.0, 200.0, 100.0]);
+        keys("secondary-y", cx);
+        assert_eq!(area(&canvas, "A.md", cx), [308.0, 78.0, 322.0, 44.0]);
+        check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn cards_change_their_order(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        drag((400.0, 100.0), (400.0, 210.0), cx);
+        assert_eq!(listed(&dir)[0], ["Inside", "B.md", "Gone.md"]);
+        assert_eq!(area(&canvas, "Inside", cx)[1], 78.0);
+        drag((400.0, 200.0), (400.0, 90.0), cx);
+        assert_eq!(listed(&dir)[0], ["B.md", "Gone.md", "Inside"]);
+        let saved = layout(&dir);
+        drag((400.0, 100.0), (405.0, 110.0), cx);
+        assert_eq!(layout(&dir), saved);
+        assert_eq!(area(&canvas, "B.md", cx)[..2], [308.0, 78.0]);
+    }
+
+    #[gpui_kit::test]
+    fn several_cards_enter_in_the_order_they_are_seen(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        canvas.update(cx, |canvas, _| {
+            canvas.selected = ["C.md", "A.md", "B.md"].map(String::from).into();
+        });
+        drag((100.0, 80.0), (800.0, 100.0), cx);
+        assert_eq!(
+            listed(&dir),
+            [vec!["Gone.md", "Inside"], vec!["A.md", "B.md", "C.md"]]
+        );
+        check(&dir, &canvas, cx);
+        keys("secondary-z", cx);
+        assert_eq!(listed(&dir)[1], [""; 0]);
+        assert_eq!(area(&canvas, "C.md", cx), [0.0, 300.0, 200.0, 100.0]);
+    }
+
+    #[gpui_kit::test]
+    fn a_gap_opens_where_the_card_will_land(cx: &mut TestAppContext) {
+        let (_dir, canvas, cx) = open(BOARD, cx);
+        let press = MouseDownEvent {
+            position: at(100.0, 80.0),
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        };
+        cx.simulate_event(press);
+        let left = Some(MouseButton::Left);
+        cx.simulate_mouse_move(at(400.0, 127.0), left, Modifiers::default());
+        settle(cx);
+        assert_eq!(area(&canvas, "B.md", cx)[1], 78.0);
+        assert_eq!(area(&canvas, "Inside", cx)[1], 238.0);
+        assert_eq!(frame(&canvas, "1", cx)[3], 338.0);
+        cx.simulate_mouse_move(at(100.0, 600.0), left, Modifiers::default());
+        settle(cx);
+        assert_eq!(area(&canvas, "Inside", cx)[1], 130.0);
+        cx.simulate_mouse_up(at(100.0, 600.0), MouseButton::Left, Modifiers::default());
+        settle(cx);
+        assert_eq!(area(&canvas, "A.md", cx)[..2], [0.0, 520.0]);
+    }
+
+    #[gpui_kit::test]
+    fn dragging_many_times_without_waiting_never_jumps_back(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let mut from = (100.0, 80.0);
+        for step in 0..10 {
+            let to = if step % 2 == 0 {
+                (400.0, 85.0)
+            } else {
+                (150.0, 500.0)
+            };
+            cx.update(|window, cx| window.drag(at(from.0, from.1), at(to.0, to.1), cx));
+            cx.update(|window, cx| window.render_frame(cx));
+            let is_in = canvas.read_with(cx, |it, _| it.columns[0].cards[0] == "A.md");
+            assert_eq!(is_in, step % 2 == 0, "{step}");
+            from = to;
+        }
+        settle(cx);
+        check(&dir, &canvas, cx);
+        assert_eq!(listed(&dir)[0], ["B.md", "Gone.md", "Inside"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_collapsed_column_takes_cards_at_the_end(cx: &mut TestAppContext) {
+        let shut = BOARD.replace(r#""title": "One""#, r#""title": "One", "collapsed": true"#);
+        let (dir, canvas, cx) = open(&shut, cx);
+        drag((100.0, 80.0), (400.0, 10.0), cx);
+        assert_eq!(listed(&dir)[0], ["B.md", "Gone.md", "Inside", "A.md"]);
+        check(&dir, &canvas, cx);
     }
 
     fn arrange_again(dir: &TempDir) -> Vec<Placed> {

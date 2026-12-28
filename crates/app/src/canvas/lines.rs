@@ -87,7 +87,7 @@ impl Action {
         let is_line = |pressed: &Pressed| matches!(pressed, Pressed::Line(_));
         match self {
             Action::Line(_) => true,
-            Action::Move { pressed, .. } => is_line(pressed),
+            Action::Move { pressed, grabbed } => is_line(pressed) || !grabbed.lifted.is_empty(),
             Action::Resize { .. } | Action::ResizeColumn(_) | Action::Select { .. } => false,
         }
     }
@@ -682,6 +682,7 @@ impl Canvas {
         let action = Action::Move {
             pressed: Pressed::Line(id),
             grabbed: Grabbed {
+                lifted: Default::default(),
                 spots: started_at.map(|(index, card)| (index, card.spot)).collect(),
                 columns: self.movable_columns(),
                 lines: self.loose_lines(),

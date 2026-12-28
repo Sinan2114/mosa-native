@@ -17,7 +17,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use self::columns::{Layer, Slot, Titling, area_of, stack};
+use self::columns::{Gap, Layer, Slot, Titling, area_of, stack};
 use self::lines::{Labeling, LineDrag, Target};
 use crate::boards::is_missing;
 use crate::editor::Editor;
@@ -400,6 +400,7 @@ enum Action {
 #[derive(Clone, Default)]
 struct Grabbed {
     spots: Vec<(usize, Spot)>,
+    lifted: HashSet<String>,
     columns: Vec<Column>,
     lines: Vec<board::Line>,
 }
@@ -439,6 +440,7 @@ pub struct Canvas {
     columns: Vec<Column>,
     column_heights: HashMap<String, f64>,
     is_unsettled: bool,
+    gap: Option<Gap>,
     selected_columns: HashSet<String>,
     titling: Option<Titling>,
     lines: Vec<board::Line>,
@@ -498,6 +500,7 @@ impl Canvas {
             columns,
             column_heights: HashMap::new(),
             is_unsettled: true,
+            gap: None,
             selected_columns: HashSet::new(),
             titling: None,
             lines,
@@ -1114,7 +1117,7 @@ impl Canvas {
         for (card, shown) in cards.iter_mut().zip(&self.cards) {
             card.drawn_height = shown.drawn_height;
         }
-        stack(cards, columns);
+        stack(cards, columns, &HashSet::new(), None);
         *cards == *self.cards
     }
 
@@ -1426,7 +1429,9 @@ impl Canvas {
         for LineChange { from, to } in &changes.lines {
             self.show_line(from.as_ref(), to.as_ref());
         }
-        let shifts: Vec<_> = changes.cards.iter().map(Moved::shift).collect();
+        self.stack_cards();
+        let shifts = changes.cards.iter().map(Moved::shift);
+        let shifts: Vec<_> = shifts.filter(|shift| shift.from != shift.to).collect();
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let (columns, lines) = (changes.columns.clone(), changes.lines.clone());
         let work = move || board::change(&folder, &shifts, &columns, &lines);
@@ -1541,6 +1546,7 @@ impl Canvas {
     fn grabbed(&self) -> Grabbed {
         Grabbed {
             spots: self.selected_spots(),
+            lifted: HashSet::new(),
             columns: self.movable_columns(),
             lines: self.loose_lines(),
         }
@@ -2163,9 +2169,16 @@ impl Canvas {
     }
 
     fn grab(&mut self, index: usize, event: &MouseDownEvent) {
+        let mut grabbed = self.grabbed();
+        let lifted = self.liftable_cards();
+        for index in &lifted {
+            let card = &self.cards[*index];
+            grabbed.spots.push((*index, card.spot));
+            grabbed.lifted.insert(card.name.clone());
+        }
         let action = Action::Move {
             pressed: Pressed::Card(index),
-            grabbed: self.grabbed(),
+            grabbed,
         };
         self.start_drag(event, action);
     }
@@ -2248,6 +2261,7 @@ impl Canvas {
                 let dx = (cursor.x - drag.from.x).round();
                 let dy = (cursor.y - drag.from.y).round();
                 self.move_all(&grabbed.clone(), dx, dy);
+                self.gap = self.find_gap(cursor);
             }
             Action::ResizeColumn(before) => {
                 let before = before.clone();
@@ -2322,6 +2336,7 @@ impl Canvas {
         let Some(drag) = self.drag.take() else {
             return;
         };
+        let gap = self.gap.take();
         self.release(cx);
         cx.notify();
         let (pressed, grabbed) = match drag.action {
@@ -2371,7 +2386,11 @@ impl Canvas {
             }
             return;
         }
-        self.save_all(grabbed, window, cx);
+        if gap.is_some() || !grabbed.lifted.is_empty() {
+            self.drop_cards(grabbed, gap, window, cx);
+        } else {
+            self.save_all(grabbed, window, cx);
+        }
     }
 
     fn move_all(&mut self, grabbed: &Grabbed, dx: f64, dy: f64) {
@@ -3085,7 +3104,7 @@ fn arrange(
 ) -> Vec<Placed> {
     let has_spot: Vec<_> = cards.iter().map(|card| card.position.is_some()).collect();
     let mut cards: Vec<_> = cards.into_iter().map(Placed::new).collect();
-    let heights = stack(&mut cards, columns);
+    let heights = stack(&mut cards, columns, &HashSet::new(), None);
     let columns = columns.iter().map(|column| area_of(column, &heights));
     let (mut taken, mut loose) = (columns.collect::<Vec<_>>(), Vec::new());
     for (card, has_spot) in cards.iter_mut().zip(has_spot) {
