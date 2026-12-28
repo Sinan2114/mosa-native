@@ -355,6 +355,8 @@ impl SearchPanel {
     ) -> impl IntoElement + use<> {
         draw_hit(row_id(&row), hit, is_chosen, self.tags.read(cx), cx)
             .test_support()
+            .role(Role::ListBoxOption)
+            .aria_selected(is_chosen)
             .on_click(cx.listener(move |this, _, _, cx| this.pick(row.clone(), cx)))
             .children(self.follow(is_chosen))
     }
@@ -656,9 +658,7 @@ pub fn draw_hit(
     });
     div()
         .id(id)
-        .role(Role::ListBoxOption)
         .aria_label(hit.label.text.clone())
-        .aria_selected(is_chosen)
         .relative()
         .flex()
         .gap(px(10.))

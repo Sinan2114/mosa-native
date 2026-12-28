@@ -206,6 +206,7 @@ impl TagPanel {
             cx,
         )
         .test_support()
+        .role(Role::Button)
         .tab_index(0)
         .border_1()
         .border_color(transparent_black())
