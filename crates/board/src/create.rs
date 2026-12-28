@@ -6,6 +6,8 @@ use std::path::Path;
 
 use serde_json::json;
 
+use crate::references::follow;
+use crate::trash::board_dir;
 use crate::{
     Board, Card, Content, Error, IGNORED, Layout, Style, link, normalized, read_content, replace,
     temporary_beside, write_color,
@@ -175,11 +177,21 @@ fn add_file(
     })
 }
 
-pub fn rename_board(dir: &Path, from: &str, to: &str) -> Result<String, Error> {
+#[derive(Clone, Debug, PartialEq)]
+pub struct Renamed {
+    pub name: String,
+    pub left: Vec<String>,
+}
+
+pub fn rename_board(root: &Path, path: &[String], from: &str, to: &str) -> Result<Renamed, Error> {
+    let dir = &board_dir(root, path);
     let name = clean_name(to).ok_or(Error::BadName)?;
     let old = normalized(from);
     if name == old {
-        return Ok(from.into());
+        return Ok(Renamed {
+            name: from.into(),
+            left: Vec::new(),
+        });
     }
     let mut layout = Layout::read(dir)?;
     let mut taken = names_in(dir)?;
@@ -193,7 +205,12 @@ pub fn rename_board(dir: &Path, from: &str, to: &str) -> Result<String, Error> {
     layout.write(dir).inspect_err(|_| {
         let _ = replace(&after, &before);
     })?;
-    Ok(name)
+    let at = |name: &str| {
+        let names = path.iter().map(String::as_str).chain([name]);
+        names.map(normalized).collect::<Vec<_>>()
+    };
+    let left = follow(root, &at(&old), &at(&name), true);
+    Ok(Renamed { name, left })
 }
 
 fn names_in(dir: &Path) -> io::Result<HashSet<String>> {

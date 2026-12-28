@@ -6,6 +6,7 @@ mod file;
 mod image;
 mod line;
 mod link;
+mod references;
 mod style;
 mod trash;
 
@@ -29,8 +30,8 @@ use column::Names;
 pub use column::{Column, ColumnChange};
 pub use cover::{Cover, CoverFile, change_cover, is_cover, load_cover, read_cover};
 pub use create::{
-    clean_name, copy_file, create_board, create_heading, create_link, create_note, create_swatch,
-    rename_board, save_image,
+    Renamed, clean_name, copy_file, create_board, create_heading, create_link, create_note,
+    create_swatch, rename_board, save_image,
 };
 pub use edit::{Crop, Edit};
 pub use file::{File, is_audio};

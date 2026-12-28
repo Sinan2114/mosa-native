@@ -48,7 +48,7 @@ pub struct Removed {
     after: Layout,
 }
 
-struct Entry {
+pub(crate) struct Entry {
     id: String,
     name: String,
     path: Vec<String>,
@@ -71,16 +71,20 @@ impl Entry {
         is_safe.then_some(entry)
     }
 
+    pub(crate) fn at(&self) -> Vec<String> {
+        [&self.path[..], std::slice::from_ref(&self.name)].concat()
+    }
+
     fn holder(&self, root: &Path) -> PathBuf {
         root.join(TRASH).join(&self.id)
     }
 
-    fn file(&self, root: &Path) -> PathBuf {
+    pub(crate) fn file(&self, root: &Path) -> PathBuf {
         self.holder(root).join(&self.name)
     }
 }
 
-fn is_plain(name: &str) -> bool {
+pub(crate) fn is_plain(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     matches!(parts.next(), Some(Component::Normal(part)) if part == name)
         && parts.next().is_none()
@@ -106,6 +110,31 @@ fn write_index(root: &Path, entries: &[Value]) -> Result<(), Error> {
     Ok(write_file(&root.join(TRASH).join(INDEX), &bytes)?)
 }
 
+pub(crate) fn read_entries(root: &Path) -> Vec<Entry> {
+    let entries = read_index(root).unwrap_or_default();
+    entries.iter().filter_map(Entry::new).collect()
+}
+
+pub(crate) fn move_entries(
+    root: &Path,
+    follow: impl Fn(&[String]) -> Option<Vec<String>>,
+) -> Result<(), Error> {
+    let mut entries = read_index(root)?;
+    let mut has_moved = false;
+    for value in &mut entries {
+        if let Some(entry) = Entry::new(value)
+            && let Some(path) = follow(&entry.path)
+        {
+            value["path"] = path.into();
+            has_moved = true;
+        }
+    }
+    if has_moved {
+        write_index(root, &entries)?;
+    }
+    Ok(())
+}
+
 fn has_id(value: &Value, id: &str) -> bool {
     value.get("id").and_then(Value::as_str) == Some(id)
 }
@@ -118,7 +147,7 @@ fn find(entries: &[Value], id: &str) -> Result<(Entry, Value), Error> {
         .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound).into())
 }
 
-fn board_dir(root: &Path, path: &[String]) -> PathBuf {
+pub(crate) fn board_dir(root: &Path, path: &[String]) -> PathBuf {
     let mut dir = root.to_path_buf();
     dir.extend(path);
     dir

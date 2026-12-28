@@ -866,6 +866,8 @@ version = "0.1.0"
 dependencies = [
  "image",
  "jiff 1.1.1",
+ "percent-encoding",
+ "regex",
  "serde_json",
  "tempfile",
  "unicode-normalization",

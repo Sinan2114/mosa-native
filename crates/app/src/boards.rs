@@ -990,6 +990,15 @@ pub fn read_patiently(folder: PathBuf, cx: &App) -> Task<Result<Contents, Error>
     })
 }
 
+pub fn describe_left(left: &[String]) -> Option<String> {
+    let (first, others) = left.split_first()?;
+    let more = match others.len() {
+        0 => String::new(),
+        count => format!(" and {count} more"),
+    };
+    Some(format!("Couldn't correct the links in {first}{more}"))
+}
+
 pub fn is_missing(error: &Error) -> bool {
     matches!(error, Error::Io(error) if error.kind() == ErrorKind::NotFound)
 }

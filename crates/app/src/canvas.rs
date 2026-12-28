@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use board::{
     Board, Card, Column, ColumnChange, Content, Contents, Cover, CoverFile, Edit, Error, Height,
-    Image, LineChange, Link, Move, Place, Removed, Style, Trashed,
+    Image, LineChange, Link, Move, Place, Removed, Renamed, Style, Trashed,
 };
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::ActiveTheme;
@@ -27,7 +27,7 @@ use self::lines::{Labeling, LineDrag, Target};
 use self::link_form::LinkForm;
 use self::player::{Players, Slider};
 use self::previews::Previews;
-use crate::boards::is_missing;
+use crate::boards::{describe_left, is_missing};
 use crate::editor::Editor;
 use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, free_spot, reading_order};
@@ -1277,6 +1277,14 @@ impl Canvas {
         self.folder = folder.into();
     }
 
+    fn path(&self) -> Vec<String> {
+        let inside = self.folder.strip_prefix(&self.root);
+        let names = inside.unwrap_or(&self.folder).iter();
+        names
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect()
+    }
+
     fn file(&self, index: usize) -> File {
         File {
             folder: self.folder.clone(),
@@ -1759,11 +1767,7 @@ impl Canvas {
             cards.push(index.map(|index| self.cards.remove(index)));
         }
         let (root, folder, this) = (self.root.clone(), self.folder.clone(), cx.weak_entity());
-        let inside = folder.strip_prefix(&root).unwrap_or(&folder);
-        let path: Vec<_> = inside
-            .iter()
-            .map(|name| name.to_string_lossy().into_owned())
-            .collect();
+        let path = self.path();
         let changes = lines.clone();
         let mut board = root.clone();
         board.extend(&path);
@@ -1979,12 +1983,12 @@ impl Canvas {
         if let Some(card) = self.cards.iter_mut().find(|card| card.name == from) {
             card.text = typed.clone();
         }
-        let (folder, this) = (self.folder.clone(), cx.weak_entity());
+        let (root, path, this) = (self.root.clone(), self.path(), cx.weak_entity());
         let work = {
             let (from, typed) = (from.clone(), typed.clone());
-            move || board::rename_board(&folder, &from, &typed)
+            move || board::rename_board(&root, &path, &from, &typed)
         };
-        let done = move |renamed: Result<String, Error>, window: &mut Window, cx: &mut App| {
+        let done = move |renamed: Result<Renamed, Error>, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
                 let name = this.renamed(&from, &typed, renamed, cx);
                 if let Some(way) = way
@@ -2008,11 +2012,16 @@ impl Canvas {
         &mut self,
         from: &str,
         typed: &str,
-        result: Result<String, Error>,
+        result: Result<Renamed, Error>,
         cx: &mut Context<Self>,
     ) -> String {
         let name = match result {
-            Ok(name) => name,
+            Ok(Renamed { name, left }) => {
+                if let Some(problem) = describe_left(&left) {
+                    self.warn(problem, cx);
+                }
+                name
+            }
             Err(error) => {
                 self.warn(format!("Couldn't rename to \"{typed}\": {error}"), cx);
                 from.into()
