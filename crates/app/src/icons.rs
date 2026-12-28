@@ -64,6 +64,7 @@ gpui_kit::assets::icon_assets!(
         Link2,
         Lock,
         LockOpen,
+        MessageSquare,
         Minus,
         PanelTop,
         Repeat,

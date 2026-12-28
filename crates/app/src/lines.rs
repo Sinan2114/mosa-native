@@ -12,7 +12,7 @@ const BADGE_STEP: f64 = 0.5;
 pub struct Shape {
     pub center: Spot,
     pub wall: Option<Area>,
-    pub badge: Option<Badge>,
+    pub badges: [Option<Badge>; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,7 +60,7 @@ impl Shape {
         Self {
             center,
             wall: None,
-            badge: None,
+            badges: [None; 2],
         }
     }
 }
@@ -170,7 +170,8 @@ impl Curve {
 
     fn clear(&self, shape: &Shape) -> f64 {
         let start = self.exit(shape);
-        let (Some(wall), Some(badge)) = (shape.wall, &shape.badge) else {
+        let badges = || shape.badges.iter().flatten();
+        let Some(wall) = shape.wall.filter(|_| badges().next().is_some()) else {
             return start;
         };
         let (mut clear, mut share) = (start, start);
@@ -189,7 +190,7 @@ impl Curve {
                 y: (to.y - from.y) / speed,
             };
             share += BADGE_STEP / (2.0 * speed);
-            if badge.is_under(tip, along) {
+            if badges().any(|badge| badge.is_under(tip, along)) {
                 clear = share;
             }
         }
@@ -365,7 +366,7 @@ mod tests {
                 w: 100.0 + 2.0 * gap,
                 h: 40.0 + 2.0 * gap,
             }),
-            badge: None,
+            badges: [None; 2],
         }
     }
 
@@ -407,10 +408,15 @@ mod tests {
                 width: 10.0,
             },
         ] {
-            card.badge = Some(Badge { area, tip });
+            let badge = Badge { area, tip };
+            let other = Badge {
+                area: Area { y: -200.0, ..area },
+                tip,
+            };
+            card.badges = [Some(other), Some(badge)];
             let down = Shape::point(spot(-164.0, 72.0));
             let path = Path::new(&card, &down, None);
-            assert!(!card.badge.unwrap().is_near(path.shown.start));
+            assert!(!badge.is_near(path.shown.start));
             assert!(path.shown.start.distance(spot(-50.0, 22.0)) < 30.0);
             near(path.shown.end, down.center);
             let back = Path::new(&down, &card, None);

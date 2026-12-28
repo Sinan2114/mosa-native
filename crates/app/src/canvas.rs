@@ -1,5 +1,6 @@
 mod caption;
 mod columns;
+mod comments;
 mod files;
 mod lines;
 mod link_form;
@@ -2880,6 +2881,12 @@ impl Canvas {
                 &card.place.tags,
                 cx,
             ))
+            .children(self.render_bubble(
+                search::Place::Card(card.name.clone()),
+                card.comment_bubble(),
+                card.place.comment.as_ref(),
+                cx,
+            ))
             .child(measure.absolute().size_full())
             .absolute()
             .left(px(at.x as f32))
@@ -3496,6 +3503,8 @@ impl Canvas {
         let at = self.view.to_screen(card.spot);
         let (x, y) = if card.look.is_some() {
             (72., 40.)
+        } else if card.place.comment.is_some() {
+            (30., 10.)
         } else {
             (10., 10.)
         };

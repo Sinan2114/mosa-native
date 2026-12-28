@@ -8,6 +8,7 @@ use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::comments::column_bubble;
 use super::tags::column_badge;
 use super::{
     Action, CLICK_DISTANCE, Canvas, DOUBLE_CLICK_WAIT, Drag, EDGE, GRIP, GRIP_SIZE, Grabbed,
@@ -704,6 +705,12 @@ impl Canvas {
                 Place::Column(column.id.clone()),
                 column_badge(area.h, &column.tags),
                 &column.tags,
+                cx,
+            ))
+            .children(self.render_bubble(
+                Place::Column(column.id.clone()),
+                column_bubble(column),
+                column.comment.as_ref(),
                 cx,
             ))
             .on_mouse_down(

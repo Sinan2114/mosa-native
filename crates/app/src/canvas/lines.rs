@@ -6,6 +6,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::comments::column_bubble;
 use super::tags::column_badge;
 use super::{
     Action, BOARD_TILE, CARET_WIDTH, CLICK_DISTANCE, Canvas, Grabbed, LINE_HALF, Layer, Placed,
@@ -203,7 +204,8 @@ impl Placed {
 
     fn shape(&self, tip: Tip) -> Shape {
         let area = self.drawn_or_guessed_area();
-        let badge = badge_at(self.spot, self.tag_badge(), tip);
+        let badges = [self.tag_badge(), self.comment_bubble()];
+        let badges = badges.map(|badge| badge_at(self.spot, badge, tip));
         let Area { x, y, w, h } = area;
         if self.look.is_none() || self.slot.is_some() {
             let center = Spot {
@@ -213,7 +215,7 @@ impl Placed {
             return Shape {
                 center,
                 wall: Some(area),
-                badge,
+                badges,
             };
         }
         let (left, top) = (x + (w - BOARD_TILE) / 2.0, y + BOARD_PADDING);
@@ -228,7 +230,7 @@ impl Placed {
                 w: BOARD_TILE + 2.0 * BOARD_GAP,
                 h: h - 2.0 * BOARD_PADDING + 2.0 * BOARD_GAP,
             }),
-            badge,
+            badges,
         }
     }
 }
@@ -256,11 +258,12 @@ impl Canvas {
                     x: area.x,
                     y: area.y,
                 };
-                let badge = (!column.tags.is_empty()).then(|| column_badge(area.h, &column.tags));
+                let tags = (!column.tags.is_empty()).then(|| column_badge(area.h, &column.tags));
+                let badges = [tags, column_bubble(column)];
                 Shape {
                     center: Spot { x, y },
                     wall: Some(area),
-                    badge: badge_at(corner, badge, tip),
+                    badges: badges.map(|badge| badge_at(corner, badge, tip)),
                 }
             }
             End::ColumnPin { column, x, y } => {

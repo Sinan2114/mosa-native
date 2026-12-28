@@ -15,11 +15,11 @@ use crate::theme::palette;
 
 type Edited = (TagChange, Vec<String>);
 
-const SIZE: f64 = 24.0;
-const OUT: f64 = 10.0;
+pub(super) const SIZE: f64 = 24.0;
+pub(super) const OUT: f64 = 10.0;
 const PLAIN_WIDTH: f64 = 30.0;
 const DIGIT_WIDTH: f64 = 7.8;
-const NAMES_DELAY: Duration = Duration::from_millis(100);
+const HOVER_DELAY: Duration = Duration::from_millis(100);
 
 fn badge(x: f64, y: f64, count: usize) -> Area {
     let digits = count.to_string().len() as f64;
@@ -242,6 +242,35 @@ impl Canvas {
         cx.notify();
     }
 
+    pub(super) fn badge_box(
+        &self,
+        id: &'static str,
+        label: String,
+        area: Area,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let scaled = |length: f64| px((length * self.view.zoom) as f32);
+        let shadow = BoxShadow::new(px(0.), scaled(1.0), palette(cx).tool_shadow);
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .absolute()
+            .left(scaled(area.x))
+            .top(scaled(area.y))
+            .w(scaled(area.w))
+            .h(scaled(area.h))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(cx.theme().background)
+            .shadow(vec![shadow.blur_radius(scaled(3.0))])
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .tooltip_show_delay(HOVER_DELAY)
+    }
+
     pub(super) fn render_badge(
         &self,
         place: Place,
@@ -254,36 +283,19 @@ impl Canvas {
         }
         let scaled = |length: f64| px((length * self.view.zoom) as f32);
         let muted = cx.theme().muted_foreground;
-        let shadow = BoxShadow::new(px(0.), scaled(1.0), palette(cx).tool_shadow);
+        let label = format!("Tags: {}", names.join(", "));
         let (tags, shown) = (self.tags.clone(), names.to_vec());
         Some(
-            div()
-                .id("tags")
+            self.badge_box("tags", label, area, cx)
                 .test_support()
-                .role(Role::Button)
-                .aria_label(format!("Tags: {}", names.join(", ")))
-                .absolute()
-                .left(scaled(area.x))
-                .top(scaled(area.y))
-                .w(scaled(area.w))
-                .h(scaled(area.h))
-                .flex()
-                .items_center()
-                .justify_center()
                 .gap(scaled(4.0))
-                .rounded_full()
-                .bg(cx.theme().background)
-                .shadow(vec![shadow.blur_radius(scaled(3.0))])
                 .text_color(muted)
                 .text_size(scaled(12.0))
                 .line_height(scaled(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.press_badge(&place, window, cx);
                 }))
-                .tooltip_show_delay(NAMES_DELAY)
                 .tooltip(move |_, cx| {
                     let (names, tags) = (shown.clone(), tags.clone());
                     cx.new(|_| TagNames { names, tags }).into()
