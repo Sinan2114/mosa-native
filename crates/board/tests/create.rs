@@ -114,3 +114,18 @@ fn a_bad_or_taken_name_changes_nothing() {
     ));
     assert!(dir.path().join("Menu").exists() && !dir.path().join("board.json").exists());
 }
+
+#[test]
+fn my_version_is_kept_beside_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+    fs::write(dir.path().join("Plan.md"), "theirs").unwrap();
+    let keep = |text| board::keep_my_version(dir.path(), "Plan.md", text).unwrap();
+
+    assert_eq!(keep("mine").as_deref(), Some("Plan (my version).md"));
+    assert_eq!(keep("later").as_deref(), Some("Plan (my version) 2.md"));
+    assert_eq!(keep("theirs"), None);
+    assert_eq!(read("Plan.md"), "theirs");
+    assert_eq!(read("Plan (my version).md"), "mine");
+    assert_eq!(read("Plan (my version) 2.md"), "later");
+}
