@@ -195,6 +195,11 @@ impl Boards {
 
     fn show(&mut self, path: Vec<String>, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
+        if let Page::Board(old) = &self.page
+            && !matches!(&page, Page::Board(new) if new == old)
+        {
+            old.update(cx, |canvas, _| canvas.silence());
+        }
         if self.path != path {
             self.trash = None;
             if let Page::Board(canvas) = &page {

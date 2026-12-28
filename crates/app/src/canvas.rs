@@ -1,6 +1,7 @@
 mod columns;
 mod files;
 mod lines;
+mod player;
 mod previews;
 
 use std::collections::{HashMap, HashSet};
@@ -22,6 +23,7 @@ use gpui_kit::*;
 use self::columns::{Gap, Layer, Slot, Titling, area_of, stack};
 use self::files::{FILE_HEIGHT, draw_file, draw_link, guessed_link_height, paper_box};
 use self::lines::{Labeling, LineDrag, Target};
+use self::player::{Players, Slider};
 use self::previews::Previews;
 use crate::boards::is_missing;
 use crate::editor::Editor;
@@ -208,7 +210,12 @@ impl Placed {
             (self.width, self.height) = (slot.width, height);
             return;
         }
-        let own_width = self.place.width.unwrap_or(CARD_WIDTH);
+        let usual_width = if self.is_audio() {
+            player::WIDTH
+        } else {
+            CARD_WIDTH
+        };
+        let own_width = self.place.width.unwrap_or(usual_width);
         (self.width, self.height) = match self.style() {
             _ if self.look.is_some() => (BOARD_WIDTH, Some(BOARD_HEIGHT)),
             Some(Style::Swatch) => (SWATCH_WIDTH, None),
@@ -253,6 +260,10 @@ impl Placed {
         !self.is_heading() && !self.is_swatch()
     }
 
+    fn is_audio(&self) -> bool {
+        self.file.is_some() && board::is_audio(&self.name)
+    }
+
     fn paper(&self) -> Option<Paper> {
         let color = self.place.color.filter(|_| self.takes_color());
         color.map(Paper::new)
@@ -290,6 +301,9 @@ impl Placed {
     fn guessed_height(&self) -> f64 {
         if self.is_swatch() {
             return SWATCH_COLOR + SWATCH_NAME;
+        }
+        if self.is_audio() {
+            return player::HEIGHT;
         }
         if self.file.is_some() {
             return FILE_HEIGHT;
@@ -420,6 +434,7 @@ enum Action {
     },
     Line(LineDrag),
     ResizeColumn(Column),
+    Slide(String, Slider),
     Resize {
         index: usize,
         side: Side,
@@ -502,6 +517,7 @@ pub struct Canvas {
     saver: Entity<Saver>,
     images: Entity<Images>,
     previews: Previews,
+    players: Players,
     history: History,
 }
 
@@ -563,6 +579,7 @@ impl Canvas {
             saver,
             images,
             previews: Previews::default(),
+            players: Players::default(),
             history: History::default(),
         }
     }
@@ -620,7 +637,7 @@ impl Canvas {
     }
 
     pub fn is_settled(&self) -> bool {
-        !self.is_unsettled && self.previews.is_settled()
+        !self.is_unsettled && self.previews.is_settled() && self.players.is_settled()
     }
 
     pub fn look_from(&mut self, view: View, cx: &mut Context<Self>) {
@@ -1171,9 +1188,13 @@ impl Canvas {
         let mut held: Vec<_> = match self.drag.as_ref().map(|drag| &drag.action) {
             Some(Action::Move { grabbed, .. }) => grabbed.spots.iter().map(|(i, _)| *i).collect(),
             Some(Action::Resize { index, .. }) => vec![*index],
-            Some(Action::Line(_) | Action::ResizeColumn(_) | Action::Select { .. }) | None => {
-                Vec::new()
-            }
+            Some(
+                Action::Line(_)
+                | Action::ResizeColumn(_)
+                | Action::Select { .. }
+                | Action::Slide(..),
+            )
+            | None => Vec::new(),
         };
         held.extend(self.editing.as_ref().map(|editing| editing.index));
         held.extend(self.naming.as_ref().map(|naming| naming.index));
@@ -1200,7 +1221,13 @@ impl Canvas {
                 spots.for_each(|(index, _)| follow(index));
             }
             Some(Action::Resize { index, .. }) => follow(index),
-            Some(Action::Line(_) | Action::ResizeColumn(_) | Action::Select { .. }) | None => {}
+            Some(
+                Action::Line(_)
+                | Action::ResizeColumn(_)
+                | Action::Select { .. }
+                | Action::Slide(..),
+            )
+            | None => {}
         }
         if let Some(editing) = &mut self.editing {
             follow(&mut editing.index);
@@ -1702,6 +1729,7 @@ impl Canvas {
         let mut cards = Vec::new();
         for name in &names {
             self.selected.remove(name);
+            self.players.forget(name);
             let index = self.index_of(name);
             self.forget_card(name);
             cards.push(index.map(|index| self.cards.remove(index)));
@@ -2365,6 +2393,10 @@ impl Canvas {
                 let before = before.clone();
                 self.widen_column(&before, cursor.x - drag.from.x);
             }
+            Action::Slide(name, slider) => {
+                let (name, slider, at) = (name.clone(), *slider, drag.cursor);
+                self.follow_slider(&name, slider, at);
+            }
             Action::Line(line) => {
                 let (line, tip) = (line.clone(), line.tip(cursor, drag.from));
                 self.pull_line(&line, tip);
@@ -2395,7 +2427,12 @@ impl Canvas {
                 }
                 if *side != Side::Bottom {
                     let by = cursor.x - drag.from.x;
-                    card.width = resized(*width, by, MIN_WIDTH).unwrap_or(*width);
+                    let min = if card.is_audio() {
+                        player::MIN_WIDTH
+                    } else {
+                        MIN_WIDTH
+                    };
+                    card.width = resized(*width, by, min).unwrap_or(*width);
                 }
                 if *side != Side::Right {
                     let by = cursor.y - drag.from.y;
@@ -2444,6 +2481,7 @@ impl Canvas {
                 self.put_back(columns.into(), None, window, cx);
                 return;
             }
+            Action::Slide(name, _) => return self.drop_slider(&name, cx),
             Action::Line(line) => {
                 self.hold = None;
                 if drag.is_moving {
@@ -2646,6 +2684,11 @@ impl Canvas {
                 card_box(card, editor, zoom, cx).relative().children(ring)
             }
             None => match &card.link {
+                _ if let Some(file) = &card.file
+                    && self.is_player(card) =>
+                {
+                    self.render_player(card, file, cx)
+                }
                 Some(link) => draw_link(card, link, self.preview_picture(card, cx), zoom, cx),
                 None => card_box(card, editor, zoom, cx),
             }
@@ -3293,6 +3336,7 @@ impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.stack_cards();
         self.check_links(cx);
+        self.read_tracks(cx);
         let plays = window.is_window_active();
         let wants = self.wanted_images(window.scale_factor().into());
         self.images

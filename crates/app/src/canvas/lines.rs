@@ -89,7 +89,10 @@ impl Action {
         match self {
             Action::Line(_) => true,
             Action::Move { pressed, grabbed } => is_line(pressed) || !grabbed.lifted.is_empty(),
-            Action::Resize { .. } | Action::ResizeColumn(_) | Action::Select { .. } => false,
+            Action::Resize { .. }
+            | Action::ResizeColumn(_)
+            | Action::Select { .. }
+            | Action::Slide(..) => false,
         }
     }
 }

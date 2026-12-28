@@ -203,7 +203,7 @@ pub(super) fn size_label(bytes: u64) -> String {
     format!("{size} {}", UNITS[unit])
 }
 
-fn about(name: &str, file: &File) -> String {
+pub(super) fn about(name: &str, file: &File) -> String {
     let size = size_label(file.size);
     match extension(name) {
         Some(extension) => format!("{} · {size}", extension.to_uppercase()),
@@ -225,7 +225,7 @@ pub(super) fn paper_box(card: &Placed, zoom: f64, cx: &App) -> Div {
         .when_some(paper, |paper_box, paper| paper_box.text_color(paper.ink))
 }
 
-fn inks(card: &Placed, cx: &App) -> (Hsla, Hsla) {
+pub(super) fn inks(card: &Placed, cx: &App) -> (Hsla, Hsla) {
     match card.paper() {
         Some(paper) => (paper.ink.opacity(0.85), paper.ink.opacity(0.7)),
         None => (cx.theme().muted_foreground, palette(cx).subtle),
