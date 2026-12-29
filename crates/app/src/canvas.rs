@@ -4206,6 +4206,28 @@ mod tests {
             paste(table, html, &["secondary-v"]),
             "|a|b|\n|-|-|\n|c|dplain|"
         );
+        let (title, item) = ("<h2>T <i>x</i></h2>", "<ul><li>one <b>b</b></li></ul>");
+        let seen = [
+            paste("one ", title, &["secondary-v"]),
+            paste("one ", item, &["secondary-v"]),
+            paste("- one", item, &["secondary-v"]),
+            paste("- one", item, &["enter", "secondary-v"]),
+            paste("- one", html, &["enter", "secondary-v"]),
+            paste("", title, &["secondary-v"]),
+            paste(table, title, &["secondary-v"]),
+            paste(table, item, &["secondary-v"]),
+        ];
+        let wanted = [
+            "one T *x*",
+            "one one **b**",
+            "- oneone **b**",
+            "- one\n- one **b**",
+            "- one\n- x **bold** [link](https://a.com)\n\n  - one",
+            "## T *x*",
+            "|a|b|\n|-|-|\n|c|dT *x*|",
+            "|a|b|\n|-|-|\n|c|done **b**|",
+        ];
+        assert_eq!(seen, wanted);
     }
 
     #[gpui_kit::test]

@@ -407,7 +407,7 @@ impl Editor {
             .and_then(|html| note::from_html(&html))
             .filter(|written| !is_cell || !written.contains(['\n', '|']));
         match written {
-            Some(written) => self.change(|edit| edit.insert(&written), window, cx),
+            Some(written) => self.change(|edit| edit.paste(&written), window, cx),
             None => self.paste_plain(window, cx),
         }
     }
