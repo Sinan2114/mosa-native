@@ -1356,6 +1356,24 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn cards_land_on_the_dots_and_a_line_keeps_them_apart(cx: &mut TestAppContext) {
+        let layout = BOARD.replace(r#""A.md", "x": 0, "y": 0"#, r#""A.md", "x": 3, "y": 4"#);
+        let (dir, canvas, cx) = open(&layout, cx);
+        let spots = |cx: &mut VisualTestContext| {
+            check(&dir, &canvas, cx);
+            let cards = saved(&dir).cards;
+            [0, 1].map(|index: usize| cards[index].position.unwrap())
+        };
+        drag((300., 52.), (312., 90.), cx);
+        assert_eq!(spots(cx), [(13.0, 44.0), (410.0, 40.0)]);
+        drag((100., 400.), (117., 396.), cx);
+        let ends = saved(&dir).lines[1].ends().map(|end| end.clone());
+        assert_eq!(ends, [20.0, 220.0].map(|x| End::Loose { x, y: 400.0 }));
+        drag((40., 100.), (42., 104.), cx);
+        assert_eq!(spots(cx), [(20.0, 50.0), (410.0, 40.0)]);
+    }
+
+    #[gpui_kit::test]
     fn a_line_follows_its_card_while_it_is_dragged(cx: &mut TestAppContext) {
         let (_dir, canvas, cx) = open(BOARD, cx);
         let start = |cx: &mut VisualTestContext| {

@@ -1721,6 +1721,7 @@ mod tests {
 
     use super::*;
     use crate::geometry::{Spot, View};
+    use crate::grid::snap;
     use crate::theme::{self, Choice};
 
     fn copy(from: &Path, to: &Path) {
@@ -2069,9 +2070,9 @@ mod tests {
     fn a_move_survives_leaving_at_once(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         let before = spot(&boards, "Welcome.md", cx);
-        let moved = (before.0 + 60.0, before.1 + 25.0);
+        let moved = (before.0 + 50.0, before.1 + 50.0);
         for _ in 0..5 {
-            drag(&boards, "Welcome.md", (12., 5.), cx);
+            drag(&boards, "Welcome.md", (12., 8.), cx);
         }
         double_click(&boards, "Menu", cx);
         for _ in 0..3 {
@@ -3012,7 +3013,7 @@ mod tests {
         settle(cx);
         assert_eq!(
             spot(&boards, "Note.md", cx),
-            (expected.0 + 10., expected.1 + 5.)
+            (snap(expected.0 + 10.), snap(expected.1 + 5.))
         );
         assert_eq!(shown(&boards, cx).1.len(), before.1.len() + 1);
     }

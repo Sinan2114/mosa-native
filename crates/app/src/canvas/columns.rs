@@ -15,6 +15,7 @@ use super::{
     MIN_GRIP, Placed, Pressed, SELECTION_WIDTH, adds_to_selection, count_label, tray,
 };
 use crate::geometry::{Area, Spot, reading_order};
+use crate::grid::snap;
 use crate::history::{Changes, Moved, Seat};
 use crate::theme::{HEADING_FONT, Paper, palette};
 
@@ -473,6 +474,14 @@ impl Canvas {
             let at = at.moved(dx, dy);
             if let Some(column) = self.columns.iter_mut().find(|it| it.id == before.id) {
                 (column.x, column.y) = (at.x, at.y);
+            }
+        }
+    }
+
+    pub(super) fn snap_columns(&mut self, moved: &[Column]) {
+        for moved in moved {
+            if let Some(column) = self.columns.iter_mut().find(|it| it.id == moved.id) {
+                (column.x, column.y) = (snap(column.x), snap(column.y));
             }
         }
     }
@@ -1033,12 +1042,12 @@ mod tests {
         let (dir, canvas, cx) = open(BOARD, cx);
         click(100.0, 200.0, cx);
         keys("secondary-a", cx);
-        drag((400.0, 20.0), (410.0, 25.0), cx);
-        assert_eq!(area(&canvas, "A.md", cx)[..2], [10.0, 5.0]);
-        assert_eq!(area(&canvas, "B.md", cx)[..2], [318.0, 83.0]);
-        assert_eq!(frame(&canvas, "2", cx)[..2], [710.0, 5.0]);
+        drag((400.0, 20.0), (412.0, 28.0), cx);
+        assert_eq!(area(&canvas, "A.md", cx)[..2], [10.0, 10.0]);
+        assert_eq!(area(&canvas, "B.md", cx)[..2], [318.0, 88.0]);
+        assert_eq!(frame(&canvas, "2", cx)[..2], [710.0, 10.0]);
         keys("left", cx);
-        assert_eq!(frame(&canvas, "2", cx)[..2], [705.0, 5.0]);
+        assert_eq!(frame(&canvas, "2", cx)[..2], [705.0, 10.0]);
         check(&dir, &canvas, cx);
         keys("secondary-z secondary-z", cx);
         assert_eq!(area(&canvas, "A.md", cx)[..2], [0.0, 0.0]);
@@ -1145,8 +1154,8 @@ mod tests {
 
         drag((750.0, 100.0), (150.0, 520.0), cx);
         assert_eq!(listed(&dir)[1], [""; 0]);
-        assert_eq!(area(&canvas, "A.md", cx), [108.0, 498.0, 200.0, 100.0]);
-        assert_eq!(layout(&dir)["cards"][0]["x"], 108);
+        assert_eq!(area(&canvas, "A.md", cx), [110.0, 500.0, 200.0, 100.0]);
+        assert_eq!(layout(&dir)["cards"][0]["x"], 110);
         check(&dir, &canvas, cx);
 
         keys("secondary-z secondary-z secondary-z", cx);

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
 
-use crate::geometry::View;
+use crate::geometry::{Spot, View};
 use crate::theme::palette;
 
 const GAP: f64 = 10.0;
@@ -11,6 +11,17 @@ const RADIUS: f64 = 0.7;
 const FIRST_DOT: f64 = 5.7;
 const TILE_SIDE: f64 = 256.0;
 const SAMPLES: u32 = 8;
+
+pub fn snap(length: f64) -> f64 {
+    (length / GAP + 0.5).floor() * GAP
+}
+
+pub fn snap_spot(spot: Spot) -> Spot {
+    Spot {
+        x: snap(spot.x),
+        y: snap(spot.y),
+    }
+}
 
 #[derive(Default)]
 pub struct Grid {
