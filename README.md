@@ -99,7 +99,7 @@ On a board:
 | Wheel                            | Moves around the board                      |
 | `Ctrl` + wheel                   | Zooms at the cursor                         |
 | Drag a card                      | Moves it, or all the selected ones          |
-| Drag a tool from the left        | Creates a note, link, line, board or column |
+| Drag a tool from the left        | Creates a note, a table, a line, a board... |
 | Click a tool                     | Creates it in the middle of the view        |
 | Click the dots under Board       | Offers a color swatch and a heading         |
 | Click Upload                     | Chooses files from the computer             |
@@ -133,6 +133,7 @@ On a board:
 | Drag an end of a line            | Takes it to another card, column or spot    |
 | Click a selected line's label    | Edits it. `Shift` + `Enter` adds a line     |
 | Double click a note              | Edits its text                              |
+| Click a link in a note           | Opens it in the browser, or its board       |
 | Double click a swatch            | Changes its color                           |
 | Double click a board             | Opens it                                    |
 | Double click an image            | Shows it large                              |
@@ -170,6 +171,11 @@ While you edit a note, the tools at the left change its format too:
 | `Enter`, `Shift` + `Enter`       | New paragraph, new line                     |
 | `Ctrl` + `Z`                     | Undoes the last change of the text          |
 | Click **Text style**             | Offers the styles, colors and highlights    |
+| Click **Insert**                 | Adds a divider, or a link to another board  |
+| Click **Link**                   | Adds, changes or takes off a link           |
+| **Row**, **Column**, in a table  | Add one after the cell, or delete it        |
+| `Ctrl` + `V`                     | Pastes with the formats of the page         |
+| `Ctrl` + `Shift` + `V`           | Pastes only the text                        |
 
 On a large image:
 
