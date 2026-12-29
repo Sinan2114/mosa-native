@@ -43,6 +43,7 @@ use crate::viewer::{CloseViewer, EditShown, Viewer};
 use crate::watcher::{self, Change};
 use crate::windows;
 
+const PATH_HEIGHT: Pixels = px(44.);
 pub const HOME: &str = "Home";
 pub const CRUMB: f64 = 14.0;
 const DRAG_START: f64 = 3.0;
@@ -1487,7 +1488,7 @@ impl Boards {
             .on_click(|_, _, cx| windows::open_start(None, cx));
         div()
             .flex_none()
-            .h(px(44.))
+            .h(PATH_HEIGHT)
             .flex()
             .items_center()
             .gap_2()
@@ -1631,6 +1632,7 @@ impl Render for Boards {
                     self.open = None;
                 }
                 let bar = Bar {
+                    top: windows::TITLE_BAR + PATH_HEIGHT,
                     cards,
                     last_cards: self.card_tools.clone(),
                     hovered: self.hovered,
@@ -2731,6 +2733,32 @@ mod tests {
         assert!(notice.is_some());
         follow("./Menu", cx);
         assert_eq!(path(&boards, cx), "Menu");
+    }
+
+    #[gpui_kit::test]
+    fn the_tools_fit_in_a_short_window(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        for is_text in [false, true] {
+            if is_text {
+                cx.simulate_resize(size(px(1200.), px(1100.)));
+                double_click(&boards, "Guest list.md", cx);
+            }
+            let last = if is_text { "More options" } else { "Upload" };
+            let mut heights = Vec::new();
+            for height in [1100., 760., 700., 640., 560., 500.] {
+                cx.simulate_resize(size(px(1200.), px(height)));
+                slide(cx);
+                cx.update(|window, cx| {
+                    window.render_frame(cx);
+                    let (last, trash) = (window.find(last).bounds(), window.find("Trash").bounds());
+                    assert!(last.bottom() <= trash.top(), "{height} {last:?} {trash:?}");
+                    assert!(trash.bottom() <= px(height), "{height} {trash:?}");
+                    heights.push(trash.size.height);
+                });
+            }
+            assert!(heights.is_sorted_by(|a, b| a >= b));
+            assert_eq!(heights[0], px(67.));
+        }
     }
 
     #[gpui_kit::test]
