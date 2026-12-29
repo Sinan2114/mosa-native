@@ -40,6 +40,7 @@ use crate::boards::{describe_left, is_missing};
 use crate::editor::Editor;
 use crate::format_bar::TextEdit;
 use crate::geometry::{Area, Spot, View, reading_order};
+use crate::grid::{Grid, snap_spot};
 use crate::history::{Changes, Covered, Doomed, Dyed, Gone, History, Moved, Seat, Step, Way};
 use crate::icon_picker::Choice;
 use crate::icons::Glyph;
@@ -539,6 +540,7 @@ pub struct Canvas {
     hold: Option<Task<()>>,
     labeling: Option<Labeling>,
     view: View,
+    grid: Option<Grid>,
     bounds: Bounds<Pixels>,
     drag: Option<Drag>,
     editing: Option<Editing>,
@@ -608,6 +610,7 @@ impl Canvas {
             hold: None,
             labeling: None,
             view,
+            grid: Some(Grid::default()),
             bounds: Bounds::default(),
             drag: None,
             editing: None,
@@ -753,6 +756,10 @@ impl Canvas {
 
     pub fn is_settled(&self) -> bool {
         !self.is_unsettled && self.previews.is_settled() && self.players.is_settled()
+    }
+
+    pub fn hide_grid(&mut self) {
+        self.grid = None;
     }
 
     pub fn look_from(&mut self, view: View, cx: &mut Context<Self>) {
@@ -2761,6 +2768,15 @@ impl Canvas {
             }
             Action::Select { .. } => return,
         };
+        let stays_loose = !goes_to_tray && gap.is_none() && !grabbed.is_from_tray;
+        if drag.is_moving && stays_loose {
+            let cursor = self.view.to_canvas(self.on_canvas(drag.cursor));
+            let by = Spot {
+                x: cursor.x - drag.from.x,
+                y: cursor.y - drag.from.y,
+            };
+            self.snap_to_grid(&pressed, &grabbed, by);
+        }
         let leaves_tray = grabbed.is_from_tray && drag.is_moving;
         if leaves_tray && !self.bounds.contains(&drag.cursor) {
             return;
@@ -2772,7 +2788,7 @@ impl Canvas {
             && grabbed.lines.iter().all(|it| self.lines.contains(it));
         if is_still {
             match pressed {
-                _ if drag.adds => {}
+                _ if drag.adds || drag.is_moving => {}
                 Pressed::Card(index) => self.select_only(index),
                 Pressed::Column(id) => self.select_only_column(id),
                 Pressed::Line(id) => self.select_only_line(id),
@@ -2784,6 +2800,19 @@ impl Canvas {
         } else {
             self.save_all(grabbed, window, cx);
         }
+    }
+
+    fn snap_to_grid(&mut self, pressed: &Pressed, grabbed: &Grabbed, by: Spot) {
+        let by = snap_spot(by);
+        if matches!(pressed, Pressed::Line(_)) {
+            return self.move_all(grabbed, by.x, by.y);
+        }
+        for (index, _) in &grabbed.spots {
+            let card = &mut self.cards[*index];
+            card.spot = snap_spot(card.spot);
+        }
+        self.snap_columns(&grabbed.columns);
+        self.move_lines(&grabbed.lines, by.x, by.y);
     }
 
     fn move_all(&mut self, grabbed: &Grabbed, dx: f64, dy: f64) {
@@ -3670,7 +3699,15 @@ impl Render for Canvas {
                         this.update(cx, |this, cx| this.measured(bounds, window, cx));
                         window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     },
-                    move |_, over, window, _| Self::listen_to_mouse(&listening, over, window),
+                    move |bounds, over, window, cx| {
+                        listening.update(cx, |this, cx| {
+                            let view = this.view;
+                            if let Some(grid) = &mut this.grid {
+                                grid.paint(bounds, view, window, cx);
+                            }
+                        });
+                        Self::listen_to_mouse(&listening, over, window);
+                    },
                 )
                 .absolute()
                 .size_full(),
@@ -4526,12 +4563,12 @@ mod tests {
         let (canvas, cx) = open(cx);
         let mut from = point(px(150.), px(70.));
         for step in 1..=5 {
-            let to = from + point(px(31.), px(17.));
+            let to = from + point(px(31.), px(22.));
             cx.update(|window, cx| window.drag(from, to, cx));
             let moved = f64::from(step);
             assert_eq!(
                 spot(&canvas, 1, cx),
-                (100.0 + 31.0 * moved, 20.0 + 17.0 * moved)
+                (100.0 + 30.0 * moved, 20.0 + 20.0 * moved)
             );
             from = to;
         }
@@ -4558,13 +4595,13 @@ mod tests {
         let to = start + point(px(90.), px(60.));
         cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
         scroll(cx, to, -120.0, false);
-        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
-
         let expected = (100.0 + 90.0 / zoom, 20.0 + (60.0 + 120.0) / zoom);
         assert_eq!(
             spot(&canvas, 1, cx),
             (expected.0.round(), expected.1.round())
         );
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        assert_eq!(spot(&canvas, 1, cx), (150.0, 120.0));
     }
 
     fn selected(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Vec<String> {
@@ -4690,15 +4727,30 @@ mod tests {
         cx.simulate_click(b, Modifiers::shift());
         cx.simulate_modifiers_change(Modifiers::default());
         cx.update(|window, cx| window.drag(b, b + point(px(33.), px(-7.)), cx));
-        assert_eq!(spots(cx), [(33.0, -7.0), (33.0, 93.0), (0.0, 200.0)]);
+        assert_eq!(spots(cx), [(30.0, -10.0), (30.0, 90.0), (0.0, 200.0)]);
 
         cx.simulate_keystrokes("right down shift-left shift-up");
-        assert_eq!(spots(cx), [(18.0, -22.0), (18.0, 78.0), (0.0, 200.0)]);
+        assert_eq!(spots(cx), [(15.0, -25.0), (15.0, 75.0), (0.0, 200.0)]);
 
         cx.simulate_click(point(px(80.), px(140.)), Modifiers::default());
         assert_eq!(selected(&canvas, cx), ["B.md"]);
         cx.simulate_keystrokes("escape right");
-        assert_eq!(spots(cx), [(18.0, -22.0), (18.0, 78.0), (0.0, 200.0)]);
+        assert_eq!(spots(cx), [(15.0, -25.0), (15.0, 75.0), (0.0, 200.0)]);
+    }
+
+    #[gpui_kit::test]
+    fn a_drag_that_ends_in_the_same_place_changes_nothing(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_three(cx);
+        let before = layout(&dir);
+        let (a, b) = (point(px(60.), px(60.)), point(px(60.), px(160.)));
+        cx.simulate_click(a, Modifiers::default());
+        cx.simulate_click(b, Modifiers::shift());
+        cx.simulate_modifiers_change(Modifiers::default());
+        cx.update(|window, cx| window.drag(b, b + point(px(4.), px(-4.)), cx));
+        cx.run_until_parked();
+        assert_eq!(spot(&canvas, 0, cx), (0.0, 0.0));
+        assert_eq!(selected(&canvas, cx), ["A.md", "B.md"]);
+        assert_eq!(layout(&dir), before);
     }
 
     #[gpui_kit::test]

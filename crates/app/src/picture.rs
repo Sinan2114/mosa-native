@@ -306,7 +306,11 @@ fn open_hidden(
     gpui_kit::open_window(options, cx, move |window, cx| {
         theme::follow(window, cx);
         let saver = cx.new(|_| Saver::default());
-        cx.new(|cx| Canvas::new(root, folder, contents, saver, images, window, cx))
+        cx.new(|cx| {
+            let mut canvas = Canvas::new(root, folder, contents, saver, images, window, cx);
+            canvas.hide_grid();
+            canvas
+        })
     })
 }
 
