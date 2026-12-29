@@ -12,7 +12,7 @@ const BADGE_STEP: f64 = 0.5;
 pub struct Shape {
     pub center: Spot,
     pub wall: Option<Area>,
-    pub badges: [Option<Badge>; 2],
+    pub badges: [Option<Badge>; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,7 +60,7 @@ impl Shape {
         Self {
             center,
             wall: None,
-            badges: [None; 2],
+            badges: [None; 3],
         }
     }
 }
@@ -366,7 +366,7 @@ mod tests {
                 w: 100.0 + 2.0 * gap,
                 h: 40.0 + 2.0 * gap,
             }),
-            badges: [None; 2],
+            badges: [None; 3],
         }
     }
 
@@ -413,7 +413,7 @@ mod tests {
                 area: Area { y: -200.0, ..area },
                 tip,
             };
-            card.badges = [Some(other), Some(badge)];
+            card.badges = [Some(other), Some(badge), None];
             let down = Shape::point(spot(-164.0, 72.0));
             let path = Path::new(&card, &down, None);
             assert!(!badge.is_near(path.shown.start));

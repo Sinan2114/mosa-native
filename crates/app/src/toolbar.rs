@@ -151,7 +151,6 @@ pub enum LineEdit {
     Label,
     Dashed,
     Weight(Weight),
-    Lock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -161,14 +160,13 @@ pub struct LineTools {
     pub shows_label: Option<bool>,
     pub is_dashed: bool,
     pub weight: Weight,
-    pub is_locked: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardTools {
     pub text: Option<TextTools>,
     pub line: Option<LineTools>,
-    pub locks_columns: Option<bool>,
+    pub locks: Option<bool>,
     pub takes_color: bool,
     pub convert: Option<Convert>,
     pub color: Option<u32>,
@@ -248,7 +246,7 @@ pub enum ToolEvent {
     CardMore,
     Convert(Convert),
     Line(LineEdit),
-    LockColumns,
+    Lock,
     Weight,
     EditImage,
     Caption,
@@ -431,19 +429,41 @@ fn tile_color(is_open: bool, rail: &Rail) -> Hsla {
 
 pub fn card_menu(
     tools: &CardTools,
-    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + 'static,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> Option<Stateful<Div>> {
-    let convert = |convert: Convert| (convert.label(), convert.icon());
-    let lines_lock = tools.line.map(|line| line.is_locked);
-    let (label, icon) = match lines_lock.or(tools.locks_columns) {
-        Some(true) => ("Unlock Position", "icons/lock-open.svg"),
-        Some(false) => ("Lock Position", "icons/lock.svg"),
-        None => convert(tools.convert?),
+    let (label, icon) = if tools.locks? {
+        ("Unlock Position", "icons/lock-open.svg")
+    } else {
+        ("Lock Position", "icons/lock.svg")
     };
-    let convert = tools.convert;
+    let convert = tools.convert.map(|convert| {
+        let on_event = on_event.clone();
+        let click = move |window: &mut Window, cx: &mut App| {
+            on_event(ToolEvent::Convert(convert), window, cx);
+        };
+        menu_item(convert.label(), convert.icon(), click, cx)
+    });
+    let click = move |window: &mut Window, cx: &mut App| on_event(ToolEvent::Lock, window, cx);
+    let menu = div()
+        .id("card-menu")
+        .role(Role::Menu)
+        .aria_label("More options")
+        .min_w(px(224.))
+        .p(px(8.))
+        .children(convert)
+        .child(menu_item(label, icon, click, cx));
+    Some(menu)
+}
+
+fn menu_item(
+    label: &'static str,
+    icon: &'static str,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
     let (hover, focus) = (cx.theme().accent, palette(cx).focus);
-    let item = div()
+    div()
         .id(label)
         .role(Role::MenuItem)
         .aria_label(label)
@@ -462,14 +482,7 @@ pub fn card_menu(
         .cursor_pointer()
         .text_size(px(14.))
         .line_height(px(20.))
-        .on_click(move |_, window, cx| {
-            let lock = match lines_lock {
-                Some(_) => ToolEvent::Line(LineEdit::Lock),
-                None => ToolEvent::LockColumns,
-            };
-            let event = convert.map_or(lock, ToolEvent::Convert);
-            on_event(event, window, cx);
-        })
+        .on_click(move |_, window, cx| on_click(window, cx))
         .child(
             Icon::default()
                 .path(icon)
@@ -477,14 +490,8 @@ pub fn card_menu(
                 .text_color(cx.theme().muted_foreground),
         )
         .child(label)
-        .test_support();
-    let menu = div()
-        .id("card-menu")
-        .role(Role::Menu)
-        .aria_label("More options")
-        .min_w(px(224.))
-        .p(px(8.));
-    Some(menu.child(item))
+        .test_support()
+        .into_any_element()
 }
 
 pub fn weight_menu(
@@ -769,7 +776,6 @@ fn card_tools(
             on_event(ToolEvent::Loop, window, cx);
         })
     });
-    let has_more = tools.convert.is_some() || tools.line.is_some() || tools.locks_columns.is_some();
     let (focus, text) = (rail.focus, rail.text);
     div()
         .absolute()
@@ -815,7 +821,7 @@ fn card_tools(
         .children(repeat)
         .children(line.into_iter().flatten())
         .children(text_tools.into_iter().flatten())
-        .children(has_more.then(|| {
+        .children(tools.locks.map(|_| {
             let popover = bar.popover(Menu::CardMore);
             more_button("More options", false, popover, rail, move |window, cx| {
                 more(ToolEvent::CardMore, window, cx);

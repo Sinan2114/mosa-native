@@ -103,6 +103,8 @@ Each folder has its own, with the position of **its** cards:
   "Tags" below.
 - `comment`: a comment about the card, in plain text, one for each card or column. `\n` starts a new
   line. See "Comments" below.
+- `locked: true`: the user locked the card, of any kind. Do not move it or change its size. Its text and
+  its look can still change. Never write or remove it, unless the user asks.
 - `style`, only for notes: `heading` or `swatch`. A `heading` is large text with no card behind it,
   to name an area of the board. A `swatch` is a sample of a color: its `.md` file has only the hex
   code, such as `#A9CDF0`. Neither uses `color` or `h`. Any other style shows as a normal note.

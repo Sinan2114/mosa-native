@@ -253,12 +253,18 @@ impl Canvas {
         area: Area,
         cx: &App,
     ) -> Stateful<Div> {
+        self.badge_frame(id, area, cx)
+            .role(Role::Button)
+            .aria_label(label)
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+
+    pub(super) fn badge_frame(&self, id: &'static str, area: Area, cx: &App) -> Stateful<Div> {
         let scaled = |length: f64| px((length * self.view.zoom) as f32);
         let shadow = BoxShadow::new(px(0.), scaled(1.0), palette(cx).tool_shadow);
         div()
             .id(id)
-            .role(Role::Button)
-            .aria_label(label)
             .absolute()
             .left(scaled(area.x))
             .top(scaled(area.y))
@@ -270,8 +276,6 @@ impl Canvas {
             .rounded_full()
             .bg(cx.theme().background)
             .shadow(vec![shadow.blur_radius(scaled(3.0))])
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .tooltip_show_delay(HOVER_DELAY)
     }
 

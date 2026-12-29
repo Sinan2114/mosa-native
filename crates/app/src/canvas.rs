@@ -874,7 +874,7 @@ impl Canvas {
         (takes_color || convert.is_some() || takes_tags || takes_comment).then(|| CardTools {
             text: None,
             line: None,
-            locks_columns: self.locks_columns(),
+            locks: self.locks(),
             takes_color,
             convert,
             color: color.filter(|_| is_same),
@@ -1021,6 +1021,35 @@ impl Canvas {
         let changes = Changes {
             cards: self.changed_cards(names, |place| place.color = color),
             columns: self.changed_columns(&chosen, |column| column.color = color),
+            lines: Vec::new(),
+        };
+        self.put_back(changes, None, window, cx);
+    }
+
+    fn locks(&self) -> Option<bool> {
+        if self.has_only_lines() {
+            self.chosen_lines().next()?;
+            return Some(self.chosen_lines().all(|line| line.is_locked));
+        }
+        let are_locked = self.selected_cards().all(|card| card.place.is_locked);
+        Some(are_locked && self.chosen_columns().all(|column| column.is_locked))
+    }
+
+    pub fn toggle_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_down(window, cx);
+        let Some(is_locked) = self.locks() else {
+            return;
+        };
+        if self.has_only_lines() {
+            self.change_selected_lines(|line| line.is_locked = !is_locked, window, cx);
+            return;
+        }
+        let names = self.selected_cards().map(|card| card.name.clone());
+        let names = names.collect();
+        let chosen = self.selected_columns.clone();
+        let changes = Changes {
+            cards: self.changed_cards(names, |place| place.is_locked = !is_locked),
+            columns: self.changed_columns(&chosen, |column| column.is_locked = !is_locked),
             lines: Vec::new(),
         };
         self.put_back(changes, None, window, cx);
@@ -1830,7 +1859,8 @@ impl Canvas {
     fn selected_spots(&self) -> Vec<(usize, Spot)> {
         let cards = self.cards.iter().enumerate();
         cards
-            .filter(|(_, card)| card.slot.is_none() && self.selected.contains(&card.name))
+            .filter(|(_, card)| card.slot.is_none() && !card.place.is_locked)
+            .filter(|(_, card)| self.selected.contains(&card.name))
             .map(|(index, card)| (index, card.spot))
             .collect()
     }
@@ -3041,7 +3071,12 @@ impl Canvas {
             },
             |_, _, _, _| {},
         );
+        let press = |name: String| {
+            cx.listener(move |this, event, window, cx| this.press(&name, event, window, cx))
+        };
+        let padlock = self.render_padlock(card.padlock(), cx);
         let is_fixed = card.look.is_some() || card.is_swatch() || card.slot.is_some();
+        let is_fixed = is_fixed || card.place.is_locked;
         let sides = (!is_fixed).then(|| self.render_sides(index, cx));
         div()
             .id(format!("card-{name}"))
@@ -3060,14 +3095,12 @@ impl Canvas {
                 card.place.comment.as_ref(),
                 cx,
             ))
+            .children(padlock.map(|it| it.on_mouse_down(MouseButton::Left, press(name.clone()))))
             .child(measure.absolute().size_full())
             .absolute()
             .left(px(at.x as f32))
             .top(px(at.y as f32))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event, window, cx| this.press(&name, event, window, cx)),
-            )
+            .on_mouse_down(MouseButton::Left, press(name))
     }
 
     fn render_sides(&self, index: usize, cx: &Context<Self>) -> Vec<Stateful<Div>> {
@@ -3508,6 +3541,7 @@ impl Preview {
             style: card.style,
             tags: Vec::new(),
             comment: None,
+            is_locked: false,
         }))
     }
 
@@ -3598,6 +3632,7 @@ fn draft(kind: Kind) -> Card {
         style,
         tags: Vec::new(),
         comment: None,
+        is_locked: false,
     }
 }
 
@@ -3776,6 +3811,7 @@ mod tests {
             style: None,
             tags: Vec::new(),
             comment: None,
+            is_locked: false,
         }
     }
 

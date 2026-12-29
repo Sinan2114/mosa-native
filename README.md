@@ -146,7 +146,7 @@ On a board:
 | Point at the tags of a card      | Shows their names. A click changes them     |
 | Select a card, click **Comment** | Writes a comment about it, or changes it    |
 | Point at the bubble of a card    | Shows its comment. A click edits it         |
-| Select a column, click the dots  | Locks its position, or unlocks it           |
+| Select cards, click the dots     | Locks their position, or unlocks it         |
 | Select boards, click **Icon**    | Changes their icon, or gives them a cover   |
 | Select notes, click the dots     | Turns them into headings, and back          |
 | Select an image, click **Edit**  | Opens it to crop, rotate or flip it         |
@@ -277,6 +277,10 @@ answer, the file stays as it is and what you typed is saved beside it, as `Note 
 To resize a card, drag its right edge, its bottom edge or the corner between them. A note grows with
 its text until you change its height. From then on that height stays, and the note grows again only
 when what you type no longer fits. Boards inside a board always have the same size.
+
+**Lock Position**, behind the dots, keeps the selected cards and columns from being moved or resized by
+mistake. A small padlock shows which ones are locked. They can still be edited, and a locked card inside a
+column moves with it.
 
 PNG, JPG, WebP, SVG and GIF files show as images, and GIFs play while they are in view. Adding a
 file copies it into the folder of the board, with its own name or `photo 2.png` if that name is

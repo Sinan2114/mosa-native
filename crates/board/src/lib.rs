@@ -70,6 +70,7 @@ pub struct Card {
     pub style: Option<Style>,
     pub tags: Vec<String>,
     pub comment: Option<String>,
+    pub is_locked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +128,7 @@ pub struct Place {
     pub loops: bool,
     pub tags: Vec<String>,
     pub comment: Option<String>,
+    pub is_locked: bool,
 }
 
 impl Place {
@@ -152,6 +154,7 @@ impl Place {
             loops: matches!(&card.content, Content::File(file) if file.loops),
             tags: card.tags.clone(),
             comment: card.comment.clone(),
+            is_locked: card.is_locked,
         }
     }
 
@@ -160,7 +163,7 @@ impl Place {
         [("x", x), ("y", y), ("w", self.width), ("h", self.height)]
     }
 
-    fn looks(&self) -> [(&'static str, Option<Value>); 10] {
+    fn looks(&self) -> [(&'static str, Option<Value>); 11] {
         let [crop, rotate, flip] = self.edit.values();
         let color = self.color.map(|color| write_color(color).into());
         let style = self.style.map(|style| style.name().into());
@@ -175,6 +178,7 @@ impl Place {
             ("style", style),
             ("icon", icon),
             ("loop", self.loops.then(|| true.into())),
+            ("locked", self.is_locked.then(|| true.into())),
             ("tags", write_tags(&self.tags)),
             ("comment", self.comment.clone().map(Value::from)),
         ]
@@ -339,6 +343,7 @@ pub fn open(dir: &Path) -> Result<Contents, Error> {
                 .filter(|_| takes_tags(&name))
                 .map_or_else(Vec::new, read_tags),
             comment: entry.and_then(|entry| read_text(entry, "comment")),
+            is_locked: entry.is_some_and(|entry| is_on(entry, "locked")),
             name,
         };
         found.push((index, card));
@@ -475,7 +480,13 @@ fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
             cover: read_cover(path),
         });
     }
-    let file = || Content::File(File::read(path, name, entry.is_some_and(loops)));
+    let file = || {
+        Content::File(File::read(
+            path,
+            name,
+            entry.is_some_and(|entry| is_on(entry, "loop")),
+        ))
+    };
     if !path.is_file() {
         return file();
     }
@@ -498,8 +509,8 @@ fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
     }
 }
 
-fn loops(entry: &Value) -> bool {
-    entry.get("loop") == Some(&Value::Bool(true))
+fn is_on(entry: &Value, key: &str) -> bool {
+    entry.get(key) == Some(&Value::Bool(true))
 }
 
 fn normalized(name: &str) -> String {
@@ -735,7 +746,8 @@ impl Layout {
             color: read_color(&value),
             style: Style::read(&value),
             icon: value.get("icon").and_then(Value::as_str).map(String::from),
-            loops: loops(&value),
+            loops: is_on(&value, "loop"),
+            is_locked: is_on(&value, "locked"),
             tags: read_tags(&value),
             comment: read_text(&value, "comment"),
             ..Place::default()

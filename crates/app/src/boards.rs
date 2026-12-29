@@ -602,9 +602,9 @@ impl Boards {
                     canvas.update(cx, |canvas, cx| canvas.edit_line(edit, window, cx));
                 }
             }
-            ToolEvent::LockColumns => {
+            ToolEvent::Lock => {
                 if let Page::Board(canvas) = &self.page {
-                    canvas.update(cx, |canvas, cx| canvas.lock_columns(window, cx));
+                    canvas.update(cx, |canvas, cx| canvas.toggle_lock(window, cx));
                 }
             }
             ToolEvent::Loop => {
@@ -2650,7 +2650,41 @@ mod tests {
         assert_eq!(layout(&dir), before);
 
         select(&boards, &["Welcome.md", "Lantern.svg"], cx);
-        assert!(has_tool("Color", cx) && !has_tool("More options", cx));
+        use_tool("More options", cx);
+        assert!(has_tool("Lock Position", cx) && !has_tool("Convert to Heading", cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_position_of_the_selected_cards_is_locked_and_unlocked(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = layout(&dir);
+        let locked = || {
+            let cards = board::read(dir.path()).unwrap().into_iter();
+            let locked = cards.filter(|card| card.is_locked);
+            locked.map(|card| card.name).collect::<Vec<_>>()
+        };
+        select(&boards, &["Rain plan.md"], cx);
+        use_tool("More options", cx);
+        assert!(has_tool("Convert to Heading", cx));
+        press("Lock Position", cx);
+        assert_eq!(locked(), ["Rain plan.md"]);
+
+        select(&boards, &["Rain plan.md", "Menu", "Lantern.svg"], cx);
+        use_tool("More options", cx);
+        press("Lock Position", cx);
+        assert_eq!(locked(), ["Menu", "Lantern.svg", "Rain plan.md"]);
+        use_tool("More options", cx);
+        press("Unlock Position", cx);
+        assert_eq!(layout(&dir), before);
+
+        keys("secondary-z", cx);
+        assert_eq!(locked().len(), 3);
+        keys("secondary-z", cx);
+        assert_eq!(locked(), ["Rain plan.md"]);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        keys("secondary-y", cx);
+        assert_eq!(locked(), ["Rain plan.md"]);
     }
 
     #[gpui_kit::test]

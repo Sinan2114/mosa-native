@@ -6,7 +6,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::comments::column_bubble;
+use super::comments::{column_bubble, column_padlock};
 use super::tags::column_badge;
 use super::{
     Action, BOARD_TILE, CARET_WIDTH, CLICK_DISTANCE, Canvas, Grabbed, LINE_HALF, Layer, Placed,
@@ -204,7 +204,7 @@ impl Placed {
 
     fn shape(&self, tip: Tip) -> Shape {
         let area = self.drawn_or_guessed_area();
-        let badges = [self.tag_badge(), self.comment_bubble()];
+        let badges = [self.tag_badge(), self.comment_bubble(), self.padlock()];
         let badges = badges.map(|badge| badge_at(self.spot, badge, tip));
         let Area { x, y, w, h } = area;
         if self.look.is_none() || self.slot.is_some() {
@@ -259,7 +259,7 @@ impl Canvas {
                     y: area.y,
                 };
                 let tags = (!column.tags.is_empty()).then(|| column_badge(area.h, &column.tags));
-                let badges = [tags, column_bubble(column)];
+                let badges = [tags, column_bubble(column), column_padlock(column)];
                 Shape {
                     center: Spot { x, y },
                     wall: Some(area),
@@ -442,7 +442,7 @@ impl Canvas {
         cx.notify();
     }
 
-    fn chosen_lines(&self) -> impl Iterator<Item = &Line> {
+    pub(super) fn chosen_lines(&self) -> impl Iterator<Item = &Line> {
         let is_chosen = |line: &&Line| self.selected_lines.contains(&line.id);
         self.lines.iter().filter(is_chosen)
     }
@@ -460,8 +460,8 @@ impl Canvas {
                 shows_label: is_only.then(|| shown_label(first).is_some()),
                 is_dashed: first.is_dashed,
                 weight: first.weight,
-                is_locked: self.chosen_lines().all(|line| line.is_locked),
             }),
+            locks: self.locks(),
             ..Default::default()
         })
     }
@@ -486,7 +486,6 @@ impl Canvas {
             LineEdit::Label => line.hides_label = !line.hides_label,
             LineEdit::Dashed => line.is_dashed = !tools.is_dashed,
             LineEdit::Weight(weight) => line.weight = weight,
-            LineEdit::Lock => line.is_locked = !tools.is_locked,
         };
         self.change_selected_lines(change, window, cx);
     }
@@ -739,7 +738,8 @@ impl Canvas {
         });
         let moves = |card: &Placed| {
             let is_chosen = self.selected.contains(&card.name);
-            card.slot.is_none() && (is_chosen || joined.contains(&Some(&*card.name)))
+            let is_free = card.slot.is_none() && !card.place.is_locked;
+            is_free && (is_chosen || joined.contains(&Some(&*card.name)))
         };
         let cards = self.cards.iter().enumerate();
         let started_at = cards.filter(|(_, card)| moves(card));
@@ -1371,6 +1371,17 @@ mod tests {
         assert_eq!(ends, [20.0, 220.0].map(|x| End::Loose { x, y: 400.0 }));
         drag((40., 100.), (42., 104.), cx);
         assert_eq!(spots(cx), [(20.0, 50.0), (410.0, 40.0)]);
+    }
+
+    #[gpui_kit::test]
+    fn a_line_does_not_move_a_locked_card(cx: &mut TestAppContext) {
+        let layout = BOARD.replace(r#""A.md", "x""#, r#""A.md", "locked": true, "x""#);
+        let (dir, canvas, cx) = open(&layout, cx);
+        drag((300., 52.), (310., 92.), cx);
+        check(&dir, &canvas, cx);
+        let cards = saved(&dir).cards;
+        let spots = [0, 1].map(|index: usize| cards[index].position.unwrap());
+        assert_eq!(spots, [(0.0, 0.0), (410.0, 40.0)]);
     }
 
     #[gpui_kit::test]
