@@ -35,6 +35,7 @@ use self::link_form::LinkForm;
 use self::player::{Players, Slider};
 use self::previews::Previews;
 use self::tray::Tray;
+use crate::boards::HOME;
 use crate::boards::{describe_left, is_missing};
 use crate::editor::Editor;
 use crate::format_bar::TextEdit;
@@ -371,6 +372,7 @@ pub fn count_label(board: &Board) -> String {
 }
 
 pub struct OpenBoard(pub String);
+pub struct FollowLink(pub Vec<String>);
 
 pub struct OpenImage(pub String);
 
@@ -816,6 +818,22 @@ impl Canvas {
         }
     }
 
+    pub fn link_text(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editing) = &self.editing {
+            let editor = editing.editor.clone();
+            editor.update(cx, |editor, cx| editor.set_link(typed, window, cx));
+        }
+    }
+
+    pub fn link_board(&mut self, to: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let url = board::board_link(&self.path(), to);
+        let name = to.last().map_or(HOME, String::as_str);
+        if let Some(editing) = &self.editing {
+            let editor = editing.editor.clone();
+            editor.update(cx, |editor, cx| editor.link_board(name, &url, window, cx));
+        }
+    }
+
     pub fn focus_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editing) = &self.editing {
             let editor = editing.editor.clone();
@@ -1103,6 +1121,8 @@ impl Canvas {
             Kind::Note | Kind::Link | Kind::Line | Kind::Column => {
                 board::create_note(&folder, x, y)
             }
+            Kind::Todo => board::create_todo(&folder, x, y),
+            Kind::Table => board::create_table(&folder, x, y),
             Kind::Board => board::create_board(&folder, x, y),
             Kind::Swatch => board::create_swatch(&folder, x, y),
             Kind::Heading => board::create_heading(&folder, x, y),
@@ -2300,7 +2320,7 @@ impl Canvas {
         let card = &self.cards[index];
         let (file, saver) = (self.file(index), self.saver.clone());
         let editor = cx.new(|cx| Editor::new(file, &card.text, card.print(), saver, window, cx));
-        if at.is_none() {
+        if at.is_none() && !editor.read(cx).page().is_only_a_table() {
             editor.update(cx, |editor, cx| editor.select_all(cx));
         }
         let moves = cx.observe_in(&editor, window, |this, editor, window, cx| {
@@ -2838,10 +2858,43 @@ impl Canvas {
             if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                 entity.update(cx, |this, cx| {
                     this.drag_to(event.position, cx);
+                    let link = this.clicked_link(event.position);
                     this.drop_drag(window, cx);
+                    if let Some(link) = link {
+                        this.follow(link.url(), cx);
+                    }
                 });
             }
         });
+    }
+
+    fn clicked_link(&self, at: Point<Pixels>) -> Option<note::Link> {
+        let drag = self.drag.as_ref().filter(|drag| !drag.is_moving)?;
+        let Action::Move {
+            pressed: Pressed::Card(index),
+            ..
+        } = drag.action
+        else {
+            return None;
+        };
+        let card = self.cards.get(index).filter(|_| !drag.adds)?;
+        let card = Some(card).filter(|card| card.is_note && !card.is_swatch())?;
+        card.page.link_at(at)
+    }
+
+    fn follow(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Some(path) = board::linked_board(&self.path(), url) {
+            cx.emit(FollowLink(path));
+            return;
+        }
+        let mail = Some(url).filter(|url| url.to_lowercase().starts_with("mailto:"));
+        match board::web_address(url).or(mail.map(String::from)) {
+            Some(url) => cx.open_url(&url),
+            None => self.warn(
+                "This link has no web address that can be opened.".into(),
+                cx,
+            ),
+        }
     }
 
     fn is_in_view(&self, index: usize) -> bool {
@@ -3456,7 +3509,7 @@ fn draw_still(card: &Placed, picture: Picture, width: f64, cx: &App) -> Div {
 
 fn drop_offset(kind: Kind) -> (f64, f64) {
     match kind {
-        Kind::Note => NOTE_DROP_OFFSET,
+        Kind::Note | Kind::Todo | Kind::Table => NOTE_DROP_OFFSET,
         Kind::Link => (FILE_DROP_OFFSET.0, LINK_DROP_TOP),
         Kind::Line => (LINE_HALF, LINE_HALF),
         Kind::Column => columns::DROP_OFFSET,
@@ -3500,6 +3553,8 @@ fn draft(kind: Kind) -> Card {
     let note = |text: &str| Content::Note(text.into());
     let (content, name, style) = match kind {
         Kind::Note | Kind::Link | Kind::Line | Kind::Column => (note(""), "Note.md", None),
+        Kind::Todo => (note(board::TODO), "To-do.md", None),
+        Kind::Table => (note(board::TABLE), "Table.md", None),
         Kind::Board => (Content::Board(Board::default()), "Untitled", None),
         Kind::Swatch => (note("#A9CDF0"), "Color.md", Some(Style::Swatch)),
         Kind::Heading => (note("Heading"), "Heading.md", Some(Style::Heading)),
@@ -3524,6 +3579,7 @@ fn arrange(cards: Vec<Card>, columns: &[Column]) -> Vec<Placed> {
 }
 
 impl EventEmitter<OpenBoard> for Canvas {}
+impl EventEmitter<FollowLink> for Canvas {}
 impl EventEmitter<OpenImage> for Canvas {}
 impl EventEmitter<OpenSwatch> for Canvas {}
 impl EventEmitter<OpenTags> for Canvas {}
@@ -3797,6 +3853,30 @@ mod tests {
         keys("secondary-y", cx);
         assert_eq!(board::read(dir.path()).unwrap().len(), 3);
         assert_eq!(canvas.read_with(cx, |canvas, _| spots(canvas)), (a, b));
+    }
+
+    #[gpui_kit::test]
+    fn a_click_follows_the_links_of_a_note(cx: &mut TestAppContext) {
+        let text = "[Web page](https://example.com/a)\n\n[File link](file:///C:/a.exe)\n\nplain";
+        let (_dir, canvas, cx) = open_file(text, None, cx);
+        canvas.update(cx, |canvas, _| canvas.cards[0].set_text(text.into()));
+        settle(cx);
+        let links = canvas.read_with(cx, |canvas, _| canvas.cards[0].page.link_spots());
+        let (web, file) = (links[0], links[1]);
+        let away = web + point(px(40.), px(0.));
+        cx.update(|window, cx| window.drag(web, away, cx));
+        assert_eq!(cx.opened_url(), None);
+        settle(cx);
+        let web = canvas.read_with(cx, |canvas, _| canvas.cards[0].page.link_spots()[0]);
+        cx.simulate_click(web, Modifiers::shift());
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_click(web, Modifiers::default());
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
+        assert!(canvas.read_with(cx, |canvas, _| canvas.notice()).is_none());
+        settle(cx);
+        cx.simulate_click(file + (web - links[0]), Modifiers::default());
+        assert!(canvas.read_with(cx, |canvas, _| canvas.notice()).is_some());
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
     }
 
     #[gpui_kit::test]
@@ -4097,6 +4177,57 @@ mod tests {
             typed(table, &[&["ctrl-home"], &cells[..]].concat(), cx),
             filled
         );
+    }
+
+    #[gpui_kit::test]
+    fn pasting_keeps_the_formats(cx: &mut TestAppContext) {
+        let html = "<p>x <b>bold</b> <a href=\"https://a.com\">link</a></p><ul><li>one</li></ul>";
+        let line = "<b>bold</b>";
+        let mut paste = |text: &str, html: &str, keys: &[&str]| {
+            crate::editor::COPIED.set(Some(html.into()));
+            cx.write_to_clipboard(ClipboardItem::new_string("plain".into()));
+            typed(text, &[&["secondary-end"], keys].concat(), cx)
+        };
+        let whole = "one x **bold** [link](https://a.com)\n\n- one";
+        assert_eq!(paste("one ", html, &["secondary-v"]), whole);
+        assert_eq!(paste("one ", line, &["secondary-v"]), "one **bold**");
+        assert_eq!(paste("one ", html, &["secondary-shift-v"]), "one plain");
+        assert_eq!(paste("one ", html, &["secondary-v", "secondary-z"]), "one ");
+        assert_eq!(
+            paste("```\none\n```", line, &["secondary-v"]),
+            "```\noneplain\n```"
+        );
+        let table = "|a|b|\n|-|-|\n|c|d|";
+        assert_eq!(
+            paste(table, line, &["secondary-v"]),
+            "|a|b|\n|-|-|\n|c|d**bold**|"
+        );
+        assert_eq!(
+            paste(table, html, &["secondary-v"]),
+            "|a|b|\n|-|-|\n|c|dplain|"
+        );
+        let (title, item) = ("<h2>T <i>x</i></h2>", "<ul><li>one <b>b</b></li></ul>");
+        let seen = [
+            paste("one ", title, &["secondary-v"]),
+            paste("one ", item, &["secondary-v"]),
+            paste("- one", item, &["secondary-v"]),
+            paste("- one", item, &["enter", "secondary-v"]),
+            paste("- one", html, &["enter", "secondary-v"]),
+            paste("", title, &["secondary-v"]),
+            paste(table, title, &["secondary-v"]),
+            paste(table, item, &["secondary-v"]),
+        ];
+        let wanted = [
+            "one T *x*",
+            "one one **b**",
+            "- oneone **b**",
+            "- one\n- one **b**",
+            "- one\n- x **bold** [link](https://a.com)\n\n  - one",
+            "## T *x*",
+            "|a|b|\n|-|-|\n|c|dT *x*|",
+            "|a|b|\n|-|-|\n|c|done **b**|",
+        ];
+        assert_eq!(seen, wanted);
     }
 
     #[gpui_kit::test]

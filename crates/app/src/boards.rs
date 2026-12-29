@@ -10,14 +10,16 @@ use board::search::Place;
 use board::{Contents, Error};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, WindowExt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use note::Format;
 
+use crate::board_picker::{BoardPicker, PickBoard};
 use crate::canvas::{
-    Canvas, Commented, Crumb, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released, RenamedBoard,
-    TrashedCard, draw_draft,
+    Canvas, Commented, Crumb, FollowLink, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released,
+    RenamedBoard, TrashedCard, draw_draft,
 };
 use crate::colors::{ColorEvent, ColorPanel};
 use crate::comment_panel::CommentPanel;
@@ -41,6 +43,7 @@ use crate::viewer::{CloseViewer, EditShown, Viewer};
 use crate::watcher::{self, Change};
 use crate::windows;
 
+const PATH_HEIGHT: Pixels = px(44.);
 pub const HOME: &str = "Home";
 pub const CRUMB: f64 = 14.0;
 const DRAG_START: f64 = 3.0;
@@ -71,8 +74,24 @@ enum Open {
     Weight,
     CreateMore,
     TextStyle,
+    TextLink(Entity<InputState>),
     TextMore,
+    Insert,
+    PickBoard(Entity<BoardPicker>),
     Swatch(String, Entity<ColorPanel>),
+}
+
+impl Open {
+    fn is_for_text(&self) -> bool {
+        matches!(
+            self,
+            Self::TextStyle
+                | Self::TextLink(_)
+                | Self::TextMore
+                | Self::Insert
+                | Self::PickBoard(_)
+        )
+    }
 }
 
 enum SidePanel {
@@ -199,6 +218,11 @@ impl Boards {
             let mut path = this.path.clone();
             path.push(name.clone());
             this.go(path, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&canvas, window, |this, canvas, event, window, cx| {
+            let FollowLink(path) = event;
+            this.follow_link(canvas, path.clone(), window, cx);
         })
         .detach();
         cx.subscribe_in(&canvas, window, |this, canvas, event, window, cx| {
@@ -333,6 +357,29 @@ impl Boards {
             self.focus_page(window, cx);
         }
         cx.notify();
+    }
+
+    fn follow_link(
+        &mut self,
+        canvas: &Entity<Canvas>,
+        path: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut folder = self.root.clone();
+        folder.extend(&path);
+        let canvas = canvas.downgrade();
+        let exists = cx.background_spawn(async move { folder.is_dir() });
+        cx.spawn_in(window, async move |this, cx| {
+            if exists.await {
+                let _ = this.update_in(cx, |this, window, cx| this.go(path, window, cx));
+            } else {
+                let _ = canvas.update(cx, |canvas, cx| {
+                    canvas.warn("This board no longer exists.".into(), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     fn go(&mut self, path: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -524,6 +571,16 @@ impl Boards {
                 self.open = (!was_open).then_some(Open::TextStyle);
                 self.focus_text(window, cx);
             }
+            ToolEvent::Insert => {
+                let was_open = matches!(was_open, Some(Open::Insert | Open::PickBoard(_)));
+                self.open = (!was_open).then_some(Open::Insert);
+                self.focus_text(window, cx);
+            }
+            ToolEvent::PickBoard => self.pick_board(window, cx),
+            ToolEvent::TextLink => match was_open {
+                Some(Open::TextLink(..)) => self.focus_text(window, cx),
+                _ => self.open_link(window, cx),
+            },
             ToolEvent::TextMore => {
                 let was_open = matches!(was_open, Some(Open::TextMore));
                 self.open = (!was_open).then_some(Open::TextMore);
@@ -621,6 +678,44 @@ impl Boards {
             let field = canvas.render_comment_field(cx)?;
             Some(field.into_any_element())
         })
+    }
+
+    fn pick_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.new(|cx| BoardPicker::new(self.root.clone(), window, cx));
+        cx.subscribe_in(&picker, window, |this, _, PickBoard(path), window, cx| {
+            if let Page::Board(canvas) = &this.page {
+                canvas.update(cx, |canvas, cx| canvas.link_board(path, window, cx));
+            }
+            this.open = None;
+            this.focus_text(window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.open = Some(Open::PickBoard(picker));
+    }
+
+    fn open_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let link = self.card_tools.text.as_ref();
+        let link = link.and_then(|text| text.link.clone()).unwrap_or_default();
+        let field = cx.new(|cx| {
+            let mut field = InputState::new(window, cx).placeholder("https://");
+            field.set_value(link, window, cx);
+            field.focus(window, cx);
+            field
+        });
+        cx.subscribe_in(&field, window, |this, field, event, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                let typed = field.read(cx).value();
+                if let Page::Board(canvas) = &this.page {
+                    canvas.update(cx, |canvas, cx| canvas.link_text(&typed, window, cx));
+                }
+                this.open = None;
+                this.focus_text(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.open = Some(Open::TextLink(field));
     }
 
     fn focus_text(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -871,6 +966,16 @@ impl Boards {
                 Open::TextStyle => {
                     let menu = format_bar::style_menu(self.card_tools.text.as_ref()?, on_event, cx);
                     (Menu::TextStyle, menu.into_any_element())
+                }
+                Open::Insert => {
+                    let tools = self.card_tools.text.as_ref()?;
+                    let menu = format_bar::insert_menu(tools, on_event, cx);
+                    (Menu::Insert, menu.into_any_element())
+                }
+                Open::PickBoard(picker) => (Menu::Insert, picker.clone().into_any_element()),
+                Open::TextLink(field) => {
+                    let form = format_bar::link_form(field, cx);
+                    (Menu::TextLink, form.into_any_element())
                 }
                 Open::TextMore => {
                     let menu = format_bar::more_menu(self.card_tools.text.as_ref()?, on_event, cx);
@@ -1383,7 +1488,7 @@ impl Boards {
             .on_click(|_, _, cx| windows::open_start(None, cx));
         div()
             .flex_none()
-            .h(px(44.))
+            .h(PATH_HEIGHT)
             .flex()
             .items_center()
             .gap_2()
@@ -1509,7 +1614,13 @@ impl Render for Boards {
                         let mut cards = cards.iter();
                         cards.any(|cards| cards.line.is_some())
                     }
-                    Some(Open::TextStyle | Open::TextMore) => {
+                    Some(
+                        Open::TextStyle
+                        | Open::TextLink(_)
+                        | Open::TextMore
+                        | Open::Insert
+                        | Open::PickBoard(_),
+                    ) => {
                         let mut cards = cards.iter();
                         cards.any(|cards| cards.text.is_some())
                     }
@@ -1521,6 +1632,7 @@ impl Render for Boards {
                     self.open = None;
                 }
                 let bar = Bar {
+                    top: windows::TITLE_BAR + PATH_HEIGHT,
                     cards,
                     last_cards: self.card_tools.clone(),
                     hovered: self.hovered,
@@ -1548,7 +1660,7 @@ impl Render for Boards {
             .flex()
             .flex_col()
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                let is_text = matches!(this.open, Some(Open::TextStyle | Open::TextMore));
+                let is_text = this.open.as_ref().is_some_and(Open::is_for_text);
                 if this.open.take_if(|_| is_text).is_some() {
                     cx.stop_propagation();
                     this.focus_text(window, cx);
@@ -2602,6 +2714,98 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_link_to_a_board_opens_it(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        let shown = |boards: &Entity<Boards>, cx: &mut VisualTestContext| {
+            boards.read_with(cx, |boards, _| match &boards.page {
+                Page::Board(canvas) => canvas.clone(),
+                Page::Problem(_) => panic!("no board"),
+            })
+        };
+        let follow = |href: &str, cx: &mut VisualTestContext| {
+            let path = board::linked_board(&[], href).unwrap();
+            shown(&boards, cx).update(cx, |_, cx| cx.emit(FollowLink(path)));
+            settle(cx);
+        };
+        follow("./Gone", cx);
+        assert_eq!(path(&boards, cx), "");
+        let notice = shown(&boards, cx).read_with(cx, |canvas, _| canvas.notice());
+        assert!(notice.is_some());
+        follow("./Menu", cx);
+        assert_eq!(path(&boards, cx), "Menu");
+    }
+
+    #[gpui_kit::test]
+    fn the_tools_fit_in_a_short_window(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        for is_text in [false, true] {
+            if is_text {
+                cx.simulate_resize(size(px(1200.), px(1100.)));
+                double_click(&boards, "Guest list.md", cx);
+            }
+            let last = if is_text { "More options" } else { "Upload" };
+            let mut heights = Vec::new();
+            for height in [1100., 760., 700., 640., 560., 500.] {
+                cx.simulate_resize(size(px(1200.), px(height)));
+                slide(cx);
+                cx.update(|window, cx| {
+                    window.render_frame(cx);
+                    let (last, trash) = (window.find(last).bounds(), window.find("Trash").bounds());
+                    assert!(last.bottom() <= trash.top(), "{height} {last:?} {trash:?}");
+                    assert!(trash.bottom() <= px(height), "{height} {trash:?}");
+                    heights.push(trash.size.height);
+                });
+            }
+            assert!(heights.is_sorted_by(|a, b| a >= b));
+            assert_eq!(heights[0], px(67.));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn tables_and_tasks_are_created_and_filled(cx: &mut TestAppContext) {
+        let (dir, _, cx) = open(cx);
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        for (label, keys) in [("Table", "a tab b tab tab c"), ("To-do", "a enter b")] {
+            let at = tool(label, cx);
+            cx.simulate_click(at, Modifiers::default());
+            settle(cx);
+            cx.simulate_keystrokes(keys);
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            cx.simulate_keystrokes("escape");
+            slide(cx);
+        }
+        let table = read("Table.md").replace([' ', '-'], "");
+        assert_eq!(table, "|a|b||\n||||\n|c|||\n||||\n");
+        assert_eq!(read("To-do.md"), "- [ ] a\n- [ ] b\n");
+    }
+
+    #[gpui_kit::test]
+    fn the_bar_changes_a_table(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        double_click(&boards, "Guest list.md", cx);
+        settle(cx);
+        assert!(!has_tool("Row", cx));
+        cx.simulate_keystrokes("secondary-a backspace secondary-alt-0");
+        cx.write_to_clipboard(ClipboardItem::new_string("|a|b|\n|-|-|\n|c|d|".into()));
+        cx.simulate_keystrokes("secondary-v up up left");
+        let text = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            settle(cx);
+            fs::read_to_string(dir.path().join("Guest list.md")).unwrap()
+        };
+        let cells = |cx: &mut VisualTestContext| text(cx).replace([' ', '-'], "");
+        assert!(has_tool("Row", cx), "{}", text(cx));
+        use_tool("Row", cx);
+        use_tool("Column", cx);
+        assert_eq!(cells(cx).lines().count(), 4, "{}", text(cx));
+        assert_eq!(cells(cx).lines().next().unwrap().matches('|').count(), 4);
+        use_tool("Delete row", cx);
+        use_tool("Delete column", cx);
+        assert_eq!(cells(cx).trim(), "|a|b|\n|||\n|c|d|");
+    }
+
+    #[gpui_kit::test]
     fn the_bar_changes_the_text_being_edited(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         let path = dir.path().join("Guest list.md");
@@ -2638,6 +2842,19 @@ mod tests {
         assert_eq!(text(cx), "one\n\n# two\n");
         assert!(boards.read_with(cx, |boards, _| boards.open.is_none()));
 
+        for (typed, link) in [
+            ("a.com", "[two](https://a.com)"),
+            ("../b", "[two](../b)"),
+            ("", "two"),
+        ] {
+            use_tool("Link", cx);
+            cx.simulate_keystrokes("secondary-a backspace");
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("enter");
+            assert_eq!(text(cx), format!("one\n\n# {link}\n"));
+        }
+        use_tool("Link", cx);
+        cx.simulate_keystrokes("escape");
         cx.simulate_input("three");
         use_tool("Text style", cx);
         cx.simulate_keystrokes("escape");
@@ -2646,6 +2863,17 @@ mod tests {
         press("Inline code", cx);
         cx.simulate_input("x");
         assert_eq!(text(cx), "one\n\n# three`x`\n");
+        cx.simulate_keystrokes("enter");
+        use_tool("Insert", cx);
+        press("Divider line", cx);
+        assert_eq!(text(cx), "one\n\n# three`x`\n\n---\n\n\n");
+        use_tool("Insert", cx);
+        press("Link to board", cx);
+        cx.simulate_input("ménu");
+        settle(cx);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("!");
+        assert!(text(cx).ends_with("[Menu](./Menu)!\n"), "{}", text(cx));
         use_tool("Back", cx);
         assert!(!has_tool("Bold", cx));
     }

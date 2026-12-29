@@ -1,5 +1,5 @@
 use gpui_kit::*;
-use note::{Pos, Strip};
+use note::{Link, Pos, Strip};
 
 use super::{HAIR, Inks, Laid, Page, Print, Setting, Sheet};
 
@@ -28,6 +28,21 @@ impl Laid {
         let line = self.line.as_ref();
         let inside = line.and_then(|line| line.position_for_index(byte, self.row));
         self.at + inside.unwrap_or_default()
+    }
+
+    fn rows(&self, strip: &Strip, start: usize, end: usize) -> Vec<Bounds<Pixels>> {
+        let (a, b) = (self.spot(strip, start), self.spot(strip, end));
+        let width = self.line.as_ref().map_or(px(0.), |line| line.width());
+        let mut rows = Vec::new();
+        let mut y = a.y;
+        while y <= b.y {
+            let left = if y == a.y { a.x } else { self.at.x };
+            let right = if y == b.y { b.x } else { self.at.x + width };
+            let corner = point(right.max(left), y + self.row);
+            rows.push(Bounds::from_corners(point(left, y), corner));
+            y += self.row;
+        }
+        rows
     }
 
     fn hit(&self, strip: &Strip, to: Point<Pixels>) -> usize {
@@ -75,6 +90,28 @@ impl Page {
     pub fn task_strip_at(&self, at: Point<Pixels>) -> Option<usize> {
         let mut boxes = self.checkboxes().into_iter();
         Some(boxes.find(|(_, area)| area.contains(&at))?.0)
+    }
+
+    pub(super) fn links(&self) -> Vec<(Link, Bounds<Pixels>)> {
+        let sheet = self.sheet();
+        let mut found = Vec::new();
+        for (strip, laid) in self.document.strips().iter().zip(&sheet.laid) {
+            let mut start = 0;
+            for run in strip.chars.chunk_by(|a, b| a.look.link == b.look.link) {
+                let end = start + run.len();
+                if let Some(link) = &run[0].look.link {
+                    let rows = laid.rows(strip, start, end).into_iter();
+                    found.extend(rows.map(|row| (link.clone(), row + sheet.origin)));
+                }
+                start = end;
+            }
+        }
+        found
+    }
+
+    pub fn link_at(&self, at: Point<Pixels>) -> Option<Link> {
+        let mut links = self.links().into_iter();
+        Some(links.find(|(_, area)| area.contains(&at))?.0)
     }
 
     pub fn hit(&self, at: Point<Pixels>) -> Pos {
@@ -180,8 +217,6 @@ impl Marks {
         let len = strip.chars.len();
         let start = if index == from.strip { from.at } else { 0 };
         let end = if index == to.strip { to.at } else { len };
-        let (a, b) = (laid.spot(strip, start), laid.spot(strip, end));
-        let width = laid.line.as_ref().map_or(px(0.), |line| line.width());
         let goes_on = if index < to.strip {
             LINE_END * setting.zoom
         } else {
@@ -189,14 +224,12 @@ impl Marks {
         };
         let ink = setting.inks.on(strip).opacity(0.25);
         let ink = self.selection.unwrap_or(ink);
-        let mut y = a.y;
-        while y <= b.y {
-            let left = if y == a.y { a.x } else { laid.at.x };
-            let right = if y == b.y { b.x } else { laid.at.x + width };
-            let right = right.max(left) + if y == b.y { px(goes_on as f32) } else { px(0.) };
-            let area = Bounds::from_corners(point(left, y), point(right, y + laid.row));
-            window.paint_quad(fill(area + origin, ink));
-            y += laid.row;
+        let mut rows = laid.rows(strip, start, end);
+        if let Some(last) = rows.last_mut() {
+            last.size.width += px(goes_on as f32);
+        }
+        for row in rows {
+            window.paint_quad(fill(row + origin, ink));
         }
     }
 

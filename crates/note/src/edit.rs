@@ -358,6 +358,16 @@ impl Edit {
             .collect()
     }
 
+    pub fn paste(&mut self, written: &str) {
+        let pasted = Document::new(written.to_string());
+        let strip = self.strip();
+        let is_fresh = strip.chars.is_empty() && strip.is_plain() && strip.item.is_none();
+        match &pasted.strips[..] {
+            [only] if only.kind == Kind::Text && !is_fresh => self.insert(&compose(&only.chars)),
+            _ => self.insert(written),
+        }
+    }
+
     pub fn insert(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if text.is_empty() {

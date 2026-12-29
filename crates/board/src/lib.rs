@@ -34,14 +34,16 @@ use column::Names;
 pub use column::{Column, ColumnChange};
 pub use cover::{Cover, CoverFile, change_cover, is_cover, load_cover, read_cover};
 pub use create::{
-    Renamed, clean_name, copy_file, create_board, create_heading, create_link, create_note,
-    create_swatch, keep_my_version, rename_board, save_image,
+    Renamed, TABLE, TODO, clean_name, copy_file, create_board, create_heading, create_link,
+    create_note, create_swatch, create_table, create_todo, keep_my_version, rename_board,
+    save_image,
 };
 pub use edit::{Crop, Edit};
 pub use file::{File, is_audio};
 pub use image::{Image, Stamp, is_image, read as read_image};
 pub use line::{Arrow, Bend, End, Line, LineChange, Weight};
 pub use link::{Link, fill_link, is_link, web_address};
+pub use references::{board_link, linked_board};
 use style::read_color;
 pub use style::{Style, parse_color, write_color};
 pub use tags::{
