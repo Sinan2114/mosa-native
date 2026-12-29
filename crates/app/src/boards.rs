@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use board::search::Place;
 use board::{Contents, Error};
+use gpui_kit::base::input::Escape;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, WindowExt};
 use gpui_kit::prelude::*;
@@ -1546,6 +1547,14 @@ impl Render for Boards {
             .overflow_hidden()
             .flex()
             .flex_col()
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                let is_text = matches!(this.open, Some(Open::TextStyle | Open::TextMore));
+                if this.open.take_if(|_| is_text).is_some() {
+                    cx.stop_propagation();
+                    this.focus_text(window, cx);
+                    cx.notify();
+                }
+            }))
             .capture_key_down(cx.listener(Self::close_menu))
             .child(listener.absolute().size_full())
             .child(div().flex_none().h(windows::TITLE_BAR))
@@ -2630,6 +2639,9 @@ mod tests {
         assert!(boards.read_with(cx, |boards, _| boards.open.is_none()));
 
         cx.simulate_input("three");
+        use_tool("Text style", cx);
+        cx.simulate_keystrokes("escape");
+        assert!(boards.read_with(cx, |boards, _| boards.open.is_none()));
         use_tool("More options", cx);
         press("Inline code", cx);
         cx.simulate_input("x");

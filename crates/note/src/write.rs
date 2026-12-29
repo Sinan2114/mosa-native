@@ -1,9 +1,12 @@
+use std::cmp::Reverse;
+
 use crate::document::Document;
 use crate::look::{Char, Link, Look, reads_the_same};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Style {
     Markdown,
+    BareSpaces,
     TaggedStrike,
     Tags,
 }
@@ -42,7 +45,9 @@ impl Mark {
                 format!("<mark style=\"background:#{color:06X}\">")
             }
             Self::Highlight(_) => "</mark>".into(),
-            Self::Strike if style != Style::Markdown => pick("<del>", "</del>"),
+            Self::Strike if matches!(style, Style::TaggedStrike | Style::Tags) => {
+                pick("<del>", "</del>")
+            }
             Self::Bold if style == Style::Tags => pick("<strong>", "</strong>"),
             Self::Italic if style == Style::Tags => pick("<em>", "</em>"),
             Self::Strike => "~~".into(),
@@ -57,7 +62,7 @@ impl Mark {
     }
 }
 
-fn settle_spaces(chars: &[Char]) -> Vec<Look> {
+fn settle_spaces(chars: &[Char], style: Style) -> Vec<Look> {
     let mut looks: Vec<Look> = chars.iter().map(|char| char.look.clone()).collect();
     let mut index = 0;
     while index < chars.len() {
@@ -69,7 +74,11 @@ fn settle_spaces(chars: &[Char]) -> Vec<Look> {
             let edge = Look::default();
             let before = index.checked_sub(1).map_or(&edge, |before| &looks[before]);
             let after = looks.get(end).unwrap_or(&edge);
-            let look = before.common(after);
+            let look = if style == Style::BareSpaces && before != after {
+                edge
+            } else {
+                before.common(after)
+            };
             looks[index..end].fill(look);
         }
         index = end + 1;
@@ -87,23 +96,34 @@ fn write(chars: &[Char], style: Style) -> String {
     let ticks = longest_ticks(chars) + 1;
     let mut out = String::new();
     let mut open: Vec<Mark> = Vec::new();
-    let mut previous = Look::default();
-    for (char, look) in chars.iter().zip(settle_spaces(chars)) {
-        if look != previous {
-            let marks = Mark::all(&look, ticks);
-            let same = open.iter().zip(&marks).take_while(|(a, b)| a == b).count();
-            for mark in open.drain(same..).rev() {
-                out.push_str(&mark.write(false, style));
-            }
-            for mark in &marks[same..] {
-                out.push_str(&mark.write(true, style));
-            }
-            open = marks;
-            previous = look;
+    let looks = settle_spaces(chars, style);
+    let runs: Vec<(usize, Vec<Mark>)> = looks
+        .chunk_by(|a, b| a == b)
+        .map(|run| (run.len(), Mark::all(&run[0], ticks)))
+        .collect();
+    let mut chars = chars.iter();
+    for (index, (length, marks)) in runs.iter().enumerate() {
+        let same = open.iter().take_while(|mark| marks.contains(mark)).count();
+        for mark in open.drain(same..).rev() {
+            out.push_str(&mark.write(false, style));
         }
-        match &char.written {
-            Some(written) => out.push_str(written),
-            None => out.push(char.shown),
+        let mut new: Vec<&Mark> = marks.iter().filter(|mark| !open.contains(mark)).collect();
+        new.sort_by_cached_key(|mark| {
+            let lasting = runs[index..]
+                .iter()
+                .take_while(|(_, marks)| marks.contains(mark));
+            let length: usize = lasting.map(|(length, _)| length).sum();
+            (matches!(mark, Mark::Code(_)), Reverse(length))
+        });
+        for mark in new {
+            out.push_str(&mark.write(true, style));
+            open.push(mark.clone());
+        }
+        for char in chars.by_ref().take(*length) {
+            match &char.written {
+                Some(written) => out.push_str(written),
+                None => out.push(char.shown),
+            }
         }
     }
     for mark in open.iter().rev() {
@@ -147,14 +167,20 @@ fn escape(chars: &[Char]) -> Vec<Char> {
 
 pub fn compose(chars: &[Char]) -> String {
     const LEAD: &str = "x ";
-    let styles = [Style::Markdown, Style::TaggedStrike, Style::Tags];
+    let styles = [
+        Style::Markdown,
+        Style::BareSpaces,
+        Style::TaggedStrike,
+        Style::Tags,
+    ];
     let first = write(chars, Style::Markdown);
     for chars in [chars, &escape(chars)] {
         for style in styles {
             let written = write(chars, style);
             let document = Document::new(format!("{LEAD}{written}"));
             let shown = &document.strips()[0].chars[LEAD.len()..];
-            let is_clear = style != Style::Markdown || is_strike_clear(&written);
+            let is_clear =
+                matches!(style, Style::TaggedStrike | Style::Tags) || is_strike_clear(&written);
             if is_clear && document.strips().len() == 1 && reads_the_same(shown, chars) {
                 return written;
             }

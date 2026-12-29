@@ -185,6 +185,26 @@ fn formats_toggle_and_come_back_exactly() {
 }
 
 #[test]
+fn formats_inside_formats_stay_in_markdown() {
+    let red = |edit: &mut Edit| edit.toggle(Format::Color(RED));
+    let inside = |written: &str| format!("<span style=\"color:#{RED:06X}\">{written}</span>");
+    let party = inside("party");
+    assert_eq!(
+        after_selecting("A **small party** in *it*", (0, 8), (0, 13), red),
+        format!("A **small {party}** in *it*")
+    );
+    assert_eq!(
+        after_selecting("A **small** party", (0, 2), (0, 13), red),
+        format!("A {}", inside("**small** party"))
+    );
+    let bold = |edit: &mut Edit| edit.toggle(Format::Bold);
+    assert_eq!(
+        after_selecting("*a b* c", (0, 2), (0, 5), bold),
+        "*a* ***b*** **c**"
+    );
+}
+
+#[test]
 fn links() {
     let link = |url: &str| Some(Link::new(url));
     let set = after_selecting("see this", (0, 4), (0, 8), |e| e.set_link(link("../A b")));
