@@ -3508,6 +3508,7 @@ impl Preview {
             style: card.style,
             tags: Vec::new(),
             comment: None,
+            is_locked: false,
         }))
     }
 
@@ -3598,6 +3599,7 @@ fn draft(kind: Kind) -> Card {
         style,
         tags: Vec::new(),
         comment: None,
+        is_locked: false,
     }
 }
 
@@ -3776,6 +3778,7 @@ mod tests {
             style: None,
             tags: Vec::new(),
             comment: None,
+            is_locked: false,
         }
     }
 

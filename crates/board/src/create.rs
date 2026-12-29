@@ -104,6 +104,7 @@ fn create_text(
         style,
         tags: Vec::new(),
         comment: None,
+        is_locked: false,
     })
 }
 
@@ -127,6 +128,7 @@ pub fn create_board(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
         style: None,
         tags: Vec::new(),
         comment: None,
+        is_locked: false,
     })
 }
 
@@ -191,6 +193,7 @@ fn add_file(
         style: None,
         tags: Vec::new(),
         comment: None,
+        is_locked: false,
     })
 }
 
