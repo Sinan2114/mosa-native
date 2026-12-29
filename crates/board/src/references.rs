@@ -221,6 +221,10 @@ fn rebase(
     Some(LINK.replace_all(text, link).into_owned())
 }
 
+pub fn linked_board(from: &[String], href: &str) -> Option<Vec<String>> {
+    resolve(from, href).filter(|path| path.iter().all(|name| is_plain(name)))
+}
+
 fn resolve(from: &[String], href: &str) -> Option<Vec<String>> {
     if href.is_empty() || ABSOLUTE.is_match(href) {
         return None;
@@ -255,6 +259,23 @@ mod tests {
 
     fn path(text: &str) -> Vec<String> {
         text.split_terminator('/').map(String::from).collect()
+    }
+
+    #[test]
+    fn a_link_never_leads_out_of_the_project() {
+        let linked = |href: &str| linked_board(&path("A"), href);
+        assert_eq!(linked("../D%20d"), Some(path("D d")));
+        assert_eq!(linked(".."), Some(Vec::new()));
+        for href in [
+            "../..",
+            "%2e%2e/%2e%2e",
+            "a%2Fb",
+            "C%3A",
+            "https://a.b",
+            "#x",
+        ] {
+            assert_eq!(linked(href), None, "{href}");
+        }
     }
 
     #[test]

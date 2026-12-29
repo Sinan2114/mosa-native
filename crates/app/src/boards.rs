@@ -16,8 +16,8 @@ use gpui_kit::*;
 use note::Format;
 
 use crate::canvas::{
-    Canvas, Commented, Crumb, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released, RenamedBoard,
-    TrashedCard, draw_draft,
+    Canvas, Commented, Crumb, FollowLink, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released,
+    RenamedBoard, TrashedCard, draw_draft,
 };
 use crate::colors::{ColorEvent, ColorPanel};
 use crate::comment_panel::CommentPanel;
@@ -202,6 +202,11 @@ impl Boards {
         })
         .detach();
         cx.subscribe_in(&canvas, window, |this, canvas, event, window, cx| {
+            let FollowLink(path) = event;
+            this.follow_link(canvas, path.clone(), window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&canvas, window, |this, canvas, event, window, cx| {
             let OpenImage(name) = event;
             this.open_image(canvas, name.clone(), window, cx);
         })
@@ -333,6 +338,29 @@ impl Boards {
             self.focus_page(window, cx);
         }
         cx.notify();
+    }
+
+    fn follow_link(
+        &mut self,
+        canvas: &Entity<Canvas>,
+        path: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut folder = self.root.clone();
+        folder.extend(&path);
+        let canvas = canvas.downgrade();
+        let exists = cx.background_spawn(async move { folder.is_dir() });
+        cx.spawn_in(window, async move |this, cx| {
+            if exists.await {
+                let _ = this.update_in(cx, |this, window, cx| this.go(path, window, cx));
+            } else {
+                let _ = canvas.update(cx, |canvas, cx| {
+                    canvas.warn("This board no longer exists.".into(), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     fn go(&mut self, path: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -2599,6 +2627,28 @@ mod tests {
         assert_eq!(colors(&dir)[1], Some(0xff5757));
         let text = fs::read_to_string(dir.path().join("Guest list.md")).unwrap();
         assert!(text.contains("New "), "{text}");
+    }
+
+    #[gpui_kit::test]
+    fn a_link_to_a_board_opens_it(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        let shown = |boards: &Entity<Boards>, cx: &mut VisualTestContext| {
+            boards.read_with(cx, |boards, _| match &boards.page {
+                Page::Board(canvas) => canvas.clone(),
+                Page::Problem(_) => panic!("no board"),
+            })
+        };
+        let follow = |href: &str, cx: &mut VisualTestContext| {
+            let path = board::linked_board(&[], href).unwrap();
+            shown(&boards, cx).update(cx, |_, cx| cx.emit(FollowLink(path)));
+            settle(cx);
+        };
+        follow("./Gone", cx);
+        assert_eq!(path(&boards, cx), "");
+        let notice = shown(&boards, cx).read_with(cx, |canvas, _| canvas.notice());
+        assert!(notice.is_some());
+        follow("./Menu", cx);
+        assert_eq!(path(&boards, cx), "Menu");
     }
 
     #[gpui_kit::test]

@@ -413,6 +413,12 @@ impl Page {
         boxes.map(|(_, area)| area.center()).collect()
     }
 
+    #[cfg(test)]
+    pub fn link_spots(&self) -> Vec<Point<Pixels>> {
+        let links = self.links().into_iter();
+        links.map(|(_, area)| area.center()).collect()
+    }
+
     fn sheet(&self) -> MutexGuard<'_, Sheet> {
         self.sheet.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -802,6 +808,7 @@ pub struct PageView {
     print: Print,
     zoom: f64,
     marks: Option<Marks>,
+    opens_links: bool,
 }
 
 impl PageView {
@@ -811,7 +818,13 @@ impl PageView {
             print,
             zoom,
             marks: None,
+            opens_links: true,
         }
+    }
+
+    pub fn for_editing(mut self) -> Self {
+        self.opens_links = false;
+        self
     }
 
     pub fn mark(&mut self, marks: Marks) {
@@ -877,9 +890,12 @@ impl Element for PageView {
         setting.width = bounds.size.width;
         self.page.lay(self.print, setting.clone(), window, cx);
         self.page.sheet().origin = bounds.origin;
-        let boxes = self.page.checkboxes().into_iter();
+        let boxes = self.page.checkboxes().into_iter().map(|(_, area)| area);
+        let links = self.opens_links.then(|| self.page.links());
+        let links = links.into_iter().flatten().map(|(_, area)| area);
         boxes
-            .map(|(_, area)| window.insert_hitbox(area, HitboxBehavior::Normal))
+            .chain(links)
+            .map(|area| window.insert_hitbox(area, HitboxBehavior::Normal))
             .collect()
     }
 

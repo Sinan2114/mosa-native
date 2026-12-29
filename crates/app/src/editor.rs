@@ -399,7 +399,7 @@ impl Editor {
     pub fn draw(this: &Entity<Self>, height: Option<f64>, zoom: f64, cx: &App) -> AnyElement {
         let editor = this.read(cx);
         let field = Field {
-            view: PageView::new(&editor.page, editor.print, zoom),
+            view: PageView::new(&editor.page, editor.print, zoom).for_editing(),
             editor: this.clone(),
         };
         let on = |act: fn(&mut Self, &mut Window, &mut Context<Self>)| {

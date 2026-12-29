@@ -371,6 +371,7 @@ pub fn count_label(board: &Board) -> String {
 }
 
 pub struct OpenBoard(pub String);
+pub struct FollowLink(pub Vec<String>);
 
 pub struct OpenImage(pub String);
 
@@ -2838,10 +2839,43 @@ impl Canvas {
             if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                 entity.update(cx, |this, cx| {
                     this.drag_to(event.position, cx);
+                    let link = this.clicked_link(event.position);
                     this.drop_drag(window, cx);
+                    if let Some(link) = link {
+                        this.follow(link.url(), cx);
+                    }
                 });
             }
         });
+    }
+
+    fn clicked_link(&self, at: Point<Pixels>) -> Option<note::Link> {
+        let drag = self.drag.as_ref().filter(|drag| !drag.is_moving)?;
+        let Action::Move {
+            pressed: Pressed::Card(index),
+            ..
+        } = drag.action
+        else {
+            return None;
+        };
+        let card = self.cards.get(index).filter(|_| !drag.adds)?;
+        let card = Some(card).filter(|card| card.is_note && !card.is_swatch())?;
+        card.page.link_at(at)
+    }
+
+    fn follow(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Some(path) = board::linked_board(&self.path(), url) {
+            cx.emit(FollowLink(path));
+            return;
+        }
+        let mail = Some(url).filter(|url| url.to_lowercase().starts_with("mailto:"));
+        match board::web_address(url).or(mail.map(String::from)) {
+            Some(url) => cx.open_url(&url),
+            None => self.warn(
+                "This link has no web address that can be opened.".into(),
+                cx,
+            ),
+        }
     }
 
     fn is_in_view(&self, index: usize) -> bool {
@@ -3524,6 +3558,7 @@ fn arrange(cards: Vec<Card>, columns: &[Column]) -> Vec<Placed> {
 }
 
 impl EventEmitter<OpenBoard> for Canvas {}
+impl EventEmitter<FollowLink> for Canvas {}
 impl EventEmitter<OpenImage> for Canvas {}
 impl EventEmitter<OpenSwatch> for Canvas {}
 impl EventEmitter<OpenTags> for Canvas {}
@@ -3797,6 +3832,30 @@ mod tests {
         keys("secondary-y", cx);
         assert_eq!(board::read(dir.path()).unwrap().len(), 3);
         assert_eq!(canvas.read_with(cx, |canvas, _| spots(canvas)), (a, b));
+    }
+
+    #[gpui_kit::test]
+    fn a_click_follows_the_links_of_a_note(cx: &mut TestAppContext) {
+        let text = "[Web page](https://example.com/a)\n\n[File link](file:///C:/a.exe)\n\nplain";
+        let (_dir, canvas, cx) = open_file(text, None, cx);
+        canvas.update(cx, |canvas, _| canvas.cards[0].set_text(text.into()));
+        settle(cx);
+        let links = canvas.read_with(cx, |canvas, _| canvas.cards[0].page.link_spots());
+        let (web, file) = (links[0], links[1]);
+        let away = web + point(px(40.), px(0.));
+        cx.update(|window, cx| window.drag(web, away, cx));
+        assert_eq!(cx.opened_url(), None);
+        settle(cx);
+        let web = canvas.read_with(cx, |canvas, _| canvas.cards[0].page.link_spots()[0]);
+        cx.simulate_click(web, Modifiers::shift());
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_click(web, Modifiers::default());
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
+        assert!(canvas.read_with(cx, |canvas, _| canvas.notice()).is_none());
+        settle(cx);
+        cx.simulate_click(file + (web - links[0]), Modifiers::default());
+        assert!(canvas.read_with(cx, |canvas, _| canvas.notice()).is_some());
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
     }
 
     #[gpui_kit::test]
