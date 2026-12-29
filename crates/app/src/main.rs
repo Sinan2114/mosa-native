@@ -7,7 +7,7 @@ mod colors;
 mod comment_panel;
 mod create;
 mod editor;
-mod format;
+mod format_bar;
 mod geometry;
 mod history;
 mod icon_picker;
@@ -70,6 +70,7 @@ fn main() {
             gpui_kit::init(cx);
             theme::add_fonts(cx);
             theme::init(theme::default_file(), cx);
+            editor::init(cx);
             windows::init(recent::default_file(), cx);
             cx.spawn(async move |cx| {
                 show(folder, cx).await;

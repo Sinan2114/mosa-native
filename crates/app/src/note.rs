@@ -1,3 +1,7 @@
+mod caret;
+
+use std::mem;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gpui_kit::component::ActiveTheme;
@@ -5,6 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use note::{Document, Kind, Look, Marker, Place, Strip};
 
+pub use self::caret::Marks;
 use crate::theme::{HEADING_FONT, Paper, palette};
 
 pub const TEXT_SIZE: f64 = 14.0;
@@ -112,6 +117,7 @@ impl Inks {
 impl Inks {
     fn on(&self, strip: &Strip) -> Hsla {
         match back(strip) {
+            _ if strip.kind == Kind::Code => self.code_text,
             Some(Back::Callout) => self.callout_text,
             _ => self.text,
         }
@@ -149,6 +155,7 @@ enum Back {
 
 #[derive(Default)]
 struct Sheet {
+    document: Arc<Document>,
     setting: Option<Setting>,
     laid: Vec<Laid>,
     backs: Vec<(Bounds<Pixels>, Back)>,
@@ -166,7 +173,7 @@ impl Laid {
 }
 
 pub struct Page {
-    document: Document,
+    document: Arc<Document>,
     sheet: Mutex<Sheet>,
 }
 
@@ -215,6 +222,84 @@ fn share(widths: &[(f64, f64)], room: f64) -> Vec<f64> {
     widths.iter().map(width).collect()
 }
 
+fn looks_the_same(old: &Strip, new: &Strip) -> bool {
+    let col = |strip: &Strip| strip.cell().map(|place| place.col);
+    let is_callout = |strip: &Strip| strip.quote.as_ref().map(|quote| quote.is_callout);
+    let same_kind = match (old.kind, new.kind) {
+        (Kind::Cell(_), Kind::Cell(_)) => col(old) == col(new),
+        (old, new) => old == new,
+    };
+    same_kind
+        && old.heading == new.heading
+        && old.depth == new.depth
+        && old.marker == new.marker
+        && is_callout(old) == is_callout(new)
+        && old.chars.len() == new.chars.len()
+        && (old.chars.iter().zip(&new.chars)).all(|(a, b)| a.shown == b.shown && a.look == b.look)
+}
+
+#[derive(Default)]
+struct Known {
+    old: Sheet,
+    front: usize,
+    back: usize,
+    count: usize,
+}
+
+impl Known {
+    fn new(old: Sheet, document: &Document) -> Self {
+        let (before, now) = (old.document.strips(), document.strips());
+        let same = |(old, new): &(&Strip, &Strip)| looks_the_same(old, new);
+        let front = before.iter().zip(now).take_while(same).count();
+        let ends = before[front..].iter().rev().zip(now[front..].iter().rev());
+        Self {
+            back: ends.take_while(same).count(),
+            count: now.len(),
+            front,
+            old,
+        }
+    }
+
+    fn place(&self, index: usize) -> Option<usize> {
+        if index < self.front {
+            Some(index)
+        } else if index + self.back >= self.count {
+            Some(index + self.old.laid.len() - self.count)
+        } else {
+            None
+        }
+    }
+
+    fn line(&mut self, index: usize) -> Option<WrappedLine> {
+        let place = self.place(index)?;
+        self.old.laid.get_mut(place)?.line.take()
+    }
+
+    fn columns(&self, strips: Range<usize>, cols: usize) -> Vec<Pixels> {
+        let places: Option<Vec<usize>> = strips.map(|strip| self.place(strip)).collect();
+        let places = places.unwrap_or_default();
+        let cell = places
+            .first()
+            .and_then(|first| self.old.document.strips().get(*first));
+        let table = cell
+            .and_then(Strip::cell)
+            .map(|place| self.old.document.table(place));
+        let is_whole = table.is_some_and(|table| {
+            table.cols == cols && places.iter().copied().eq(table.strips.clone())
+        });
+        let cells = places.iter().take(cols).filter(|_| is_whole);
+        cells
+            .map(|cell| self.old.laid[*cell].area.size.width)
+            .collect()
+    }
+
+    fn forget(&mut self, strips: Range<usize>) {
+        for strip in strips {
+            self.line(strip);
+        }
+    }
+}
+
 fn is_same_code(above: &Strip, below: &Strip) -> bool {
     above.kind == Kind::Code && below.kind == Kind::Code && above.block == below.block
 }
@@ -242,7 +327,6 @@ fn shape(
         font.family = mono.clone();
     }
     let ink = match strip.marker {
-        _ if is_code => inks.code_text,
         Some(Marker::Task(true)) => inks.done,
         _ => inks.on(strip),
     };
@@ -306,8 +390,15 @@ impl PartialEq for Page {
 impl Page {
     pub fn new(text: &str) -> Self {
         Self {
-            document: Document::new(text.into()),
+            document: Arc::new(Document::new(text.into())),
             sheet: Mutex::default(),
+        }
+    }
+
+    pub fn next(&self, document: &Arc<Document>) -> Self {
+        Self {
+            document: document.clone(),
+            sheet: Mutex::new(mem::take(&mut self.sheet())),
         }
     }
 
@@ -337,9 +428,7 @@ impl Page {
     }
 
     pub fn task_at(&self, at: Point<Pixels>) -> Option<usize> {
-        let mut boxes = self.checkboxes().into_iter();
-        let (strip, _) = boxes.find(|(_, area)| area.contains(&at))?;
-        self.document.strips()[strip].check
+        self.document.strips()[self.task_strip_at(at)?].check
     }
 
     pub fn is_only_a_table(&self) -> bool {
@@ -369,8 +458,17 @@ impl Page {
 
     fn lay(&self, print: Print, setting: Setting, window: &mut Window, cx: &App) -> Pixels {
         let mut sheet = self.sheet();
-        if sheet.setting.as_ref() != Some(&setting) {
-            *sheet = self.layout(print, setting, window, cx);
+        let is_same = sheet.setting.as_ref() == Some(&setting);
+        if !is_same || !Arc::ptr_eq(&sheet.document, &self.document) {
+            let old = mem::take(&mut *sheet);
+            let origin = old.origin;
+            let known = if is_same {
+                Known::new(old, &self.document)
+            } else {
+                Known::default()
+            };
+            *sheet = self.layout(print, setting, known, window, cx);
+            sheet.origin = origin;
         }
         sheet.height
     }
@@ -413,7 +511,14 @@ impl Page {
             .collect()
     }
 
-    fn layout(&self, print: Print, setting: Setting, window: &mut Window, cx: &App) -> Sheet {
+    fn layout(
+        &self,
+        print: Print,
+        setting: Setting,
+        mut known: Known,
+        window: &mut Window,
+        cx: &App,
+    ) -> Sheet {
         let scaled = |length: f64| px((length * setting.zoom) as f32);
         let strips = self.document.strips();
         let mut laid: Vec<Laid> = Vec::with_capacity(strips.len());
@@ -445,7 +550,12 @@ impl Page {
             let (area_left, wide, (side, top)) = match strip.cell() {
                 Some(place) => {
                     if place.row == 0 && place.col == 0 {
-                        cols = self.columns(place, whole, print, &setting, window, cx);
+                        let strips = self.document.table(place).strips.clone();
+                        cols = known.columns(strips.clone(), self.document.table(place).cols);
+                        if cols.is_empty() {
+                            known.forget(strips);
+                            cols = self.columns(place, whole, print, &setting, window, cx);
+                        }
                     }
                     let before = cols[..place.col].iter().copied();
                     let before = before.fold(px(0.), |sum, wide| sum + wide);
@@ -458,7 +568,8 @@ impl Page {
                 }
             };
             let room = (wide - scaled(2.0 * side)).max(HAIR);
-            let line = shape(strip, print, &setting, Some(room), window, cx);
+            let line = known.line(index);
+            let line = line.or_else(|| shape(strip, print, &setting, Some(room), window, cx));
             let tall = line.as_ref().map_or(row, |line| line.size(row).height);
             let tall = match strip.kind {
                 Kind::Rule => HAIR,
@@ -498,6 +609,7 @@ impl Page {
             }
         }
         Sheet {
+            document: self.document.clone(),
             laid,
             backs,
             height: y,
@@ -506,7 +618,7 @@ impl Page {
         }
     }
 
-    fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    fn paint(&self, marks: Option<&Marks>, window: &mut Window, cx: &mut App) {
         let sheet = self.sheet();
         let Some(setting) = &sheet.setting else {
             return;
@@ -515,6 +627,7 @@ impl Page {
             zoom: setting.zoom,
             inks: setting.inks,
         };
+        let origin = sheet.origin;
         let seen = window.content_mask().bounds;
         for (area, back) in &sheet.backs {
             brush.back(*area + origin, back, window);
@@ -535,9 +648,13 @@ impl Page {
             }
             let at = origin + laid.at;
             if let Some(line) = &laid.line {
-                let align = TextAlign::Left;
-                let _ = line.paint_background(at, laid.row, align, None, window, cx);
-                let _ = line.paint(at, laid.row, align, None, window, cx);
+                let _ = line.paint_background(at, laid.row, TextAlign::Left, None, window, cx);
+            }
+            if let Some(marks) = marks {
+                marks.paint_selection((index, strip, laid), setting, origin, window);
+            }
+            if let Some(line) = &laid.line {
+                let _ = line.paint(at, laid.row, TextAlign::Left, None, window, cx);
             }
             match strip.marker {
                 Some(Marker::Task(done)) => {
@@ -549,6 +666,9 @@ impl Page {
                 }
                 None => {}
             }
+        }
+        if let Some(marks) = marks {
+            marks.paint_caret(self, &sheet, &setting.inks, window);
         }
     }
 }
@@ -681,6 +801,7 @@ pub struct PageView {
     page: Arc<Page>,
     print: Print,
     zoom: f64,
+    marks: Option<Marks>,
 }
 
 impl PageView {
@@ -689,7 +810,12 @@ impl PageView {
             page: page.clone(),
             print,
             zoom,
+            marks: None,
         }
+    }
+
+    pub fn mark(&mut self, marks: Marks) {
+        self.marks = Some(marks);
     }
 }
 
@@ -761,7 +887,7 @@ impl Element for PageView {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
+        _: Bounds<Pixels>,
         _: &mut Setting,
         boxes: &mut Vec<Hitbox>,
         window: &mut Window,
@@ -770,7 +896,7 @@ impl Element for PageView {
         for hitbox in boxes {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
-        self.page.paint(bounds.origin, window, cx);
+        self.page.paint(self.marks.as_ref(), window, cx);
     }
 }
 

@@ -17,7 +17,6 @@ html5ever = "0.27"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 interprocess = "2"
 jiff = "1"
-markdown = "1"
 markup5ever_rcdom = "0.3"
 note = { path = "../note" }
 notify = "9"

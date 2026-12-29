@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use board::search::Place;
 use board::{Contents, Error};
+use gpui_kit::base::input::Escape;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, WindowExt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use note::Format;
 
 use crate::canvas::{
     Canvas, Commented, Crumb, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released, RenamedBoard,
@@ -19,6 +21,7 @@ use crate::canvas::{
 };
 use crate::colors::{ColorEvent, ColorPanel};
 use crate::comment_panel::CommentPanel;
+use crate::format_bar::{self, TextEdit};
 use crate::history::Way;
 use crate::icon_picker::{IconEvent, IconPicker};
 use crate::image_editor::{CloseImageEditor, ImageEditor};
@@ -67,6 +70,8 @@ enum Open {
     CardMore,
     Weight,
     CreateMore,
+    TextStyle,
+    TextMore,
     Swatch(String, Entity<ColorPanel>),
 }
 
@@ -514,6 +519,27 @@ impl Boards {
                 self.focus_page(window, cx);
                 self.open = (!was_open).then_some(Open::Weight);
             }
+            ToolEvent::TextStyle => {
+                let was_open = matches!(was_open, Some(Open::TextStyle));
+                self.open = (!was_open).then_some(Open::TextStyle);
+                self.focus_text(window, cx);
+            }
+            ToolEvent::TextMore => {
+                let was_open = matches!(was_open, Some(Open::TextMore));
+                self.open = (!was_open).then_some(Open::TextMore);
+                self.focus_text(window, cx);
+            }
+            ToolEvent::Text(edit) => {
+                let is_color = matches!(
+                    edit,
+                    TextEdit::Color(_) | TextEdit::Format(Format::Highlight(_))
+                );
+                self.open = was_open.filter(|_| is_color);
+                if let Page::Board(canvas) = &self.page {
+                    canvas.update(cx, |canvas, cx| canvas.edit_text(edit, window, cx));
+                }
+                self.focus_text(window, cx);
+            }
             ToolEvent::Line(edit) => {
                 if let Page::Board(canvas) = &self.page {
                     canvas.update(cx, |canvas, cx| canvas.edit_line(edit, window, cx));
@@ -595,6 +621,12 @@ impl Boards {
             let field = canvas.render_comment_field(cx)?;
             Some(field.into_any_element())
         })
+    }
+
+    fn focus_text(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Page::Board(canvas) = &self.page {
+            canvas.update(cx, |canvas, cx| canvas.focus_text(window, cx));
+        }
     }
 
     fn render_comment(&self, cx: &mut App) -> Option<Deferred> {
@@ -835,6 +867,14 @@ impl Boards {
                     let weight = self.card_tools.line?.weight;
                     let menu = toolbar::weight_menu(weight, on_event, cx);
                     (Menu::Weight, menu.into_any_element())
+                }
+                Open::TextStyle => {
+                    let menu = format_bar::style_menu(self.card_tools.text.as_ref()?, on_event, cx);
+                    (Menu::TextStyle, menu.into_any_element())
+                }
+                Open::TextMore => {
+                    let menu = format_bar::more_menu(self.card_tools.text.as_ref()?, on_event, cx);
+                    (Menu::TextMore, menu.into_any_element())
                 }
                 Open::CardMore => {
                     let menu = toolbar::card_menu(&self.card_tools, on_event, cx)?;
@@ -1469,6 +1509,10 @@ impl Render for Boards {
                         let mut cards = cards.iter();
                         cards.any(|cards| cards.line.is_some())
                     }
+                    Some(Open::TextStyle | Open::TextMore) => {
+                        let mut cards = cards.iter();
+                        cards.any(|cards| cards.text.is_some())
+                    }
                     Some(Open::CreateMore) => cards.is_none(),
                     Some(Open::Swatch(name, _)) => canvas.read(cx).swatch(name).is_some(),
                     None => true,
@@ -1503,6 +1547,14 @@ impl Render for Boards {
             .overflow_hidden()
             .flex()
             .flex_col()
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                let is_text = matches!(this.open, Some(Open::TextStyle | Open::TextMore));
+                if this.open.take_if(|_| is_text).is_some() {
+                    cx.stop_propagation();
+                    this.focus_text(window, cx);
+                    cx.notify();
+                }
+            }))
             .capture_key_down(cx.listener(Self::close_menu))
             .child(listener.absolute().size_full())
             .child(div().flex_none().h(windows::TITLE_BAR))
@@ -1574,6 +1626,7 @@ mod tests {
 
     fn open(cx: &mut TestAppContext) -> (TempDir, Entity<Boards>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
+        cx.update(crate::editor::init);
         let dir = tempfile::tempdir().unwrap();
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/Garden Party");
         copy(&example, dir.path());
@@ -2540,11 +2593,61 @@ mod tests {
         let (dir, boards, cx) = open(cx);
         double_click(&boards, "Guest list.md", cx);
         cx.simulate_input("New ");
+        cx.simulate_keystrokes("escape");
         use_tool("Color", cx);
         press("Red", cx);
         assert_eq!(colors(&dir)[1], Some(0xff5757));
         let text = fs::read_to_string(dir.path().join("Guest list.md")).unwrap();
         assert!(text.contains("New "), "{text}");
+    }
+
+    #[gpui_kit::test]
+    fn the_bar_changes_the_text_being_edited(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let path = dir.path().join("Guest list.md");
+        double_click(&boards, "Guest list.md", cx);
+        let text = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            settle(cx);
+            fs::read_to_string(&path).unwrap()
+        };
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("one\ntwo");
+        cx.simulate_keystrokes("secondary-a secondary-alt-0");
+        use_tool("Bold", cx);
+        assert_eq!(text(cx), "**one**\n\n**two**\n");
+        use_tool("Bold", cx);
+        use_tool("List", cx);
+        assert_eq!(text(cx), "- one\n- two\n");
+        use_tool("To-do", cx);
+        assert_eq!(text(cx), "- [ ] one\n- [ ] two\n");
+        use_tool("To-do", cx);
+        cx.simulate_keystrokes("secondary-end shift-secondary-left");
+
+        use_tool("Text style", cx);
+        press("Highlight Pink", cx);
+        let pink = "<mark style=\"background:#FFA4DE\">two</mark>";
+        assert!(text(cx).to_lowercase().contains(&pink.to_lowercase()));
+        press("Color Blue", cx);
+        let blue = "<span style=\"color:#4EBAFD\">two</span>";
+        assert!(text(cx).to_lowercase().contains(&blue.to_lowercase()));
+        press("Color Blue", cx);
+        assert!(text(cx).contains("<span"));
+        press("Color Default", cx);
+        press("Large heading", cx);
+        assert_eq!(text(cx), "one\n\n# two\n");
+        assert!(boards.read_with(cx, |boards, _| boards.open.is_none()));
+
+        cx.simulate_input("three");
+        use_tool("Text style", cx);
+        cx.simulate_keystrokes("escape");
+        assert!(boards.read_with(cx, |boards, _| boards.open.is_none()));
+        use_tool("More options", cx);
+        press("Inline code", cx);
+        cx.simulate_input("x");
+        assert_eq!(text(cx), "one\n\n# three`x`\n");
+        use_tool("Back", cx);
+        assert!(!has_tool("Bold", cx));
     }
 
     #[gpui_kit::test]

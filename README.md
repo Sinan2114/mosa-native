@@ -156,6 +156,21 @@ On a board:
 | `Enter`, while naming a board    | Keeps the new name. `Escape` discards it    |
 | `Escape`, or a click outside it  | Stops editing                               |
 
+While you edit a note, the tools at the left change its format too:
+
+| Control                          | What it does                                |
+| -------------------------------- | ------------------------------------------- |
+| `Ctrl` + `B`, `I`, `E`           | Bold, italic, inline code                   |
+| `Ctrl` + `Shift` + `S`           | Strikethrough                               |
+| `Ctrl` + `Alt` + `1`, `2`, `0`   | Large heading, heading, normal text         |
+| `Ctrl` + `Alt` + `C`, `N`        | Code block, callout                         |
+| `Ctrl` + `Shift` + `B`           | Quote                                       |
+| `Ctrl` + `Shift` + `7`, `8`, `9` | Numbered list, list, tasks                  |
+| `Tab`, `Shift` + `Tab`           | Moves a list item, or changes of cell       |
+| `Enter`, `Shift` + `Enter`       | New paragraph, new line                     |
+| `Ctrl` + `Z`                     | Undoes the last change of the text          |
+| Click **Text style**             | Offers the styles, colors and highlights    |
+
 On a large image:
 
 | Control                          | What it does                                |
@@ -283,7 +298,7 @@ quotes, callouts, code and dividers. Any other Markdown stays as plain text.
 | -------------- | ------------------------------------------------- |
 | `crates/app`   | The app: window, canvas and mouse                 |
 | `crates/board` | Reads and saves boards, without any interface     |
-| `crates/note`  | Reads the Markdown of a note                      |
+| `crates/note`  | Reads and edits the Markdown of a note            |
 | `docs`         | How to publish a version, and images              |
 | `scripts`      | What the release needs besides Cargo              |
 | `installer`    | The installer for Windows                         |

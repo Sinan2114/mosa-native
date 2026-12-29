@@ -4585,7 +4585,6 @@ dependencies = [
  "image",
  "interprocess",
  "jiff 1.1.1",
- "markdown",
  "markup5ever_rcdom",
  "note",
  "notify",
@@ -4770,6 +4769,7 @@ name = "note"
 version = "0.1.0"
 dependencies = [
  "pulldown-cmark",
+ "unicode-segmentation",
 ]
 
 [[package]]
