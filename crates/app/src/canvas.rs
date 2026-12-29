@@ -817,6 +817,13 @@ impl Canvas {
         }
     }
 
+    pub fn link_text(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editing) = &self.editing {
+            let editor = editing.editor.clone();
+            editor.update(cx, |editor, cx| editor.set_link(typed, window, cx));
+        }
+    }
+
     pub fn focus_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editing) = &self.editing {
             let editor = editing.editor.clone();

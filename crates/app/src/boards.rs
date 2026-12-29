@@ -10,6 +10,7 @@ use board::search::Place;
 use board::{Contents, Error};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, WindowExt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -71,8 +72,15 @@ enum Open {
     Weight,
     CreateMore,
     TextStyle,
+    TextLink(Entity<InputState>),
     TextMore,
     Swatch(String, Entity<ColorPanel>),
+}
+
+impl Open {
+    fn is_for_text(&self) -> bool {
+        matches!(self, Self::TextStyle | Self::TextLink(..) | Self::TextMore)
+    }
 }
 
 enum SidePanel {
@@ -552,6 +560,10 @@ impl Boards {
                 self.open = (!was_open).then_some(Open::TextStyle);
                 self.focus_text(window, cx);
             }
+            ToolEvent::TextLink => match was_open {
+                Some(Open::TextLink(..)) => self.focus_text(window, cx),
+                _ => self.open_link(window, cx),
+            },
             ToolEvent::TextMore => {
                 let was_open = matches!(was_open, Some(Open::TextMore));
                 self.open = (!was_open).then_some(Open::TextMore);
@@ -649,6 +661,30 @@ impl Boards {
             let field = canvas.render_comment_field(cx)?;
             Some(field.into_any_element())
         })
+    }
+
+    fn open_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let link = self.card_tools.text.as_ref();
+        let link = link.and_then(|text| text.link.clone()).unwrap_or_default();
+        let field = cx.new(|cx| {
+            let mut field = InputState::new(window, cx).placeholder("https://");
+            field.set_value(link, window, cx);
+            field.focus(window, cx);
+            field
+        });
+        cx.subscribe_in(&field, window, |this, field, event, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                let typed = field.read(cx).value();
+                if let Page::Board(canvas) = &this.page {
+                    canvas.update(cx, |canvas, cx| canvas.link_text(&typed, window, cx));
+                }
+                this.open = None;
+                this.focus_text(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.open = Some(Open::TextLink(field));
     }
 
     fn focus_text(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -899,6 +935,10 @@ impl Boards {
                 Open::TextStyle => {
                     let menu = format_bar::style_menu(self.card_tools.text.as_ref()?, on_event, cx);
                     (Menu::TextStyle, menu.into_any_element())
+                }
+                Open::TextLink(field) => {
+                    let form = format_bar::link_form(field, cx);
+                    (Menu::TextLink, form.into_any_element())
                 }
                 Open::TextMore => {
                     let menu = format_bar::more_menu(self.card_tools.text.as_ref()?, on_event, cx);
@@ -1537,7 +1577,7 @@ impl Render for Boards {
                         let mut cards = cards.iter();
                         cards.any(|cards| cards.line.is_some())
                     }
-                    Some(Open::TextStyle | Open::TextMore) => {
+                    Some(Open::TextStyle | Open::TextLink(..) | Open::TextMore) => {
                         let mut cards = cards.iter();
                         cards.any(|cards| cards.text.is_some())
                     }
@@ -1576,7 +1616,7 @@ impl Render for Boards {
             .flex()
             .flex_col()
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                let is_text = matches!(this.open, Some(Open::TextStyle | Open::TextMore));
+                let is_text = this.open.as_ref().is_some_and(Open::is_for_text);
                 if this.open.take_if(|_| is_text).is_some() {
                     cx.stop_propagation();
                     this.focus_text(window, cx);
@@ -2688,6 +2728,19 @@ mod tests {
         assert_eq!(text(cx), "one\n\n# two\n");
         assert!(boards.read_with(cx, |boards, _| boards.open.is_none()));
 
+        for (typed, link) in [
+            ("a.com", "[two](https://a.com)"),
+            ("../b", "[two](../b)"),
+            ("", "two"),
+        ] {
+            use_tool("Link", cx);
+            cx.simulate_keystrokes("secondary-a backspace");
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("enter");
+            assert_eq!(text(cx), format!("one\n\n# {link}\n"));
+        }
+        use_tool("Link", cx);
+        cx.simulate_keystrokes("escape");
         cx.simulate_input("three");
         use_tool("Text style", cx);
         cx.simulate_keystrokes("escape");

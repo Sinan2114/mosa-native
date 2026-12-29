@@ -6,7 +6,7 @@ use gpui_kit::base::input::{Copy, Cut, Escape, Paste, SelectAll};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use note::{Block, Char, Edit, Format, List, Pos, Strip};
+use note::{Block, Char, Edit, Format, Link, List, Pos, Strip};
 
 use crate::format_bar::{TextEdit, TextTools};
 use crate::note::{Marks, Page, PageView, Print};
@@ -199,6 +199,7 @@ impl Editor {
             is_code: edit.is_on(Format::Code),
             color: look.color,
             highlight: look.highlight,
+            link: edit.link().map(|link| link.url().into()),
         }
     }
 
@@ -210,6 +211,20 @@ impl Editor {
             TextEdit::Format(format) => it.toggle(format),
             TextEdit::List(list) => it.toggle_list(list),
             TextEdit::Block(block) => it.set_block(block),
+        };
+        self.change(change, window, cx);
+    }
+
+    pub fn set_link(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = typed.trim();
+        let old = self.edit.link();
+        if old.as_ref().is_some_and(|old| old.url() == typed) {
+            return;
+        }
+        let link = (!typed.is_empty()).then(|| Link::new(&full_address(typed)));
+        let change = |edit: &mut Edit| match link {
+            Some(link) if old.is_none() => edit.insert_link(typed, link),
+            link => edit.set_link(link),
         };
         self.change(change, window, cx);
     }
@@ -504,6 +519,21 @@ impl Editor {
             self.edit.move_to(from, false);
             self.edit.move_to(to, true);
         }
+    }
+}
+
+fn full_address(typed: &str) -> String {
+    let scheme = typed.split_once(':').map_or("", |(scheme, _)| scheme);
+    let mut letters = scheme.chars();
+    let has_scheme = letters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && letters.all(|letter| letter.is_ascii_alphanumeric() || "_+.-".contains(letter));
+    let is_relative = [".", ".."].contains(&typed.split('/').next().unwrap_or_default());
+    if has_scheme || is_relative {
+        typed.into()
+    } else {
+        format!("https://{typed}")
     }
 }
 

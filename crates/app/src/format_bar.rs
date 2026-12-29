@@ -1,3 +1,4 @@
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::*;
@@ -58,6 +59,7 @@ pub struct TextTools {
     pub is_code: bool,
     pub color: Option<u32>,
     pub highlight: Option<u32>,
+    pub link: Option<String>,
 }
 
 impl TextTools {
@@ -221,6 +223,24 @@ pub fn style_menu(
         .child(div().p(px(8.)).children(blocks))
         .child(group("Color", [plain].into_iter().chain(inks).collect()))
         .child(group("Highlight", highlights.into()))
+}
+
+pub fn link_form(field: &Entity<InputState>, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .w(px(272.))
+        .p(px(16.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().muted_foreground)
+                .child("Link URL"),
+        )
+        .child(Input::new(field).id("link-url").aria_label("Link URL"))
 }
 
 pub fn more_menu(
