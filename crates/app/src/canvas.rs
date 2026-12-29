@@ -1830,7 +1830,8 @@ impl Canvas {
     fn selected_spots(&self) -> Vec<(usize, Spot)> {
         let cards = self.cards.iter().enumerate();
         cards
-            .filter(|(_, card)| card.slot.is_none() && self.selected.contains(&card.name))
+            .filter(|(_, card)| card.slot.is_none() && !card.place.is_locked)
+            .filter(|(_, card)| self.selected.contains(&card.name))
             .map(|(index, card)| (index, card.spot))
             .collect()
     }
@@ -3046,6 +3047,7 @@ impl Canvas {
         };
         let padlock = self.render_padlock(card.padlock(), cx);
         let is_fixed = card.look.is_some() || card.is_swatch() || card.slot.is_some();
+        let is_fixed = is_fixed || card.place.is_locked;
         let sides = (!is_fixed).then(|| self.render_sides(index, cx));
         div()
             .id(format!("card-{name}"))

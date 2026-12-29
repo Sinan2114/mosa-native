@@ -75,7 +75,9 @@ impl Canvas {
             is_moving: true,
             action: Action::Move { pressed: Pressed::Card(_), grabbed },
             ..
-        }) if !grabbed.is_from_tray && self.selected_columns.is_empty())
+        }) if !grabbed.is_from_tray
+            && !grabbed.spots.is_empty()
+            && self.selected_columns.is_empty())
     }
 
     pub(super) fn is_over_tray(&self) -> bool {

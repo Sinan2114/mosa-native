@@ -212,7 +212,10 @@ impl Canvas {
         let columns = columns.filter(|column| !self.selected_columns.contains(&column.id));
         let names = columns.flat_map(|column| &column.cards);
         let names = names.filter(|name| self.selected.contains(*name));
-        names.filter_map(|name| self.index_of(name)).collect()
+        let cards = names.filter_map(|name| self.index_of(name));
+        cards
+            .filter(|index| !self.cards[*index].place.is_locked)
+            .collect()
     }
 
     pub(super) fn find_gap(&self, cursor: Spot) -> Option<Gap> {
@@ -221,6 +224,7 @@ impl Canvas {
         };
         let is_free = grabbed.is_from_tray || self.selected_columns.is_empty();
         if !matches!(pressed, Pressed::Card(_))
+            || grabbed.spots.is_empty()
             || !is_free
             || self.is_dragging_outside()
             || self.is_over_tray()
@@ -1114,6 +1118,36 @@ mod tests {
         drag((638.0, 100.0), (700.0, 100.0), cx);
         assert_eq!(frame(&canvas, "1", cx), [300.0, 0.0, 338.0, 230.0]);
         assert_eq!(layout(&dir), saved);
+    }
+
+    #[gpui_kit::test]
+    fn a_locked_card_only_moves_with_its_column(cx: &mut TestAppContext) {
+        let lock = |layout: String, name: &str| {
+            let entry = format!(r#""name": "{name}","#);
+            layout.replace(&entry, &format!(r#"{entry} "locked": true,"#))
+        };
+        let locked = lock(lock(BOARD.into(), "A.md"), "B.md");
+        let (dir, canvas, cx) = open(&locked, cx);
+        let before = layout(&dir);
+        drag((100.0, 80.0), (100.0, 200.0), cx);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.selected.contains("A.md")));
+        drag((100.0, 80.0), (400.0, 60.0), cx);
+        drag((200.0, 50.0), (260.0, 50.0), cx);
+        drag((196.0, 96.0), (260.0, 160.0), cx);
+        click(100.0, 80.0, cx);
+        keys("right shift-down", cx);
+        drag((400.0, 100.0), (100.0, 520.0), cx);
+        assert_eq!(layout(&dir), before);
+
+        keys("secondary-a", cx);
+        drag((100.0, 80.0), (110.0, 80.0), cx);
+        assert_eq!(area(&canvas, "A.md", cx)[..2], [0.0, 0.0]);
+        assert_eq!(area(&canvas, "C.md", cx)[..2], [10.0, 300.0]);
+        assert_eq!(frame(&canvas, "1", cx)[..2], [310.0, 0.0]);
+        assert_eq!(area(&canvas, "B.md", cx)[..2], [318.0, 78.0]);
+        check(&dir, &canvas, cx);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
     }
 
     #[gpui_kit::test]

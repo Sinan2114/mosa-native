@@ -739,7 +739,8 @@ impl Canvas {
         });
         let moves = |card: &Placed| {
             let is_chosen = self.selected.contains(&card.name);
-            card.slot.is_none() && (is_chosen || joined.contains(&Some(&*card.name)))
+            let is_free = card.slot.is_none() && !card.place.is_locked;
+            is_free && (is_chosen || joined.contains(&Some(&*card.name)))
         };
         let cards = self.cards.iter().enumerate();
         let started_at = cards.filter(|(_, card)| moves(card));
@@ -1371,6 +1372,17 @@ mod tests {
         assert_eq!(ends, [20.0, 220.0].map(|x| End::Loose { x, y: 400.0 }));
         drag((40., 100.), (42., 104.), cx);
         assert_eq!(spots(cx), [(20.0, 50.0), (410.0, 40.0)]);
+    }
+
+    #[gpui_kit::test]
+    fn a_line_does_not_move_a_locked_card(cx: &mut TestAppContext) {
+        let layout = BOARD.replace(r#""A.md", "x""#, r#""A.md", "locked": true, "x""#);
+        let (dir, canvas, cx) = open(&layout, cx);
+        drag((300., 52.), (310., 92.), cx);
+        check(&dir, &canvas, cx);
+        let cards = saved(&dir).cards;
+        let spots = [0, 1].map(|index: usize| cards[index].position.unwrap());
+        assert_eq!(spots, [(0.0, 0.0), (410.0, 40.0)]);
     }
 
     #[gpui_kit::test]
