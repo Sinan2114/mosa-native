@@ -4180,6 +4180,35 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn pasting_keeps_the_formats(cx: &mut TestAppContext) {
+        let html = "<p>x <b>bold</b> <a href=\"https://a.com\">link</a></p><ul><li>one</li></ul>";
+        let line = "<b>bold</b>";
+        let mut paste = |text: &str, html: &str, keys: &[&str]| {
+            crate::editor::COPIED.set(Some(html.into()));
+            cx.write_to_clipboard(ClipboardItem::new_string("plain".into()));
+            typed(text, &[&["secondary-end"], keys].concat(), cx)
+        };
+        let whole = "one x **bold** [link](https://a.com)\n\n- one";
+        assert_eq!(paste("one ", html, &["secondary-v"]), whole);
+        assert_eq!(paste("one ", line, &["secondary-v"]), "one **bold**");
+        assert_eq!(paste("one ", html, &["secondary-shift-v"]), "one plain");
+        assert_eq!(paste("one ", html, &["secondary-v", "secondary-z"]), "one ");
+        assert_eq!(
+            paste("```\none\n```", line, &["secondary-v"]),
+            "```\noneplain\n```"
+        );
+        let table = "|a|b|\n|-|-|\n|c|d|";
+        assert_eq!(
+            paste(table, line, &["secondary-v"]),
+            "|a|b|\n|-|-|\n|c|d**bold**|"
+        );
+        assert_eq!(
+            paste(table, html, &["secondary-v"]),
+            "|a|b|\n|-|-|\n|c|dplain|"
+        );
+    }
+
+    #[gpui_kit::test]
     fn an_accent_is_composed_before_it_is_written(cx: &mut TestAppContext) {
         let (dir, canvas, cx) = open_file("one", None, cx);
         double_click(point(px(320.), px(60.)), cx);

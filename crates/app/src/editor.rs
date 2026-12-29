@@ -6,7 +6,7 @@ use gpui_kit::base::input::{Copy, Cut, Escape, Paste, SelectAll};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use note::{Block, Char, Edit, Format, Link, List, Pos, Strip};
+use note::{Block, Char, Edit, Format, Kind, Link, List, Pos, Strip};
 
 use crate::format_bar::{TextEdit, TextTools};
 use crate::note::{Marks, Page, PageView, Print};
@@ -17,7 +17,10 @@ const BLINK: Duration = Duration::from_millis(500);
 const SCROLL_MARGIN: Pixels = px(8.);
 const CONTEXT: &str = "Note";
 
-actions!(note, [NextCell, PreviousCell, Bullets, Numbers, Tasks]);
+actions!(
+    note,
+    [NextCell, PreviousCell, Bullets, Numbers, Tasks, PastePlain]
+);
 
 #[cfg(target_os = "macos")]
 macro_rules! with {
@@ -42,6 +45,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(with!("c"), Copy, here),
         KeyBinding::new(with!("x"), Cut, here),
         KeyBinding::new(with!("v"), Paste, here),
+        KeyBinding::new(with!("shift-v"), PastePlain, here),
         KeyBinding::new(with!("a"), SelectAll, here),
         KeyBinding::new(with!("shift-7"), Numbers, here),
         KeyBinding::new(with!("shift-8"), Bullets, here),
@@ -393,6 +397,22 @@ impl Editor {
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let document = self.edit.document().clone();
+        let strip = &document.strips()[self.edit.selection().0.strip];
+        let is_cell = strip.cell().is_some();
+        let takes_formats = is_cell || strip.kind == Kind::Text;
+        let written = takes_formats
+            .then(copied_html)
+            .flatten()
+            .and_then(|html| note::from_html(&html))
+            .filter(|written| !is_cell || !written.contains(['\n', '|']));
+        match written {
+            Some(written) => self.change(|edit| edit.insert(&written), window, cx),
+            None => self.paste_plain(window, cx),
+        }
+    }
+
+    fn paste_plain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
         if let Some(text) = text {
             self.change(|edit| edit.insert(&text), window, cx);
@@ -449,6 +469,7 @@ impl Editor {
             this.change(Edit::delete_selection, window, cx);
         });
         let paste = on(Self::paste);
+        let paste_plain = on(Self::paste_plain);
         let select_all = on(|this, _, cx| this.select_all(cx));
         let list = |list: List| {
             let this = this.clone();
@@ -470,6 +491,7 @@ impl Editor {
             .on_action(move |_: &Copy, window, cx| copy(window, cx))
             .on_action(move |_: &Cut, window, cx| cut(window, cx))
             .on_action(move |_: &Paste, window, cx| paste(window, cx))
+            .on_action(move |_: &PastePlain, window, cx| paste_plain(window, cx))
             .on_action(move |_: &SelectAll, window, cx| select_all(window, cx))
             .on_action(move |_: &Bullets, window, cx| bullets(window, cx))
             .on_action(move |_: &Numbers, window, cx| numbers(window, cx))
@@ -538,6 +560,21 @@ impl Editor {
             self.edit.move_to(to, true);
         }
     }
+}
+
+#[cfg(not(test))]
+fn copied_html() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get().html().ok()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static COPIED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn copied_html() -> Option<String> {
+    COPIED.with_borrow(Clone::clone)
 }
 
 fn full_address(typed: &str) -> String {
