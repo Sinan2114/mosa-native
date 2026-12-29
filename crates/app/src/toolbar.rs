@@ -8,6 +8,9 @@ use gpui_kit::*;
 
 use board::Weight;
 
+use note::{Format, List};
+
+use crate::format_bar::{TextEdit, TextTools};
 use crate::icons::{Glyph, logo};
 use crate::theme::{Palette, TOOL_NONE, TOOL_PINK, TOOL_TEAL, palette};
 
@@ -54,6 +57,14 @@ const WEIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
 const THIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" stroke="#000"><path d="M2 10h16" stroke-width="1"/></svg>"##;
 const MEDIUM: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" stroke="#000"><path d="M2 10h16" stroke-width="2"/></svg>"##;
 const THICK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" stroke="#000"><path d="M2 10h16" stroke-width="4"/></svg>"##;
+
+const BOLD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 10.5h4a2.75 2.75 0 0 1 0 5.5h-4zM12.5 16h4.75a2.75 2.75 0 0 1 0 5.5H12.5z" stroke-width="2.3"/></svg>"##;
+const ITALIC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 10h5.5M12 22h5.5M17.3 10l-2.6 12" stroke-width="2.1"/></svg>"##;
+const STRIKETHROUGH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 16.25h16"/><path d="M19.5 12.2c-.5-1.5-1.9-2.2-3.6-2.2-2 0-3.5 1-3.5 2.7 0 1.2.7 2 1.8 2.5M12.3 19.5c.5 1.7 2 2.5 3.9 2.5 2.1 0 3.7-1 3.7-2.9 0-.6-.2-1.1-.5-1.5" stroke-width="1.9"/></svg>"##;
+const LIST: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.75 11.25h8.5M14.75 16h8.5M14.75 20.75h8.5"/><path d="M9.75 11.25h.01M9.75 16h.01M9.75 20.75h.01" stroke-width="2.8"/></svg>"##;
+const NUMBERED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.75 11.25h8.5M14.75 16h8.5M14.75 20.75h8.5"/><path d="M8.5 10.2 9.9 9.4v4M8.4 18.9c.3-.9 2.4-.8 2.4.4 0 .9-1.3 1.5-2.5 2.7h2.6" stroke-width="1.2"/></svg>"##;
+const TODO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.75 12l1.5 1.5 3-3.25M7.75 20l1.5 1.5 3-3.25M16.25 12h8M16.25 20h8"/></svg>"##;
+const TEXT_STYLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(-1.5 3.5)" d="M10 9.7V6h12v3.7h-1.2c-.3-1.5-.8-2.2-2-2.2h-1.2v8.2c0 .6.3.8 1.7.9V18h-6.6v-1.4c1.4-.1 1.7-.3 1.7-.9V7.5h-1.2c-1.2 0-1.7.7-2 2.2z"/></svg>"##;
 
 const CAN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M3.5 4h25l-2.2 24.2a2 2 0 0 1-2 1.8H7.7a2 2 0 0 1-2-1.8z"/></svg>"##;
 const CAN_SHADE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M3.4 6h25.2l-.2 2L4 10.4z"/></svg>"##;
@@ -144,6 +155,7 @@ pub struct LineTools {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardTools {
+    pub text: Option<TextTools>,
     pub line: Option<LineTools>,
     pub locks_columns: Option<bool>,
     pub takes_color: bool,
@@ -166,6 +178,8 @@ pub enum Menu {
     CardMore,
     CreateMore,
     Weight,
+    TextStyle,
+    TextMore,
 }
 
 pub struct Bar {
@@ -200,6 +214,9 @@ pub enum ToolEvent {
     Weight,
     EditImage,
     Caption,
+    Text(TextEdit),
+    TextStyle,
+    TextMore,
     Back,
     Trash,
 }
@@ -564,15 +581,27 @@ fn card_tools(
     });
     let tags = tools.takes_tags.then(|| {
         let (popover, on_event) = (bar.popover(Menu::Tags), on_event.clone());
-        menu_tool("Tags", TAGS, popover, colors, move |window, cx| {
-            on_event(ToolEvent::Tags, window, cx);
-        })
+        menu_tool(
+            "Tags",
+            ink(TAGS, colors),
+            popover,
+            colors,
+            move |window, cx| {
+                on_event(ToolEvent::Tags, window, cx);
+            },
+        )
     });
     let comment = tools.takes_comment.then(|| {
         let (popover, on_event) = (bar.popover(Menu::Comment), on_event.clone());
-        menu_tool("Comment", COMMENT, popover, colors, move |window, cx| {
-            on_event(ToolEvent::Comment, window, cx);
-        })
+        menu_tool(
+            "Comment",
+            ink(COMMENT, colors),
+            popover,
+            colors,
+            move |window, cx| {
+                on_event(ToolEvent::Comment, window, cx);
+            },
+        )
     });
     let more = on_event.clone();
     let edit = on_event.clone();
@@ -601,6 +630,8 @@ fn card_tools(
                 .child(caption_icon(colors))
                 .child(name("Caption", colors)),
         );
+    let text_tools = tools.text.as_ref();
+    let text_tools = text_tools.map(|text| format_tools(text, bar, colors, on_event.clone()));
     let line = tools
         .line
         .map(|line| line_tools(line, bar, colors, on_event.clone()));
@@ -667,6 +698,7 @@ fn card_tools(
         .children(tools.can_edit_image.then_some(caption))
         .children(repeat)
         .children(line.into_iter().flatten())
+        .children(text_tools.into_iter().flatten())
         .children(has_more.then(|| {
             let popover = bar.popover(Menu::CardMore);
             more_button("More options", popover, colors, move |window, cx| {
@@ -677,7 +709,7 @@ fn card_tools(
 
 fn menu_tool(
     label: &'static str,
-    drawing: &'static [u8],
+    drawing: impl IntoElement,
     popover: Option<Deferred>,
     colors: &Palette,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
@@ -687,7 +719,7 @@ fn menu_tool(
         .size(px(32.))
         .rounded(px(4.))
         .bg(tile_color(is_open, colors))
-        .child(svg().data(drawing).size_full().text_color(colors.text));
+        .child(drawing);
     let button = button(label, colors)
         .test_support()
         .aria_expanded(is_open)
@@ -784,6 +816,54 @@ fn line_tools(
     .into_iter()
     .flatten()
     .collect()
+}
+
+fn format_tools(
+    text: &TextTools,
+    bar: &mut Bar,
+    colors: &Palette,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+) -> Vec<Div> {
+    let send = |event: fn() -> ToolEvent| {
+        let on_event = on_event.clone();
+        move |window: &mut Window, cx: &mut App| on_event(event(), window, cx)
+    };
+    let toggle = |label: &'static str, icon, is_on: bool, edit| {
+        let on_event = on_event.clone();
+        let on_click = move |window: &mut Window, cx: &mut App| {
+            on_event(ToolEvent::Text(edit), window, cx);
+        };
+        toggle_tool(label, tile(icon, colors), is_on, colors, on_click)
+    };
+    let list = |label, icon, list| {
+        let is_on = text.list == Some(list);
+        toggle(label, icon, is_on, TextEdit::List(list))
+    };
+    let format = |label, icon, is_on, format| toggle(label, icon, is_on, TextEdit::Format(format));
+    let style = bar.popover(Menu::TextStyle);
+    let style = menu_tool(
+        "Text style",
+        style_icon(colors),
+        style,
+        colors,
+        send(|| ToolEvent::TextStyle),
+    );
+    let more = bar.popover(Menu::TextMore);
+    vec![
+        style,
+        format("Bold", BOLD, text.is_bold, Format::Bold),
+        format("Italic", ITALIC, text.is_italic, Format::Italic),
+        format(
+            "Strikethrough",
+            STRIKETHROUGH,
+            text.is_strike,
+            Format::Strike,
+        ),
+        list("List", LIST, List::Bullet),
+        list("Numbered", NUMBERED, List::Number),
+        list("To-do", TODO, List::Task),
+        more_button("More options", more, colors, send(|| ToolEvent::TextMore)),
+    ]
 }
 
 fn draw_tool(
@@ -941,12 +1021,16 @@ fn heading_icon(colors: &Palette) -> impl IntoElement + use<> {
         .child(layer(LETTER, colors.tool_mark))
 }
 
+fn ink(icon: &'static [u8], colors: &Palette) -> Svg {
+    svg().data(icon).size_full().text_color(colors.text)
+}
+
 fn tile(icon: &'static [u8], colors: &Palette) -> impl IntoElement + use<> {
     div()
         .size(px(32.))
         .rounded(px(4.))
         .bg(colors.tool_tile)
-        .child(svg().data(icon).size_full().text_color(colors.text))
+        .child(ink(icon, colors))
 }
 
 fn caption_icon(colors: &Palette) -> impl IntoElement + use<> {
@@ -957,6 +1041,26 @@ fn caption_icon(colors: &Palette) -> impl IntoElement + use<> {
         .h(px(1.))
         .bg(colors.canvas.opacity(0.5));
     div().relative().child(tile(CAPTION, colors)).child(edge)
+}
+
+fn style_icon(colors: &Palette) -> impl IntoElement + use<> {
+    let part = |color| div().size(px(4.)).bg(rgb(color));
+    let round = px(4.);
+    let wheel = div()
+        .absolute()
+        .right(px(5.75))
+        .bottom(px(5.75))
+        .flex()
+        .flex_wrap()
+        .size(px(8.))
+        .child(part(0xff6396).rounded_tl(round))
+        .child(part(0xffb44f).rounded_tr(round))
+        .child(part(0x7e95fe).rounded_bl(round))
+        .child(part(0x6fd98c).rounded_br(round));
+    div()
+        .relative()
+        .child(svg().data(TEXT_STYLE).size(px(32.)).text_color(colors.text))
+        .child(wheel)
 }
 
 fn color_icon(tools: &CardTools, is_open: bool, colors: &Palette) -> impl IntoElement + use<> {

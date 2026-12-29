@@ -49,6 +49,7 @@ gpui_kit::assets::icon_assets!(
         Check,
         ChevronLeft,
         ChevronsUpDown,
+        CodeXml,
         Crop,
         Ellipsis,
         File,

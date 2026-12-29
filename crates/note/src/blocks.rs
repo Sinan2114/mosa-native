@@ -493,13 +493,27 @@ impl Edit {
         }
         let is_on = chosen.iter().all(|strip| list.is_on(&strips[*strip]));
         self.remember();
+        let top = chosen[0];
         for index in chosen {
+            let is_new = !is_on && self.document.strips[index].marker.is_none();
             let marker = (!is_on).then(|| match list {
                 List::Bullet => Marker::Bullet,
                 List::Task => Marker::Task(false),
                 List::Number => self.number_for(index),
             });
             self.set_marker(index, marker);
+            if is_new && index > top {
+                self.join_items(index);
+            }
+        }
+    }
+
+    fn join_items(&mut self, index: usize) {
+        let end = self.document.strips[index - 1].line.end;
+        let start = self.document.strips[index].line.start;
+        let gap = &self.document.source[end..start];
+        if gap.len() > 1 && gap.trim().is_empty() {
+            self.replace(vec![(end..start, "\n".to_string())]);
         }
     }
 

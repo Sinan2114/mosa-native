@@ -8,6 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use note::{Block, Char, Edit, Format, List, Pos, Strip};
 
+use crate::format_bar::{TextEdit, TextTools};
 use crate::note::{Marks, Page, PageView, Print};
 use crate::saver::{File, Saver};
 
@@ -178,6 +179,39 @@ impl Editor {
             cx.background_executor().timer(PAUSE).await;
             let _ = this.update_in(cx, |this, window, cx| this.save(window, cx));
         }));
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+    }
+
+    pub fn tools(&self) -> TextTools {
+        let edit = &self.edit;
+        let strip = &edit.document().strips()[edit.selection().0.strip];
+        let look = edit.look();
+        let lists = [List::Bullet, List::Number, List::Task];
+        TextTools {
+            block: Block::of(strip),
+            list: lists.into_iter().find(|list| list.is_on(strip)),
+            is_bold: edit.is_on(Format::Bold),
+            is_italic: edit.is_on(Format::Italic),
+            is_strike: edit.is_on(Format::Strike),
+            is_code: edit.is_on(Format::Code),
+            color: look.color,
+            highlight: look.highlight,
+        }
+    }
+
+    pub fn apply(&mut self, edit: TextEdit, window: &mut Window, cx: &mut Context<Self>) {
+        let change = |it: &mut Edit| match edit {
+            TextEdit::Color(None) => it.clear_color(),
+            TextEdit::Color(Some(color)) if it.is_on(Format::Color(color)) => {}
+            TextEdit::Color(Some(color)) => it.toggle(Format::Color(color)),
+            TextEdit::Format(format) => it.toggle(format),
+            TextEdit::List(list) => it.toggle_list(list),
+            TextEdit::Block(block) => it.set_block(block),
+        };
+        self.change(change, window, cx);
     }
 
     fn reveal(&mut self) {

@@ -37,6 +37,7 @@ use self::previews::Previews;
 use self::tray::Tray;
 use crate::boards::{describe_left, is_missing};
 use crate::editor::Editor;
+use crate::format_bar::TextEdit;
 use crate::geometry::{Area, Spot, View, reading_order};
 use crate::history::{Changes, Covered, Doomed, Dyed, Gone, History, Moved, Seat, Step, Way};
 use crate::icon_picker::Choice;
@@ -808,7 +809,27 @@ impl Canvas {
         self.cards.iter().filter(is_selected)
     }
 
+    pub fn edit_text(&mut self, edit: TextEdit, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editing) = &self.editing {
+            let editor = editing.editor.clone();
+            editor.update(cx, |editor, cx| editor.apply(edit, window, cx));
+        }
+    }
+
+    pub fn focus_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editing) = &self.editing {
+            let editor = editing.editor.clone();
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        }
+    }
+
     pub fn card_tools(&self, cx: &App) -> Option<CardTools> {
+        if let Some(editing) = &self.editing {
+            return Some(CardTools {
+                text: Some(editing.editor.read(cx).tools()),
+                ..CardTools::default()
+            });
+        }
         if self.has_only_lines() {
             return self.line_tools();
         }
@@ -826,6 +847,7 @@ impl Canvas {
         let takes_tags = !self.chosen_tags().is_empty();
         let takes_comment = self.takes_comment();
         (takes_color || convert.is_some() || takes_tags || takes_comment).then(|| CardTools {
+            text: None,
             line: None,
             locks_columns: self.locks_columns(),
             takes_color,
@@ -2287,6 +2309,7 @@ impl Canvas {
                 && editing.moves != moves
             {
                 editing.moves = moves;
+                cx.notify();
                 Self::after_layout(window, cx, |this, window, cx| {
                     if this.grow_note(window, cx) {
                         Self::after_layout(window, cx, Self::show_caret);

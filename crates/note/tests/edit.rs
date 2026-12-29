@@ -252,6 +252,12 @@ fn deleting() {
 fn lists_change_kind_and_level() {
     let list = |kind| move |edit: &mut Edit| edit.toggle_list(kind);
     assert_eq!(after("a\nb", (1, 0), list(List::Bullet)), "- a\n  b");
+    let all = |edit: &mut Edit| {
+        edit.select_all();
+        edit.toggle_list(List::Bullet);
+    };
+    assert_eq!(after("a\n\nb\nc\n\nd", (0, 0), all), "- a\n- b\n  c\n- d");
+    assert_eq!(after("1. a\n\n2. b", (0, 0), all), "- a\n\n- b");
     assert_eq!(after("- a\n  b", (0, 0), list(List::Bullet)), "a\nb");
     assert_eq!(
         after("- a\n- b\n- c", (1, 0), list(List::Bullet)),
@@ -263,7 +269,7 @@ fn lists_change_kind_and_level() {
     );
     assert_eq!(
         after_selecting("a\n\nb\n\nc", (0, 0), (2, 1), list(List::Number)),
-        "1. a\n\n2. b\n\n3. c"
+        "1. a\n2. b\n3. c"
     );
     assert_eq!(
         after_selecting("- a\n- b", (0, 0), (1, 1), list(List::Task)),
