@@ -7,7 +7,7 @@ use htmd::options::{BulletListMarker, NestingDepthLimit, Options};
 
 use crate::document::{Document, Kind};
 use crate::edit::Edit;
-use crate::look::Look;
+use crate::look::{Link, Look};
 
 const SKIPPED: [&str; 9] = [
     "head", "iframe", "img", "noscript", "picture", "script", "style", "svg", "video",
@@ -42,7 +42,11 @@ static CONVERTER: LazyLock<HtmlToMarkdown> = LazyLock::new(|| {
             if text.trim().is_empty() {
                 return Some(text.into());
             }
-            all.fallback(it)
+            let link = attr(it, "href").filter(|url| opens(url));
+            Some(match link {
+                Some(url) => format!("[{text}{}", Link::new(&url).target()).into(),
+                None => text.into(),
+            })
         })
         .add_handler(vec!["br"], |_: &dyn Handlers, _: &Element| {
             Some("\n".into())
@@ -141,6 +145,11 @@ fn tidy(written: &str) -> String {
         }
     }
     lines.join("\n").trim_end().to_string()
+}
+
+fn opens(url: &str) -> bool {
+    let kinds = ["http://", "https://", "mailto:", "./", "../"];
+    kinds.iter().any(|kind| url.starts_with(kind))
 }
 
 fn attr(element: &Element, name: &str) -> Option<String> {

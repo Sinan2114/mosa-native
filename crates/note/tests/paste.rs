@@ -57,6 +57,16 @@ fn only_the_colors_of_mosa_are_kept() {
 }
 
 #[test]
+fn only_links_that_open_are_kept() {
+    let links = "<p><a href=\"https://a.com/?x=1&amp;y=(2)\" title=\"T\">a</a> \
+        <a href=\"#note\">b</a> <a href=\"javascript:alert(1)\">c</a> <a href=\"./Menu\">d</a></p>";
+    assert_eq!(
+        pasted(links),
+        "[a](https://a.com/?x=1&y=%282%29) b c [d](./Menu)"
+    );
+}
+
+#[test]
 fn what_has_no_format_is_left_to_the_plain_text() {
     for html in [
         "",
