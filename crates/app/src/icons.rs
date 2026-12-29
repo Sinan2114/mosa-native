@@ -46,6 +46,8 @@ gpui_kit::assets::icon_assets!(
     [
         ArrowUpRight,
         Ban,
+        BetweenHorizontalEnd,
+        BetweenVerticalEnd,
         Check,
         ChevronLeft,
         ChevronsUpDown,
@@ -74,6 +76,8 @@ gpui_kit::assets::icon_assets!(
         SquareCenterlineDashedHorizontal,
         SquareCenterlineDashedVertical,
         StickyNote,
+        TableColumnsSplit,
+        TableRowsSplit,
         Tag,
         Trash,
     ]

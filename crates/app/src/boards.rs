@@ -2762,6 +2762,31 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_bar_changes_a_table(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        double_click(&boards, "Guest list.md", cx);
+        settle(cx);
+        assert!(!has_tool("Row", cx));
+        cx.simulate_keystrokes("secondary-a backspace secondary-alt-0");
+        cx.write_to_clipboard(ClipboardItem::new_string("|a|b|\n|-|-|\n|c|d|".into()));
+        cx.simulate_keystrokes("secondary-v up up left");
+        let text = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            settle(cx);
+            fs::read_to_string(dir.path().join("Guest list.md")).unwrap()
+        };
+        let cells = |cx: &mut VisualTestContext| text(cx).replace([' ', '-'], "");
+        assert!(has_tool("Row", cx), "{}", text(cx));
+        use_tool("Row", cx);
+        use_tool("Column", cx);
+        assert_eq!(cells(cx).lines().count(), 4, "{}", text(cx));
+        assert_eq!(cells(cx).lines().next().unwrap().matches('|').count(), 4);
+        use_tool("Delete row", cx);
+        use_tool("Delete column", cx);
+        assert_eq!(cells(cx).trim(), "|a|b|\n|||\n|c|d|");
+    }
+
+    #[gpui_kit::test]
     fn the_bar_changes_the_text_being_edited(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         let path = dir.path().join("Guest list.md");

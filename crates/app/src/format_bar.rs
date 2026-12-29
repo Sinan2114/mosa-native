@@ -48,6 +48,10 @@ pub enum TextEdit {
     List(List),
     Block(Block),
     Rule,
+    AddRow,
+    AddColumn,
+    DeleteRow,
+    DeleteColumn,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +66,7 @@ pub struct TextTools {
     pub highlight: Option<u32>,
     pub link: Option<String>,
     pub takes_rule: bool,
+    pub is_in_table: bool,
 }
 
 impl TextTools {

@@ -199,6 +199,7 @@ impl Editor {
             is_code: edit.is_on(Format::Code),
             color: look.color,
             highlight: look.highlight,
+            is_in_table: strip.cell().is_some(),
             takes_rule: edit.can_insert_rule(),
             link: edit.link().map(|link| link.url().into()),
         }
@@ -213,6 +214,10 @@ impl Editor {
             TextEdit::List(list) => it.toggle_list(list),
             TextEdit::Block(block) => it.set_block(block),
             TextEdit::Rule => it.insert_rule(),
+            TextEdit::AddRow => it.add_row(),
+            TextEdit::AddColumn => it.add_column(),
+            TextEdit::DeleteRow => it.delete_row(),
+            TextEdit::DeleteColumn => it.delete_column(),
         };
         self.change(change, window, cx);
     }

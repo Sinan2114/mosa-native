@@ -213,7 +213,10 @@ impl Bar {
         let line = tools
             .line
             .map_or(0, |line| 4 + usize::from(line.shows_label.is_some()));
-        let (text, rich) = tools.text.as_ref().map_or((0, 0), |_| (2, 7));
+        let (text, rich) = tools
+            .text
+            .as_ref()
+            .map_or((0, 0), |text| (if text.is_in_table { 6 } else { 2 }, 7));
         (1 + named + line + text, rich, 1, 25.0)
     }
 
@@ -998,7 +1001,55 @@ fn format_tools(
         send(|| ToolEvent::TextLink),
     );
     let more = bar.popover(Menu::TextMore);
-    vec![
+    let table = [
+        ("Row", "icons/between-horizontal-end.svg", TextEdit::AddRow),
+        (
+            "Column",
+            "icons/between-vertical-end.svg",
+            TextEdit::AddColumn,
+        ),
+        (
+            "Delete row",
+            "icons/table-rows-split.svg",
+            TextEdit::DeleteRow,
+        ),
+        (
+            "Delete column",
+            "icons/table-columns-split.svg",
+            TextEdit::DeleteColumn,
+        ),
+    ];
+    let table = table.map(|(label, icon, edit)| {
+        let on_event = on_event.clone();
+        let icon = Icon::default()
+            .path(icon)
+            .size(rail.px(20.))
+            .text_color(rail.text);
+        button(label, rail)
+            .test_support()
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .on_click(move |_, window, cx| on_event(ToolEvent::Text(edit), window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(rail.px(32.))
+                            .rounded(px(4.))
+                            .bg(rail.tool_tile)
+                            .child(icon),
+                    )
+                    .child(name(label, rail)),
+            )
+            .into_any_element()
+    });
+    let table = table.into_iter().filter(|_| text.is_in_table);
+    let tools = [
         style.into_any_element(),
         insert.into_any_element(),
         format("Bold", BOLD, text.is_bold, Format::Bold),
@@ -1021,7 +1072,8 @@ fn format_tools(
             send(|| ToolEvent::TextMore),
         )
         .into_any_element(),
-    ]
+    ];
+    tools.into_iter().chain(table).collect()
 }
 
 fn draw_tool(
