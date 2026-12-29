@@ -151,6 +151,16 @@ struct Sheet {
     laid: Vec<Laid>,
     backs: Vec<(Bounds<Pixels>, Back)>,
     height: Pixels,
+    origin: Point<Pixels>,
+}
+
+impl Laid {
+    fn checkbox(&self, zoom: f64) -> Bounds<Pixels> {
+        let scaled = |length: f64| px((length * zoom) as f32);
+        let side = scaled(CHECKBOX);
+        let corner = self.at + point(-scaled(INDENT), (self.row - side) / 2.);
+        Bounds::new(corner, size(side, side))
+    }
 }
 
 pub struct Page {
@@ -289,8 +299,30 @@ impl Page {
         self.document.strips().iter().map(Strip::text).collect()
     }
 
+    #[cfg(test)]
+    pub fn task_spots(&self) -> Vec<Point<Pixels>> {
+        let boxes = self.checkboxes().into_iter();
+        boxes.map(|(_, area)| area.center()).collect()
+    }
+
     fn sheet(&self) -> MutexGuard<'_, Sheet> {
         self.sheet.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn checkboxes(&self) -> Vec<(usize, Bounds<Pixels>)> {
+        let sheet = self.sheet();
+        let zoom = sheet.setting.as_ref().map_or(1.0, |setting| setting.zoom);
+        let strips = self.document.strips().iter().zip(&sheet.laid).enumerate();
+        strips
+            .filter(|(_, (strip, _))| strip.check.is_some())
+            .map(|(index, (_, laid))| (index, laid.checkbox(zoom) + sheet.origin))
+            .collect()
+    }
+
+    pub fn task_at(&self, at: Point<Pixels>) -> Option<usize> {
+        let mut boxes = self.checkboxes().into_iter();
+        let (strip, _) = boxes.find(|(_, area)| area.contains(&at))?;
+        self.document.strips()[strip].check
     }
 
     pub fn is_only_a_table(&self) -> bool {
@@ -406,6 +438,7 @@ impl Page {
             laid,
             backs,
             height: y,
+            origin: Point::default(),
             setting: Some(setting),
         }
     }
@@ -445,7 +478,9 @@ impl Page {
                 let _ = line.paint(at, laid.row, align, None, window, cx);
             }
             match strip.marker {
-                Some(Marker::Task(done)) => brush.checkbox(at, laid.row, done, window),
+                Some(Marker::Task(done)) => {
+                    brush.checkbox(laid.checkbox(setting.zoom) + origin, done, window);
+                }
                 Some(marker) => {
                     let ink = setting.inks.on(strip);
                     brush.marker(marker, at, laid.row, (&setting.font, ink), window, cx);
@@ -511,16 +546,14 @@ impl Brush {
         }
     }
 
-    fn checkbox(&self, at: Point<Pixels>, row: Pixels, done: bool, window: &mut Window) {
-        let side = self.scaled(CHECKBOX);
-        let corner = at + point(-self.scaled(INDENT), (row - side) / 2.);
+    fn checkbox(&self, area: Bounds<Pixels>, done: bool, window: &mut Window) {
         let (edge, back) = if done {
             (self.inks.checked, self.inks.checked)
         } else {
             (self.inks.checkbox, transparent_black())
         };
         window.paint_quad(quad(
-            Bounds::new(corner, size(side, side)),
+            area,
             self.scaled(2.0),
             back,
             self.scaled(1.5),
@@ -530,7 +563,7 @@ impl Brush {
         if !done {
             return;
         }
-        let spot = |x: f64, y: f64| corner + point(self.scaled(x), self.scaled(y));
+        let spot = |x: f64, y: f64| area.origin + point(self.scaled(x), self.scaled(y));
         let mut path = PathBuilder::stroke(self.scaled(1.75));
         path.move_to(spot(12.0, 5.0));
         path.line_to(spot(6.5, 10.5));
@@ -595,7 +628,7 @@ impl PageView {
 
 impl Element for PageView {
     type RequestLayoutState = Setting;
-    type PrepaintState = ();
+    type PrepaintState = Vec<Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -647,9 +680,14 @@ impl Element for PageView {
         setting: &mut Setting,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Vec<Hitbox> {
         setting.width = bounds.size.width;
         self.page.lay(self.print, setting.clone(), window, cx);
+        self.page.sheet().origin = bounds.origin;
+        let boxes = self.page.checkboxes().into_iter();
+        boxes
+            .map(|(_, area)| window.insert_hitbox(area, HitboxBehavior::Normal))
+            .collect()
     }
 
     fn paint(
@@ -658,10 +696,13 @@ impl Element for PageView {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Setting,
-        _: &mut (),
+        boxes: &mut Vec<Hitbox>,
         window: &mut Window,
         cx: &mut App,
     ) {
+        for hitbox in boxes {
+            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+        }
         self.page.paint(bounds.origin, window, cx);
     }
 }

@@ -1430,6 +1430,13 @@ impl Canvas {
         }
         self.stop_editing(window, cx);
         self.focus.focus(window, cx);
+        let task = Some(&self.cards[index]).filter(|card| card.is_note && !card.is_swatch());
+        if !adds_to_selection(event)
+            && let Some(at) = task.and_then(|card| card.page.task_at(event.position))
+        {
+            self.check_task(index, at, window, cx);
+            return;
+        }
         let name = &self.cards[index].name;
         let was_selected = self.selected.contains(name);
         if adds_to_selection(event) {
@@ -2171,49 +2178,94 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let edit = move |this: &mut Self, index, window: &mut Window, cx: &mut Context<Self>| {
+            this.edit(index, at, window, cx);
+        };
+        self.opening = self.read_note(index, edit, window, cx);
+    }
+
+    fn check_task(&mut self, index: usize, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.cards[index].text.clone();
+        let check =
+            move |this: &mut Self, index: usize, window: &mut Window, cx: &mut Context<Self>| {
+                let mut text = this.cards[index].text.clone();
+                if text != shown {
+                    return;
+                }
+                let mark = if &text[at..=at] == " " { "x" } else { " " };
+                text.replace_range(at..=at, mark);
+                this.cards[index].set_text(text.clone());
+                let file = this.file(index);
+                this.saver
+                    .update(cx, |saver, cx| saver.save_text(&file, text, window, cx));
+                cx.notify();
+            };
+        if let Some(reading) = self.read_note(index, check, window, cx) {
+            reading.detach();
+        }
+    }
+
+    fn read_note(
+        &mut self,
+        index: usize,
+        then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
         let file = self.file(index);
         let work = self
             .saver
             .update(cx, |saver, cx| saver.wait_for_work(window, cx));
-        if let Some(work) = work {
-            self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+        if work.is_none() && self.saver.read(cx).is_busy_with(&file) {
+            then(self, index, window, cx);
+            return None;
+        }
+        Some(cx.spawn_in(window, async move |this, cx| {
+            if let Some(work) = work {
                 let _ = work.recv().await;
-                let _ = this.update_in(cx, |this, window, cx| match this.index_of(&file.name) {
-                    Some(index) => this.open_note(index, at, window, cx),
-                    None => this.opening = None,
+            }
+            let shown = |this: &Self, cx: &App| {
+                let is_busy = this.saver.read(cx).is_busy_with(&file);
+                let card = this.index_of(&file.name).map(|index| &this.cards[index]);
+                (is_busy, card.map(|card| card.text.clone()))
+            };
+            let note = loop {
+                let Ok((is_busy, before)) = this.read_with(cx, shown) else {
+                    return;
+                };
+                if is_busy {
+                    break None;
+                }
+                let reading = cx.background_spawn({
+                    let file = file.clone();
+                    async move { board::read_note(&file.folder, &file.name) }
                 });
-            }));
-            return;
-        }
-        if self.saver.read(cx).is_busy_with(&file) {
-            self.edit(index, at, window, cx);
-            return;
-        }
-        let reading = cx.background_spawn({
-            let file = file.clone();
-            async move { board::read_note(&file.folder, &file.name) }
-        });
-        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
-            let note = reading.await;
+                let note = reading.await;
+                let now = this.read_with(cx, shown);
+                if now.is_ok_and(|now| now == (false, before)) {
+                    break Some(note);
+                }
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(index) = this.index_of(&file.name) else {
                     this.opening = None;
                     return;
                 };
                 match note {
-                    Ok(note) => {
+                    None => then(this, index, window, cx),
+                    Some(Ok(note)) => {
                         this.cards[index].set_text(note.text().into());
                         this.saver.update(cx, |saver, _| saver.opened(file, note));
-                        this.edit(index, at, window, cx);
+                        then(this, index, window, cx);
                     }
-                    Err(error) => {
+                    Some(Err(error)) => {
                         let name = file.name;
                         this.notice = Some(format!("{name} cannot be edited: {error}").into());
                     }
                 }
                 cx.notify();
             });
-        }));
+        }))
     }
 
     fn edit(
@@ -3975,6 +4027,34 @@ mod tests {
         canvas.read_with(cx, |canvas, _| {
             assert!(canvas.editing.is_none());
             assert_eq!(canvas.cards[0].page.shown(), ["one \u{f1} two"]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_task_is_checked_with_a_click(cx: &mut TestAppContext) {
+        let text = "Before\r\n\r\n* [ ] one\r\n* [X] **two**\r\n\r\n<!-- kept -->\r\n";
+        let (dir, canvas, cx) = open_file(text, None, cx);
+        canvas.update(cx, |canvas, _| {
+            canvas.cards[0].set_text(text.replace("\r\n", "\n"))
+        });
+        settle(cx);
+        let boxes = canvas.read_with(cx, |canvas, _| canvas.cards[0].page.task_spots());
+        cx.simulate_click(boxes[0], Modifiers::default());
+        cx.simulate_click(boxes[1], Modifiers::default());
+        let is_free = canvas.read_with(cx, |canvas, _| {
+            canvas.editing.is_none() && canvas.drag.is_none() && canvas.selected.is_empty()
+        });
+        assert!(is_free);
+        cx.run_until_parked();
+        let both = text.replace("[ ]", "[x]").replace("[X]", "[ ]");
+        assert_eq!(on_disk(&dir), both);
+
+        std::fs::write(dir.path().join("Note.md"), "- [ ] another\n").unwrap();
+        cx.simulate_click(boxes[0], Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(on_disk(&dir), "- [ ] another\n");
+        canvas.read_with(cx, |canvas, _| {
+            assert_eq!(canvas.cards[0].page.shown(), ["another"]);
         });
     }
 
