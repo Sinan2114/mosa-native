@@ -507,7 +507,7 @@ enum Side {
 struct Editing {
     index: usize,
     editor: Entity<Editor>,
-    caret: usize,
+    moves: usize,
     may_grow: bool,
     _moves: Subscription,
 }
@@ -2276,29 +2276,17 @@ impl Canvas {
         cx: &mut Context<Self>,
     ) {
         let card = &self.cards[index];
-        let (file, fixed_height) = (self.file(index), card.height.is_some());
-        let saver = self.saver.clone();
-        let editor = cx.new(|cx| {
-            Editor::new(
-                file,
-                &card.text,
-                fixed_height,
-                card.print(),
-                saver,
-                window,
-                cx,
-            )
-        });
-        let field = editor.read(cx).field().clone();
+        let (file, saver) = (self.file(index), self.saver.clone());
+        let editor = cx.new(|cx| Editor::new(file, &card.text, card.print(), saver, window, cx));
         if at.is_none() {
-            field.update(cx, |field, cx| field.select_all(window, cx));
+            editor.update(cx, |editor, cx| editor.select_all(cx));
         }
-        let moves = cx.observe_in(&field, window, |this, field, window, cx| {
-            let caret = field.read(cx).cursor();
+        let moves = cx.observe_in(&editor, window, |this, editor, window, cx| {
+            let moves = editor.read(cx).moves();
             if let Some(editing) = &mut this.editing
-                && editing.caret != caret
+                && editing.moves != moves
             {
-                editing.caret = caret;
+                editing.moves = moves;
                 Self::after_layout(window, cx, |this, window, cx| {
                     if this.grow_note(window, cx) {
                         Self::after_layout(window, cx, Self::show_caret);
@@ -2311,21 +2299,18 @@ impl Canvas {
         self.editing = Some(Editing {
             index,
             editor,
-            caret: 0,
+            moves: 0,
             may_grow: false,
             _moves: moves,
         });
-        Self::after_layout(window, cx, move |this, _, cx| {
+        Self::after_layout(window, cx, move |this, window, cx| {
             let fits = !this.is_cut(cx);
             if let Some(editing) = &mut this.editing {
                 editing.may_grow = fits;
-                let field = editing.editor.read(cx).field().clone();
-                field.update(cx, |field, cx| {
-                    if let Some(at) = at {
-                        let (caret, _) = field.index_for_mouse_position(at);
-                        field.set_selections(vec![(caret..caret, false)], cx);
-                    }
-                });
+                if let Some(at) = at {
+                    let editor = editing.editor.clone();
+                    editor.update(cx, |editor, cx| editor.go_to(at, window, cx));
+                }
             }
         });
         cx.notify();
@@ -2336,7 +2321,7 @@ impl Canvas {
             return false;
         };
         let height = self.cards[editing.index].text_height();
-        let content = editing.editor.read(cx).content_height(cx);
+        let content = f64::from(editing.editor.read(cx).page().height());
         height.is_some_and(|height| content > height * self.view.zoom + 1.0)
     }
 
@@ -2345,12 +2330,11 @@ impl Canvas {
             return false;
         };
         let (index, editor) = (editing.index, editing.editor.clone());
-        let is_changed = editor.read(cx).text(cx) != self.cards[index].text;
+        let is_changed = editor.read(cx).text() != self.cards[index].text;
         if !editing.may_grow || !is_changed || !self.is_cut(cx) {
             return false;
         }
         self.cards[index].height = None;
-        editor.update(cx, |editor, cx| editor.grow(cx));
         let spot = self.cards[index].spot;
         let moved = self.save_card(index, spot, None, Some(Height::Auto), window, cx);
         self.history.record(Step::Move(vec![moved].into()));
@@ -2376,7 +2360,7 @@ impl Canvas {
         self.stop_titling(window, cx);
         if let Some(Editing { index, editor, .. }) = self.editing.take() {
             editor.update(cx, |editor, cx| editor.save(window, cx));
-            self.cards[index].set_text(editor.read(cx).text(cx));
+            self.cards[index].set_text(editor.read(cx).text().into());
             self.focus.focus(window, cx);
         }
         self.release(cx);
@@ -2478,16 +2462,24 @@ impl Canvas {
         cx.on_next_frame(window, |_, window, cx| cx.on_next_frame(window, then));
     }
 
-    fn show_caret(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let field = match (&self.editing, &self.captioning) {
-            (Some(editing), _) => editing.editor.read(cx).field().read(cx),
-            (None, Some(captioning)) => captioning.field.read(cx),
+    fn show_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let caret = match (&self.editing, &self.captioning) {
+            (Some(editing), _) => {
+                let is_fixed = self.cards[editing.index].height.is_some();
+                editing.editor.clone().update(cx, |editor, cx| {
+                    if is_fixed {
+                        editor.show_caret(window, cx);
+                    }
+                    editor.caret()
+                })
+            }
+            (None, Some(captioning)) => {
+                let caret = captioning.field.read(cx).prepaint_caret_geometry();
+                caret.map(|caret| caret.cursor_bounds())
+            }
             (None, None) => return,
         };
-        let Some(caret) = field.prepaint_caret_geometry() else {
-            return;
-        };
-        let caret = caret.cursor_bounds();
+        let Some(caret) = caret else { return };
         let room = |start: Pixels, end: Pixels, size: Pixels| {
             if end + CARET_MARGIN > size {
                 size - CARET_MARGIN - end
@@ -2885,7 +2877,7 @@ impl Canvas {
             .editing
             .as_ref()
             .filter(|editing| editing.index == index)
-            .map(|editing| editing.editor.read(cx));
+            .map(|editing| &editing.editor);
         let is_selected = self.selected.contains(&card.name) && editor.is_none();
         let ring = BoxShadow::new(px(0.), px(0.), palette(cx).text).spread_radius(SELECTION_WIDTH);
         let shadow = if is_selected { vec![ring] } else { Vec::new() };
@@ -3166,7 +3158,7 @@ fn selection_ring(cx: &App) -> Div {
         .border_color(palette(cx).text)
 }
 
-fn draw_heading(card: &Placed, editor: Option<&Editor>, zoom: f64) -> Div {
+fn draw_heading(card: &Placed, editor: Option<&Entity<Editor>>, zoom: f64, cx: &App) -> Div {
     let scaled = |length: f64| px((length * zoom) as f32);
     let ((side, top), (text_size, line_height)) = (HEADING_PADDING, HEADING_SIZE);
     div()
@@ -3179,11 +3171,7 @@ fn draw_heading(card: &Placed, editor: Option<&Editor>, zoom: f64) -> Div {
         .text_size(scaled(text_size))
         .line_height(scaled(line_height))
         .map(|heading| match editor {
-            Some(editor) => heading.child(
-                div()
-                    .mx(-Editor::side_padding())
-                    .child(editor.draw(None, zoom)),
-            ),
+            Some(editor) => heading.child(Editor::draw(editor, None, zoom, cx)),
             None => heading.child(PageView::new(&card.page, card.print(), zoom)),
         })
 }
@@ -3217,9 +3205,9 @@ fn draw_swatch(card: &Placed, zoom: f64, cx: &App) -> Div {
         )
 }
 
-fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div {
+fn card_box(card: &Placed, editor: Option<&Entity<Editor>>, zoom: f64, cx: &App) -> Div {
     match card.style() {
-        Some(Style::Heading) => return draw_heading(card, editor, zoom),
+        Some(Style::Heading) => return draw_heading(card, editor, zoom, cx),
         Some(Style::Swatch) => return draw_swatch(card, zoom, cx),
         _ => {}
     }
@@ -3230,15 +3218,11 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         return draw_file(card, file, zoom, cx);
     }
     let scaled = |length: f64| px((length * zoom) as f32);
-    let padding = if card.is_note && editor.is_none() && card.page.is_only_a_table() {
+    let page = editor.map_or(&*card.page, |editor| editor.read(cx).page());
+    let padding = if card.is_note && page.is_only_a_table() {
         px(0.)
     } else {
         scaled(PADDING) - BORDER
-    };
-    let side_padding = if editor.is_some() {
-        (padding - Editor::side_padding()).max(px(0.))
-    } else {
-        padding
     };
     paper_box(card, zoom, cx)
         .map(|card_box| match card.height {
@@ -3246,8 +3230,7 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
             Some(height) => card_box.min_h(scaled(height)),
             None => card_box,
         })
-        .py(padding)
-        .px(side_padding)
+        .p(padding)
         .when(editor.is_some(), |card_box| {
             card_box.border_color(cx.theme().ring)
         })
@@ -3256,7 +3239,7 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         })
         .map(|card_box| {
             if let Some(editor) = editor {
-                card_box.child(editor.draw(card.text_height(), zoom))
+                card_box.child(Editor::draw(editor, card.text_height(), zoom, cx))
             } else if card.is_note {
                 card_box.child(PageView::new(&card.page, card.print(), zoom))
             } else {
@@ -3682,6 +3665,7 @@ mod tests {
 
     fn open(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
+        cx.update(crate::editor::init);
         let folder = PathBuf::from("no such folder");
         let cards = vec![card("Below.md", 0.0, 0.0), card("Above.md", 100.0, 20.0)];
         let (canvas, cx) = cx.add_window_view(|window, cx| {
@@ -3699,6 +3683,7 @@ mod tests {
         cx: &'a mut TestAppContext,
     ) -> (Entity<Canvas>, &'a mut VisualTestContext) {
         cx.update(gpui_kit::init);
+        cx.update(crate::editor::init);
         let mut moves = Vec::new();
         for (name, x) in spots {
             let photo = image::RgbImage::new(600, 400);
@@ -3794,6 +3779,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_double_click_opens_files_and_links_outside(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
+        cx.update(crate::editor::init);
         let dir = tempfile::tempdir().unwrap();
         let files = [
             ("Plan.pdf", "text"),
@@ -3962,6 +3948,7 @@ mod tests {
         cx: &'a mut TestAppContext,
     ) -> (tempfile::TempDir, Entity<Canvas>, &'a mut VisualTestContext) {
         cx.update(gpui_kit::init);
+        cx.update(crate::editor::init);
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("Note.md"), text).unwrap();
         let mut note = card("Note.md", 0.0, 0.0);
@@ -4028,6 +4015,86 @@ mod tests {
             assert!(canvas.editing.is_none());
             assert_eq!(canvas.cards[0].page.shown(), ["one \u{f1} two"]);
         });
+    }
+
+    fn typed(text: &str, keys: &[&str], cx: &mut TestAppContext) -> String {
+        let (dir, _, cx) = open_file(text, None, cx);
+        double_click(point(px(320.), px(60.)), cx);
+        settle(cx);
+        for key in keys {
+            match key.strip_prefix('~') {
+                Some(text) => cx.simulate_input(text),
+                None => cx.simulate_keystrokes(key),
+            }
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        on_disk(&dir)
+    }
+
+    #[gpui_kit::test]
+    fn formats_are_written_without_seeing_symbols(cx: &mut TestAppContext) {
+        let bold = ["ctrl-shift-left", "ctrl-b", "end", "~ !"];
+        assert_eq!(typed("one two", &bold, cx), "one **two !**");
+        let shift = ["ctrl-shift-left", "ctrl-shift-s", "ctrl-i"];
+        assert_eq!(typed("one two", &shift, cx), "one ~~*two*~~");
+        assert_eq!(typed("one", &["~ **two** x"], cx), "one **two** x");
+        let undone = ["~ two", "ctrl-z", "ctrl-z", "ctrl-shift-z"];
+        assert_eq!(typed("one", &undone, cx), "one two");
+    }
+
+    #[gpui_kit::test]
+    fn keys_move_the_caret_and_change_the_lines(cx: &mut TestAppContext) {
+        let lines = [
+            "enter", "~- two", "enter", "tab", "~three", "up", "home", "~x",
+        ];
+        assert_eq!(typed("one", &lines, cx), "one\n\n- xtwo\n  - three");
+        let heading = ["ctrl-alt-1", "enter", "ctrl-shift-9", "~do"];
+        assert_eq!(typed("one", &heading, cx), "# one\n\n- [ ] do");
+        let words = [
+            "shift-home",
+            "ctrl-c",
+            "right",
+            "ctrl-v",
+            "ctrl-a",
+            "ctrl-x",
+            "~z",
+            "ctrl-v",
+        ];
+        assert_eq!(typed("**a** b", &words, cx), "z**a** b**a** b");
+        let table = "| a | b |\n| --- | --- |\n| c | d |";
+        let cells = ["tab", "~x", "tab", "tab", "tab", "~y", "down", "~end"];
+        let filled = "| a | x |\n| --- | --- |\n| c | d |\n| y |  |\n\nend";
+        assert_eq!(typed(table, &["home", "tab", "home"], cx), table);
+        assert_eq!(
+            typed(table, &["ctrl-home", "tab", "~x"], cx),
+            table.replace('b', "x")
+        );
+        assert_eq!(
+            typed(table, &[&["ctrl-home"], &cells[..]].concat(), cx),
+            filled
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_accent_is_composed_before_it_is_written(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_file("one", None, cx);
+        double_click(point(px(320.), px(60.)), cx);
+        settle(cx);
+        let editor = canvas.read_with(cx, |canvas, _| {
+            canvas.editing.as_ref().unwrap().editor.clone()
+        });
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_and_mark_text_in_range(None, "\u{b4}", None, window, cx);
+                assert_eq!(editor.marked_text_range(window, cx), Some(3..4));
+                editor.replace_text_in_range(None, "\u{e1}", window, cx);
+                assert_eq!(editor.marked_text_range(window, cx), None);
+            });
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(on_disk(&dir), "one\u{e1}");
     }
 
     #[gpui_kit::test]
@@ -4284,8 +4351,18 @@ mod tests {
         let at = point(px(60.), px(60.));
         double_click(at, cx);
         let view = canvas.read_with(cx, |canvas, _| canvas.view);
+        settle(cx);
+        let caret = |cx: &mut VisualTestContext| {
+            settle(cx);
+            canvas.read_with(cx, |canvas, cx| {
+                let editing = canvas.editing.as_ref().unwrap();
+                editing.editor.read(cx).caret().unwrap().top()
+            })
+        };
+        let top = caret(cx);
         scroll(cx, at, -100.0, false);
         assert_eq!(canvas.read_with(cx, |canvas, _| canvas.view), view);
+        assert_eq!(caret(cx), top - px(100.));
         scroll(cx, at, 100.0, true);
         assert!(canvas.read_with(cx, |canvas, _| canvas.view.zoom) > view.zoom);
     }
@@ -4408,7 +4485,7 @@ mod tests {
         assert_eq!(type_lines(2), (Some(100.0), 100.0));
         assert_eq!(
             type_lines(6),
-            (None, 5.0 * LINE_HEIGHT + 4.0 * 8.0 + 2.0 * PADDING)
+            (None, 9.0 * LINE_HEIGHT + 8.0 * 8.0 + 2.0 * PADDING)
         );
         assert!(on_disk(&dir).ends_with("end"));
     }
@@ -4523,6 +4600,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (tempfile::TempDir, Entity<Canvas>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
+        cx.update(crate::editor::init);
         let dir = tempfile::tempdir().unwrap();
         let mut moves = Vec::new();
         for (name, y) in [("A.md", 0), ("B.md", 100), ("C.md", 200)] {

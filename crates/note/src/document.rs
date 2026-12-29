@@ -68,6 +68,10 @@ impl Strip {
         matches!(self.marker, Some(Marker::Task(_)))
     }
 
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.heading == other.heading && self.marker == other.marker
+    }
+
     pub(crate) fn is_plain(&self) -> bool {
         self.kind == Kind::Text && self.marker.is_none() && self.heading == 0
     }

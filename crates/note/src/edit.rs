@@ -1,5 +1,5 @@
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -80,7 +80,7 @@ struct Moment {
 }
 
 pub struct Edit {
-    pub(crate) document: Rc<Document>,
+    pub(crate) document: Arc<Document>,
     pub(crate) anchor: Pos,
     pub(crate) head: Pos,
     typing: Option<Look>,
@@ -119,7 +119,7 @@ fn escaped(char: &Char) -> Char {
 impl Edit {
     pub fn new(source: String) -> Self {
         Self {
-            document: Rc::new(Document::new(source)),
+            document: Arc::new(Document::new(source)),
             anchor: Pos::default(),
             head: Pos::default(),
             typing: None,
@@ -129,7 +129,7 @@ impl Edit {
         }
     }
 
-    pub fn document(&self) -> &Rc<Document> {
+    pub fn document(&self) -> &Arc<Document> {
         &self.document
     }
 
@@ -167,7 +167,7 @@ impl Edit {
     }
 
     pub(crate) fn show(&mut self, document: Document) {
-        self.document = Rc::new(document);
+        self.document = Arc::new(document);
         self.anchor = self.clamp(self.anchor);
         self.head = self.clamp(self.head);
     }
@@ -232,7 +232,7 @@ impl Edit {
 
     fn restore(&mut self, moment: Moment) -> Moment {
         let now = self.moment();
-        self.document = Rc::new(Document::new(moment.source));
+        self.document = Arc::new(Document::new(moment.source));
         self.anchor = self.clamp(moment.anchor);
         self.head = self.clamp(moment.head);
         self.typing = None;
@@ -437,7 +437,7 @@ impl Edit {
                 continue;
             }
             let shown = &document.strips[index];
-            if reads_the_same(&shown.chars, &chars) {
+            if shown.is_like(strip) && reads_the_same(&shown.chars, &chars) {
                 self.show(document);
                 self.go_to(next);
                 self.typing = keeps_look.then_some(look);
@@ -738,6 +738,7 @@ impl Edit {
         let mut document = Document::new(replaced(&self.document.source, parts.collect()));
         document.keep_spaces(from.strip, trailing_spaces(&chars));
         let is_right = document.strips.len() == self.document.strips.len()
+            && document.strips[from.strip].is_like(strip)
             && reads_the_same(&document.strips[from.strip].chars, &chars);
         if is_right {
             self.show(document);

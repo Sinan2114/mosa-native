@@ -55,6 +55,9 @@ fn shows_lists() {
         [" (false) ", " (false) ", "  • a"]
     );
     assert_eq!(shown("-"), ["-"]);
+    assert_eq!(shown("- a\n  - \n- b"), [" • a", "  • ", " • b"]);
+    assert_eq!(shown("- a\n\n- \nmore"), [" • a", " • ", "more"]);
+    assert_eq!(shown("text\n- \n1. "), ["text", " • ", " 1. "]);
     assert_eq!(shown("text\n-"), ["text", "-"]);
 }
 

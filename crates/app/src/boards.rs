@@ -1574,6 +1574,7 @@ mod tests {
 
     fn open(cx: &mut TestAppContext) -> (TempDir, Entity<Boards>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
+        cx.update(crate::editor::init);
         let dir = tempfile::tempdir().unwrap();
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/Garden Party");
         copy(&example, dir.path());

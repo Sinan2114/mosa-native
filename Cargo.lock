@@ -4585,7 +4585,6 @@ dependencies = [
  "image",
  "interprocess",
  "jiff 1.1.1",
- "markdown",
  "markup5ever_rcdom",
  "note",
  "notify",

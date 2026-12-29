@@ -92,6 +92,12 @@ fn typing_makes_blocks() {
     assert_eq!(typed_at_end("", "- a\nb\n\nend"), "- a\n- b\n\nend");
     assert_eq!(typed_at_end("", "1. a\nb"), "1. a\n2. b");
     assert_eq!(typed_at_end("", "- [ ] a\nb"), "- [ ] a\n- [ ] b");
+    let nested = after("- a", (0, 1), |edit| {
+        edit.enter();
+        assert!(edit.indent());
+        keys(edit, "b");
+    });
+    assert_eq!(nested, "- a\n  - b");
     assert_eq!(typed_at_end("", "> a\nb\n\nc"), "> a\n>\n> b\n\nc");
     assert_eq!(typed_at_end("a\n\n", "---b"), "a\n\n---\n\nb");
     assert_eq!(typed_at_end("a\n\n", "```x\ny"), "a\n\n```\nx\ny\n```");
@@ -205,6 +211,10 @@ fn deleting() {
         after_selecting("one **two\nthree** four\nx", (0, 5), (1, 2), erase),
         "one **tree** four\nx"
     );
+    let bold = "**a** b**c**";
+    assert_eq!(after_selecting(bold, (0, 0), (0, 4), erase), "");
+    let last = "x\n\n**a**";
+    assert_eq!(after_selecting(last, (1, 0), (1, 1), erase), "x\n\n");
     assert_eq!(after("a\n\nb", (1, 0), erase), "ab");
     assert_eq!(after("a\n\n\n\nb", (1, 0), erase), "a\n\nb");
     assert_eq!(after("# a", (0, 0), erase), "a");

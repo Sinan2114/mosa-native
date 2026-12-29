@@ -58,7 +58,40 @@ fn is_typed_dash(source: &str) -> bool {
     last.len() == 1
 }
 
+fn empty_items(source: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    for line in source.split('\n') {
+        let mark = line.trim_start_matches(['>', ' ']);
+        let at = start + line.len() - mark.len();
+        let bare = mark.trim_end_matches(' ');
+        let digits = bare.trim_start_matches(|char: char| char.is_ascii_digit());
+        let is_mark = matches!(bare, "-" | "*" | "+")
+            || digits.len() < bare.len() && matches!(digits, "." | ")");
+        let next = source[start + line.len()..]
+            .lines()
+            .nth(1)
+            .unwrap_or_default();
+        let text = next.trim_start_matches(['>', ' ']);
+        let is_text =
+            text.starts_with(|char: char| !"-*+".contains(char) && !char.is_ascii_digit());
+        let is_inside = next.len() - text.len() > line.len() - mark.len();
+        if is_mark && bare.len() < mark.len() && (is_inside || !is_text) {
+            found.push(at + bare.len() + 1);
+        }
+        start += line.len() + 1;
+    }
+    found
+}
+
 fn read_tree(source: &str) -> Node {
+    let fills = empty_items(source);
+    let mut filled = source.to_string();
+    for at in fills.iter().rev() {
+        filled.insert(*at, 'x');
+    }
+    let fills: Vec<usize> = fills.iter().enumerate().map(|(n, at)| at + n).collect();
+    let back = |at: usize| at - fills.partition_point(|fill| *fill < at);
     let node = |what, range| Node {
         what,
         range,
@@ -67,7 +100,8 @@ fn read_tree(source: &str) -> Node {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut open = vec![node(What::Root, 0..source.len())];
-    for (event, at) in Parser::new_ext(source, options).into_offset_iter() {
+    for (event, at) in Parser::new_ext(&filled, options).into_offset_iter() {
+        let at = back(at.start)..back(at.end);
         let what = match event {
             Event::Start(tag) => {
                 let what = match tag {
@@ -99,12 +133,14 @@ fn read_tree(source: &str) -> Node {
                     while done.what.is_block() && source[done.range.clone()].ends_with('\n') {
                         done.range.end -= 1;
                     }
-                    if let Some(parent) = open.last_mut() {
+                    let is_fill = done.what == What::Paragraph && done.range.is_empty();
+                    if let Some(parent) = open.last_mut().filter(|_| !is_fill) {
                         parent.children.push(done);
                     }
                 }
                 continue;
             }
+            Event::Text(_) if at.is_empty() => continue,
             Event::Text(text) => {
                 let mut chars = text.chars();
                 let is_entity = source[at.clone()].starts_with('&') && *text != source[at.clone()];
