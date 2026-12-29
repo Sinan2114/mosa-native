@@ -271,6 +271,7 @@ pub fn draw(
 
 fn more_button(
     label: &'static str,
+    is_on: bool,
     popover: Option<Deferred>,
     colors: &Palette,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
@@ -289,7 +290,7 @@ fn more_button(
                     .w(px(32.))
                     .h(px(16.))
                     .rounded(px(4.))
-                    .bg(tile_color(is_open, colors))
+                    .bg(tile_color(is_open || is_on, colors))
                     .child(svg().data(MORE).size_full().text_color(colors.text)),
             ),
         );
@@ -455,6 +456,7 @@ fn create_tools(
     let more = on_event.clone();
     let more = more_button(
         "More",
+        false,
         bar.popover(Menu::CreateMore),
         colors,
         move |window, cx| more(ToolEvent::CreateMore, window, cx),
@@ -701,7 +703,7 @@ fn card_tools(
         .children(text_tools.into_iter().flatten())
         .children(has_more.then(|| {
             let popover = bar.popover(Menu::CardMore);
-            more_button("More options", popover, colors, move |window, cx| {
+            more_button("More options", false, popover, colors, move |window, cx| {
                 more(ToolEvent::CardMore, window, cx);
             })
         }))
@@ -823,17 +825,28 @@ fn format_tools(
     bar: &mut Bar,
     colors: &Palette,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
-) -> Vec<Div> {
+) -> Vec<AnyElement> {
     let send = |event: fn() -> ToolEvent| {
         let on_event = on_event.clone();
         move |window: &mut Window, cx: &mut App| on_event(event(), window, cx)
     };
-    let toggle = |label: &'static str, icon, is_on: bool, edit| {
+    let toggle = |label: &'static str, icon: &'static [u8], is_on: bool, edit| {
         let on_event = on_event.clone();
-        let on_click = move |window: &mut Window, cx: &mut App| {
-            on_event(ToolEvent::Text(edit), window, cx);
+        let (color, back) = if is_on {
+            (colors.canvas, colors.text)
+        } else {
+            (colors.text, transparent_black())
         };
-        toggle_tool(label, tile(icon, colors), is_on, colors, on_click)
+        let icon = svg().data(icon).size(px(32.)).text_color(color);
+        button(label, colors)
+            .test_support()
+            .aria_toggled(Toggled::from(is_on))
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .on_click(move |_, window, cx| on_event(ToolEvent::Text(edit), window, cx))
+            .flex()
+            .justify_center()
+            .child(div().rounded(px(4.)).bg(back).child(icon))
+            .into_any_element()
     };
     let list = |label, icon, list| {
         let is_on = text.list == Some(list);
@@ -850,7 +863,7 @@ fn format_tools(
     );
     let more = bar.popover(Menu::TextMore);
     vec![
-        style,
+        style.into_any_element(),
         format("Bold", BOLD, text.is_bold, Format::Bold),
         format("Italic", ITALIC, text.is_italic, Format::Italic),
         format(
@@ -862,7 +875,14 @@ fn format_tools(
         list("List", LIST, List::Bullet),
         list("Numbered", NUMBERED, List::Number),
         list("To-do", TODO, List::Task),
-        more_button("More options", more, colors, send(|| ToolEvent::TextMore)),
+        more_button(
+            "More options",
+            text.is_code,
+            more,
+            colors,
+            send(|| ToolEvent::TextMore),
+        )
+        .into_any_element(),
     ]
 }
 

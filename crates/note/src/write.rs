@@ -74,7 +74,7 @@ fn settle_spaces(chars: &[Char], style: Style) -> Vec<Look> {
             let edge = Look::default();
             let before = index.checked_sub(1).map_or(&edge, |before| &looks[before]);
             let after = looks.get(end).unwrap_or(&edge);
-            let look = if style == Style::BareSpaces && before != after {
+            let look = if style != Style::Markdown && before != after {
                 edge
             } else {
                 before.common(after)
