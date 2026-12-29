@@ -195,7 +195,7 @@ Work out the sizes before you write the positions:
   a longer one takes two or more: `ceil(letters / 36)`. For other widths, `(w - 24) / 7.5` letters.
   Each level of a list takes 27 of width.
 - **Inside a note:** a row of a table is 16 plus 20 for each line of its tallest cell, and the
-  columns share the width. A callout and a code block add 16. A divider is 1, with 16 above and
+  columns share the width by the length of their text. A callout and a code block add 16. A divider is 1, with 16 above and
   below.
 - **Heading:** 8 of height plus 36 for each line. With a width of 400 a line fits about 26 letters.
 - **Swatch:** 144 × 144, always.

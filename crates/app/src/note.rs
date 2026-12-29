@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use note::{Document, Kind, Look, Marker, Strip};
+use note::{Document, Kind, Look, Marker, Place, Strip};
 
 use crate::theme::{HEADING_FONT, Paper, palette};
 
@@ -12,7 +12,8 @@ pub const LINE_HEIGHT: f64 = 20.0;
 pub const HEADING_SIZE: (f64, f64) = (28.0, 36.0);
 const CODE_SIZE: f64 = 13.0;
 const INDENT: f64 = 27.0;
-const MARKER_GAP: f64 = 7.0;
+const NUMBER_GAP: f64 = 19.0;
+const BULLET: f64 = 5.0;
 const CHECKBOX: f64 = 16.0;
 const GAP: f64 = 8.0;
 const ITEM_GAP: f64 = 10.0;
@@ -65,15 +66,15 @@ struct Inks {
     callout_text: Hsla,
     callout_icon: Hsla,
     checkbox: Hsla,
+    checkbox_back: Hsla,
     checked: Hsla,
-    check: Hsla,
 }
 
 impl Inks {
     fn new(paper: Option<Paper>, cx: &App) -> Self {
         let theme = cx.theme();
         let colors = palette(cx);
-        let Some(Paper { color, ink }) = paper else {
+        let Some(Paper { ink, .. }) = paper else {
             return Self {
                 text: theme.foreground,
                 done: colors.subtle,
@@ -86,8 +87,8 @@ impl Inks {
                 callout_text: theme.foreground,
                 callout_icon: colors.callout_icon,
                 checkbox: colors.checkbox,
+                checkbox_back: theme.background,
                 checked: colors.checked,
-                check: white(),
             };
         };
         Self {
@@ -102,8 +103,8 @@ impl Inks {
             callout_text: rgb(PAPER_INK).into(),
             callout_icon: rgb(PAPER_CALLOUT_ICON).into(),
             checkbox: ink,
-            checked: ink,
-            check: color,
+            checkbox_back: white(),
+            checked: rgb(PAPER_CHECKED).into(),
         }
     }
 }
@@ -121,6 +122,7 @@ const PAPER_INK: u32 = 0x323b4a;
 const PAPER_CODE: u32 = 0xf1f2f4;
 const PAPER_CALLOUT: u32 = 0xfff4d6;
 const PAPER_CALLOUT_ICON: u32 = 0xc98a00;
+const PAPER_CHECKED: u32 = 0xc5c9cf;
 const GRAY: u32 = 0x5f6672;
 
 #[derive(Clone, PartialEq)]
@@ -198,6 +200,21 @@ fn quote_padding(strip: &Strip) -> (f64, f64, f64) {
     }
 }
 
+fn share(widths: &[(f64, f64)], room: f64) -> Vec<f64> {
+    let least: f64 = widths.iter().map(|(least, _)| least).sum();
+    let most: f64 = widths.iter().map(|(_, most)| most).sum();
+    let width = |(small, large): &(f64, f64)| {
+        if room >= most {
+            large * room / most
+        } else if room > least {
+            small + (large - small) * (room - least) / (most - least)
+        } else {
+            small * room / least
+        }
+    };
+    widths.iter().map(width).collect()
+}
+
 fn is_same_code(above: &Strip, below: &Strip) -> bool {
     above.kind == Kind::Code && below.kind == Kind::Code && above.block == below.block
 }
@@ -206,7 +223,7 @@ fn shape(
     strip: &Strip,
     print: Print,
     setting: &Setting,
-    room: Pixels,
+    room: Option<Pixels>,
     window: &mut Window,
     cx: &App,
 ) -> Option<WrappedLine> {
@@ -276,7 +293,7 @@ fn shape(
     let text: SharedString = strip.text().into();
     let lines = window
         .text_system()
-        .shape_text(text, size, &runs, Some(room), None);
+        .shape_text(text, size, &runs, room, None);
     lines.ok()?.into_iter().next()
 }
 
@@ -358,6 +375,44 @@ impl Page {
         sheet.height
     }
 
+    fn is_last_row(&self, strip: usize, place: Place) -> bool {
+        let table = self.document.table(place);
+        strip - place.col + table.cols >= table.strips.end
+    }
+
+    fn columns(
+        &self,
+        place: Place,
+        room: Pixels,
+        print: Print,
+        setting: &Setting,
+        window: &mut Window,
+        cx: &App,
+    ) -> Vec<Pixels> {
+        let table = self.document.table(place);
+        let padding = 2.0 * CELL * setting.zoom;
+        let mut widths = vec![(padding, padding); table.cols];
+        for strip in &self.document.strips()[table.strips.clone()] {
+            let Some(place) = strip.cell() else { continue };
+            let line = shape(strip, print, setting, None, window, cx);
+            let whole = line.map_or(0.0, |line| f64::from(line.width()));
+            let text = strip.text();
+            let word = text
+                .split_whitespace()
+                .map(|word| word.chars().count())
+                .max();
+            let part = word.unwrap_or(0) as f64 / text.chars().count().max(1) as f64;
+            let (least, most) = &mut widths[place.col];
+            *least = least.max(whole * part + padding);
+            *most = most.max(whole + padding);
+        }
+        let room = f64::from(room);
+        share(&widths, room)
+            .into_iter()
+            .map(|width| px(width as f32))
+            .collect()
+    }
+
     fn layout(&self, print: Print, setting: Setting, window: &mut Window, cx: &App) -> Sheet {
         let scaled = |length: f64| px((length * setting.zoom) as f32);
         let strips = self.document.strips();
@@ -365,6 +420,7 @@ impl Page {
         let mut backs = Vec::new();
         let mut y = px(0.);
         let (mut quote_top, mut code_top) = (y, y);
+        let mut cols: Vec<Pixels> = Vec::new();
         for (index, strip) in strips.iter().enumerate() {
             let above = index.checked_sub(1).map(|above| &strips[above]);
             let below = strips.get(index + 1);
@@ -388,8 +444,12 @@ impl Page {
             let row = scaled(print.strip_size(strip).1);
             let (area_left, wide, (side, top)) = match strip.cell() {
                 Some(place) => {
-                    let wide = whole / self.document.table(place).cols as f32;
-                    (left + wide * place.col as f32, wide, (CELL, CELL))
+                    if place.row == 0 && place.col == 0 {
+                        cols = self.columns(place, whole, print, &setting, window, cx);
+                    }
+                    let before = cols[..place.col].iter().copied();
+                    let before = before.fold(px(0.), |sum, wide| sum + wide);
+                    (left + before, cols[place.col], (CELL, CELL))
                 }
                 None if is_code => (left, whole, (CODE_PADDING.0, 0.0)),
                 None => {
@@ -398,10 +458,13 @@ impl Page {
                 }
             };
             let room = (wide - scaled(2.0 * side)).max(HAIR);
-            let line = shape(strip, print, &setting, room, window, cx);
+            let line = shape(strip, print, &setting, Some(room), window, cx);
             let tall = line.as_ref().map_or(row, |line| line.size(row).height);
             let tall = match strip.kind {
                 Kind::Rule => HAIR,
+                Kind::Cell(place) if !self.is_last_row(index, place) => {
+                    tall.max(row) + scaled(2.0 * top) + HAIR
+                }
                 _ => tall.max(row) + scaled(2.0 * top),
             };
             let area = Bounds::new(point(area_left, y), size(wide, tall));
@@ -465,8 +528,7 @@ impl Page {
             match strip.kind {
                 Kind::Rule => window.paint_quad(fill(area, setting.inks.rule)),
                 Kind::Cell(place) => {
-                    let table = self.document.table(place);
-                    let is_last = index + table.cols >= table.strips.end;
+                    let is_last = self.is_last_row(index, place);
                     brush.cell(area, place.col > 0, !is_last, window);
                 }
                 _ => {}
@@ -541,7 +603,8 @@ impl Brush {
             window.paint_quad(fill(edge, self.inks.rule));
         }
         if has_below {
-            let edge = Bounds::new(area.bottom_left(), size(area.size.width, HAIR));
+            let corner = area.bottom_left() - point(px(0.), HAIR);
+            let edge = Bounds::new(corner, size(area.size.width, HAIR));
             window.paint_quad(fill(edge, self.inks.rule));
         }
     }
@@ -550,7 +613,7 @@ impl Brush {
         let (edge, back) = if done {
             (self.inks.checked, self.inks.checked)
         } else {
-            (self.inks.checkbox, transparent_black())
+            (self.inks.checkbox, self.inks.checkbox_back)
         };
         window.paint_quad(quad(
             area,
@@ -569,7 +632,7 @@ impl Brush {
         path.line_to(spot(6.5, 10.5));
         path.line_to(spot(4.0, 8.0));
         if let Ok(path) = path.build() {
-            window.paint_path(path, self.inks.check);
+            window.paint_path(path, white());
         }
     }
 
@@ -582,10 +645,14 @@ impl Brush {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let text = match marker {
-            Marker::Number(number) => format!("{number}."),
-            _ => "\u{2022}".into(),
+        let Marker::Number(number) = marker else {
+            let side = self.scaled(BULLET);
+            let corner = at + point(-self.scaled(INDENT), (row - side) / 2.);
+            let area = Bounds::new(corner, size(side, side));
+            window.paint_quad(fill(area, ink).corner_radii(side / 2.));
+            return;
         };
+        let text = format!("{number}.");
         let run = TextRun {
             len: text.len(),
             font: font.clone(),
@@ -598,7 +665,7 @@ impl Brush {
         let line = window
             .text_system()
             .shape_line(text.into(), size, &[run], None);
-        let left = line.width() + self.scaled(MARKER_GAP);
+        let left = (line.width() + self.scaled(NUMBER_GAP)).min(self.scaled(INDENT + 2.0));
         let _ = line.paint(
             at - point(left, px(0.)),
             row,
@@ -704,5 +771,20 @@ impl Element for PageView {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
         self.page.paint(bounds.origin, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn columns_share_the_width_by_what_they_hold() {
+        let widths = [(40.0, 100.0), (20.0, 60.0)];
+        assert_eq!(share(&widths, 320.0), [200.0, 120.0]);
+        assert_eq!(share(&widths, 110.0), [70.0, 40.0]);
+        assert_eq!(share(&widths, 30.0), [20.0, 10.0]);
     }
 }
