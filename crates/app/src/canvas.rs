@@ -874,7 +874,7 @@ impl Canvas {
         (takes_color || convert.is_some() || takes_tags || takes_comment).then(|| CardTools {
             text: None,
             line: None,
-            locks_columns: self.locks_columns(),
+            locks: self.locks(),
             takes_color,
             convert,
             color: color.filter(|_| is_same),
@@ -1021,6 +1021,35 @@ impl Canvas {
         let changes = Changes {
             cards: self.changed_cards(names, |place| place.color = color),
             columns: self.changed_columns(&chosen, |column| column.color = color),
+            lines: Vec::new(),
+        };
+        self.put_back(changes, None, window, cx);
+    }
+
+    fn locks(&self) -> Option<bool> {
+        if self.has_only_lines() {
+            self.chosen_lines().next()?;
+            return Some(self.chosen_lines().all(|line| line.is_locked));
+        }
+        let are_locked = self.selected_cards().all(|card| card.place.is_locked);
+        Some(are_locked && self.chosen_columns().all(|column| column.is_locked))
+    }
+
+    pub fn toggle_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_down(window, cx);
+        let Some(is_locked) = self.locks() else {
+            return;
+        };
+        if self.has_only_lines() {
+            self.change_selected_lines(|line| line.is_locked = !is_locked, window, cx);
+            return;
+        }
+        let names = self.selected_cards().map(|card| card.name.clone());
+        let names = names.collect();
+        let chosen = self.selected_columns.clone();
+        let changes = Changes {
+            cards: self.changed_cards(names, |place| place.is_locked = !is_locked),
+            columns: self.changed_columns(&chosen, |column| column.is_locked = !is_locked),
             lines: Vec::new(),
         };
         self.put_back(changes, None, window, cx);

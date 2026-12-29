@@ -329,11 +329,6 @@ impl Canvas {
         movable.cloned().collect()
     }
 
-    pub(super) fn locks_columns(&self) -> Option<bool> {
-        let has_columns = self.selected.is_empty() && !self.selected_columns.is_empty();
-        has_columns.then(|| self.chosen_columns().all(|column| column.is_locked))
-    }
-
     pub(super) fn select_only_column(&mut self, id: String) {
         self.clear_selection();
         self.selected_columns.insert(id);
@@ -456,16 +451,6 @@ impl Canvas {
         cx: &mut Context<Self>,
     ) {
         let changes = self.changed_columns(&[id].into(), change);
-        self.put_back(changes.into(), None, window, cx);
-    }
-
-    pub fn lock_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settle_down(window, cx);
-        let Some(is_locked) = self.locks_columns() else {
-            return;
-        };
-        let chosen = self.selected_columns.clone();
-        let changes = self.changed_columns(&chosen, |column| column.is_locked = !is_locked);
         self.put_back(changes.into(), None, window, cx);
     }
 
@@ -1104,9 +1089,9 @@ mod tests {
         click(400.0, 20.0, cx);
         canvas.update_in(cx, |canvas, window, cx| {
             let tools = canvas.card_tools(cx).unwrap();
-            assert!(tools.takes_color && tools.locks_columns == Some(false));
+            assert!(tools.takes_color && tools.locks == Some(false));
             canvas.recolor(Some(0xffd14d), window, cx);
-            canvas.lock_columns(window, cx);
+            canvas.toggle_lock(window, cx);
         });
         settle(cx);
         let saved = layout(&dir);
@@ -1118,6 +1103,31 @@ mod tests {
         drag((638.0, 100.0), (700.0, 100.0), cx);
         assert_eq!(frame(&canvas, "1", cx), [300.0, 0.0, 338.0, 230.0]);
         assert_eq!(layout(&dir), saved);
+    }
+
+    #[gpui_kit::test]
+    fn cards_and_columns_are_locked_together(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let before = layout(&dir);
+        let toggle = |cx: &mut VisualTestContext| {
+            canvas.update_in(cx, |canvas, window, cx| canvas.toggle_lock(window, cx));
+            settle(cx);
+        };
+        click(400.0, 20.0, cx);
+        toggle(cx);
+        click(100.0, 200.0, cx);
+        keys("secondary-a", cx);
+        toggle(cx);
+        let saved = layout(&dir);
+        let is_locked = |entry: &serde_json::Value| entry["locked"] == true;
+        for list in ["cards", "columns"] {
+            assert!(saved[list].as_array().unwrap().iter().all(is_locked));
+        }
+        toggle(cx);
+        assert_eq!(layout(&dir), before);
+        keys("secondary-z secondary-z secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        check(&dir, &canvas, cx);
     }
 
     #[gpui_kit::test]

@@ -442,7 +442,7 @@ impl Canvas {
         cx.notify();
     }
 
-    fn chosen_lines(&self) -> impl Iterator<Item = &Line> {
+    pub(super) fn chosen_lines(&self) -> impl Iterator<Item = &Line> {
         let is_chosen = |line: &&Line| self.selected_lines.contains(&line.id);
         self.lines.iter().filter(is_chosen)
     }
@@ -460,8 +460,8 @@ impl Canvas {
                 shows_label: is_only.then(|| shown_label(first).is_some()),
                 is_dashed: first.is_dashed,
                 weight: first.weight,
-                is_locked: self.chosen_lines().all(|line| line.is_locked),
             }),
+            locks: self.locks(),
             ..Default::default()
         })
     }
@@ -486,7 +486,6 @@ impl Canvas {
             LineEdit::Label => line.hides_label = !line.hides_label,
             LineEdit::Dashed => line.is_dashed = !tools.is_dashed,
             LineEdit::Weight(weight) => line.weight = weight,
-            LineEdit::Lock => line.is_locked = !tools.is_locked,
         };
         self.change_selected_lines(change, window, cx);
     }
