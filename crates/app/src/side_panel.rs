@@ -82,7 +82,7 @@ pub fn draw_group(
     cx: &App,
 ) -> Div {
     let (path, hover) = (&group.about.path, cx.theme().accent);
-    let board = draw_board(root, &group.about, images, cx);
+    let board = draw_board(root, &group.about, true, images, cx);
     let board = board.when(!path.is_empty(), |board| {
         let (path, on_pick) = (path.clone(), on_pick.clone());
         board

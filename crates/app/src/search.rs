@@ -326,7 +326,7 @@ impl SearchPanel {
         let (colors, hover) = (palette(cx), cx.theme().accent);
         let path = about.path.clone();
         let label = format!("Open {}", path.join(" / "));
-        draw_board(&self.root, about, self.images.read(cx), cx)
+        draw_board(&self.root, about, true, self.images.read(cx), cx)
             .test_support()
             .children(self.follow(is_chosen))
             .when(!path.is_empty(), |row| {
@@ -558,7 +558,13 @@ impl SearchPanel {
     }
 }
 
-pub fn draw_board(root: &Path, about: &About, images: &Images, cx: &App) -> Stateful<Div> {
+pub fn draw_board(
+    root: &Path,
+    about: &About,
+    shows_count: bool,
+    images: &Images,
+    cx: &App,
+) -> Stateful<Div> {
     let colors = palette(cx);
     let count = count_label(&board::Board {
         boards: about.boards,
@@ -606,13 +612,13 @@ pub fn draw_board(root: &Path, about: &About, images: &Images, cx: &App) -> Stat
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(name.to_string()),
                 )
-                .child(
+                .children(shows_count.then(|| {
                     div()
                         .flex_none()
                         .text_size(px(12.))
                         .text_color(colors.subtle)
-                        .child(count),
-                ),
+                        .child(count)
+                })),
         )
 }
 

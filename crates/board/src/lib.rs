@@ -42,7 +42,7 @@ pub use file::{File, is_audio};
 pub use image::{Image, Stamp, is_image, read as read_image};
 pub use line::{Arrow, Bend, End, Line, LineChange, Weight};
 pub use link::{Link, fill_link, is_link, web_address};
-pub use references::linked_board;
+pub use references::{board_link, linked_board};
 use style::read_color;
 pub use style::{Style, parse_color, write_color};
 pub use tags::{

@@ -64,6 +64,7 @@ const STRIKETHROUGH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 const LIST: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.75 11.25h8.5M14.75 16h8.5M14.75 20.75h8.5"/><path d="M9.75 11.25h.01M9.75 16h.01M9.75 20.75h.01" stroke-width="2.8"/></svg>"##;
 const NUMBERED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.75 11.25h8.5M14.75 16h8.5M14.75 20.75h8.5"/><path d="M8.5 10.2 9.9 9.4v4M8.4 18.9c.3-.9 2.4-.8 2.4.4 0 .9-1.3 1.5-2.5 2.7h2.6" stroke-width="1.2"/></svg>"##;
 const TODO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.75 12l1.5 1.5 3-3.25M7.75 20l1.5 1.5 3-3.25M16.25 12h8M16.25 20h8"/></svg>"##;
+const INSERT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 9.25h16M8 13.75h8M8 18.25h8M8 22.75h16M22 13v6M19 16h6"/></svg>"##;
 const TEXT_LINK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(7 7) scale(.75)"><path d="M11 14a5 5 0 0 1-.54-7.54l3-3a5 5 0 0 1 7.07 7.07l-.9.9"/><path d="M13 10a5 5 0 0 1 .54 7.54l-3 3a5 5 0 0 1-7.07-7.07l.9-.9"/></g></svg>"##;
 const TEXT_STYLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(-1.5 3.5)" d="M10 9.7V6h12v3.7h-1.2c-.3-1.5-.8-2.2-2-2.2h-1.2v8.2c0 .6.3.8 1.7.9V18h-6.6v-1.4c1.4-.1 1.7-.3 1.7-.9V7.5h-1.2c-1.2 0-1.7.7-2 2.2z"/></svg>"##;
 
@@ -182,6 +183,7 @@ pub enum Menu {
     TextStyle,
     TextLink,
     TextMore,
+    Insert,
 }
 
 pub struct Bar {
@@ -220,6 +222,8 @@ pub enum ToolEvent {
     TextStyle,
     TextLink,
     TextMore,
+    Insert,
+    PickBoard,
     Back,
     Trash,
 }
@@ -881,6 +885,14 @@ fn format_tools(
         colors,
         send(|| ToolEvent::TextStyle),
     );
+    let insert = bar.popover(Menu::Insert);
+    let insert = menu_tool(
+        "Insert",
+        ink(INSERT, colors),
+        insert,
+        colors,
+        send(|| ToolEvent::Insert),
+    );
     let link = rich_tool(
         "Link",
         TEXT_LINK,
@@ -892,6 +904,7 @@ fn format_tools(
     let more = bar.popover(Menu::TextMore);
     vec![
         style.into_any_element(),
+        insert.into_any_element(),
         format("Bold", BOLD, text.is_bold, Format::Bold),
         format("Italic", ITALIC, text.is_italic, Format::Italic),
         format(

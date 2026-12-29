@@ -16,6 +16,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use note::Format;
 
+use crate::board_picker::{BoardPicker, PickBoard};
 use crate::canvas::{
     Canvas, Commented, Crumb, FollowLink, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released,
     RenamedBoard, TrashedCard, draw_draft,
@@ -74,12 +75,21 @@ enum Open {
     TextStyle,
     TextLink(Entity<InputState>),
     TextMore,
+    Insert,
+    PickBoard(Entity<BoardPicker>),
     Swatch(String, Entity<ColorPanel>),
 }
 
 impl Open {
     fn is_for_text(&self) -> bool {
-        matches!(self, Self::TextStyle | Self::TextLink(..) | Self::TextMore)
+        matches!(
+            self,
+            Self::TextStyle
+                | Self::TextLink(_)
+                | Self::TextMore
+                | Self::Insert
+                | Self::PickBoard(_)
+        )
     }
 }
 
@@ -560,6 +570,12 @@ impl Boards {
                 self.open = (!was_open).then_some(Open::TextStyle);
                 self.focus_text(window, cx);
             }
+            ToolEvent::Insert => {
+                let was_open = matches!(was_open, Some(Open::Insert | Open::PickBoard(_)));
+                self.open = (!was_open).then_some(Open::Insert);
+                self.focus_text(window, cx);
+            }
+            ToolEvent::PickBoard => self.pick_board(window, cx),
             ToolEvent::TextLink => match was_open {
                 Some(Open::TextLink(..)) => self.focus_text(window, cx),
                 _ => self.open_link(window, cx),
@@ -661,6 +677,20 @@ impl Boards {
             let field = canvas.render_comment_field(cx)?;
             Some(field.into_any_element())
         })
+    }
+
+    fn pick_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.new(|cx| BoardPicker::new(self.root.clone(), window, cx));
+        cx.subscribe_in(&picker, window, |this, _, PickBoard(path), window, cx| {
+            if let Page::Board(canvas) = &this.page {
+                canvas.update(cx, |canvas, cx| canvas.link_board(path, window, cx));
+            }
+            this.open = None;
+            this.focus_text(window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.open = Some(Open::PickBoard(picker));
     }
 
     fn open_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -936,6 +966,12 @@ impl Boards {
                     let menu = format_bar::style_menu(self.card_tools.text.as_ref()?, on_event, cx);
                     (Menu::TextStyle, menu.into_any_element())
                 }
+                Open::Insert => {
+                    let tools = self.card_tools.text.as_ref()?;
+                    let menu = format_bar::insert_menu(tools, on_event, cx);
+                    (Menu::Insert, menu.into_any_element())
+                }
+                Open::PickBoard(picker) => (Menu::Insert, picker.clone().into_any_element()),
                 Open::TextLink(field) => {
                     let form = format_bar::link_form(field, cx);
                     (Menu::TextLink, form.into_any_element())
@@ -1577,7 +1613,13 @@ impl Render for Boards {
                         let mut cards = cards.iter();
                         cards.any(|cards| cards.line.is_some())
                     }
-                    Some(Open::TextStyle | Open::TextLink(..) | Open::TextMore) => {
+                    Some(
+                        Open::TextStyle
+                        | Open::TextLink(_)
+                        | Open::TextMore
+                        | Open::Insert
+                        | Open::PickBoard(_),
+                    ) => {
                         let mut cards = cards.iter();
                         cards.any(|cards| cards.text.is_some())
                     }
@@ -2749,6 +2791,17 @@ mod tests {
         press("Inline code", cx);
         cx.simulate_input("x");
         assert_eq!(text(cx), "one\n\n# three`x`\n");
+        cx.simulate_keystrokes("enter");
+        use_tool("Insert", cx);
+        press("Divider line", cx);
+        assert_eq!(text(cx), "one\n\n# three`x`\n\n---\n\n\n");
+        use_tool("Insert", cx);
+        press("Link to board", cx);
+        cx.simulate_input("ménu");
+        settle(cx);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("!");
+        assert!(text(cx).ends_with("[Menu](./Menu)!\n"), "{}", text(cx));
         use_tool("Back", cx);
         assert!(!has_tool("Bold", cx));
     }

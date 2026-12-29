@@ -199,6 +199,7 @@ impl Editor {
             is_code: edit.is_on(Format::Code),
             color: look.color,
             highlight: look.highlight,
+            takes_rule: edit.can_insert_rule(),
             link: edit.link().map(|link| link.url().into()),
         }
     }
@@ -211,6 +212,7 @@ impl Editor {
             TextEdit::Format(format) => it.toggle(format),
             TextEdit::List(list) => it.toggle_list(list),
             TextEdit::Block(block) => it.set_block(block),
+            TextEdit::Rule => it.insert_rule(),
         };
         self.change(change, window, cx);
     }
@@ -227,6 +229,17 @@ impl Editor {
             link => edit.set_link(link),
         };
         self.change(change, window, cx);
+    }
+
+    pub fn link_board(
+        &mut self,
+        name: &str,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let link = Link::new(url);
+        self.change(|edit| edit.insert_link(name, link), window, cx);
     }
 
     fn reveal(&mut self) {

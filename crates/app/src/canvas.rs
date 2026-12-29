@@ -35,6 +35,7 @@ use self::link_form::LinkForm;
 use self::player::{Players, Slider};
 use self::previews::Previews;
 use self::tray::Tray;
+use crate::boards::HOME;
 use crate::boards::{describe_left, is_missing};
 use crate::editor::Editor;
 use crate::format_bar::TextEdit;
@@ -821,6 +822,15 @@ impl Canvas {
         if let Some(editing) = &self.editing {
             let editor = editing.editor.clone();
             editor.update(cx, |editor, cx| editor.set_link(typed, window, cx));
+        }
+    }
+
+    pub fn link_board(&mut self, to: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let url = board::board_link(&self.path(), to);
+        let name = to.last().map_or(HOME, String::as_str);
+        if let Some(editing) = &self.editing {
+            let editor = editing.editor.clone();
+            editor.update(cx, |editor, cx| editor.link_board(name, &url, window, cx));
         }
     }
 

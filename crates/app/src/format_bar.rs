@@ -47,6 +47,7 @@ pub enum TextEdit {
     Color(Option<u32>),
     List(List),
     Block(Block),
+    Rule,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +61,7 @@ pub struct TextTools {
     pub color: Option<u32>,
     pub highlight: Option<u32>,
     pub link: Option<String>,
+    pub takes_rule: bool,
 }
 
 impl TextTools {
@@ -223,6 +225,69 @@ pub fn style_menu(
         .child(div().p(px(8.)).children(blocks))
         .child(group("Color", [plain].into_iter().chain(inks).collect()))
         .child(group("Highlight", highlights.into()))
+}
+
+pub fn insert_menu(
+    tools: &TextTools,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let (hover, focus) = (cx.theme().accent, palette(cx).focus);
+    let item =
+        |label: &'static str, icon: &'static str, is_ready: bool, event: fn() -> ToolEvent| {
+            let on_event = on_event.clone();
+            let icon = Icon::default()
+                .path(icon)
+                .size(px(16.))
+                .text_color(cx.theme().muted_foreground);
+            div()
+                .id(label)
+                .test_support()
+                .role(Role::MenuItem)
+                .aria_label(label)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .py(px(6.))
+                .pl(px(8.))
+                .pr(px(12.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(transparent_black())
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .map(|item| {
+                    if !is_ready {
+                        return item.opacity(0.4);
+                    }
+                    item.tab_index(0)
+                        .focus_visible(move |item| item.border_color(focus))
+                        .hover(move |item| item.bg(hover))
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| on_event(event(), window, cx))
+                })
+                .child(icon)
+                .child(label)
+        };
+    let takes_link = tools.block != Block::Code;
+    div()
+        .id("insert-menu")
+        .role(Role::Menu)
+        .aria_label("Insert")
+        .min_w(px(176.))
+        .p(px(8.))
+        .child(item(
+            "Divider line",
+            "icons/minus.svg",
+            tools.takes_rule,
+            || ToolEvent::Text(TextEdit::Rule),
+        ))
+        .child(item(
+            "Link to board",
+            "icons/layout-dashboard.svg",
+            takes_link,
+            || ToolEvent::PickBoard,
+        ))
 }
 
 pub fn link_form(field: &Entity<InputState>, cx: &App) -> Div {

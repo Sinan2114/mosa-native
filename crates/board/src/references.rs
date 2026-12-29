@@ -216,7 +216,7 @@ fn rebase(
             return whole();
         }
         let end = href.find(['?', '#']).unwrap_or(href.len());
-        format!("{}{}{}", &found[1], relative(to, &target), &href[end..])
+        format!("{}{}{}", &found[1], board_link(to, &target), &href[end..])
     };
     Some(LINK.replace_all(text, link).into_owned())
 }
@@ -242,7 +242,7 @@ fn resolve(from: &[String], href: &str) -> Option<Vec<String>> {
     Some(path)
 }
 
-fn relative(from: &[String], to: &[String]) -> String {
+pub fn board_link(from: &[String], to: &[String]) -> String {
     let shared = from.iter().zip(to).take_while(|(a, b)| a == b).count();
     let mut parts = vec!["..".to_string(); from.len() - shared];
     if parts.is_empty() {

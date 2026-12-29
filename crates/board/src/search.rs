@@ -240,6 +240,17 @@ impl Texts {
         boards.find(|about| about.path == path)
     }
 
+    pub fn named(&self, typed: &str) -> Vec<&About> {
+        let wanted = fold(typed.trim()).0;
+        let boards = self.boards.iter().map(|(about, _)| about);
+        boards
+            .filter(|about| {
+                let name = about.path.last().map_or("Home", String::as_str);
+                fold(name).0.contains(&wanted)
+            })
+            .collect()
+    }
+
     pub fn tagged(&self, tag: &str) -> Vec<Group> {
         let key = tag_key(tag);
         let has_it = |entry: &&Entry| entry.tags.iter().any(|tag| tag_key(tag) == key);
