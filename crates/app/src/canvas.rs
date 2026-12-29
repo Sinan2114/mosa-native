@@ -12,6 +12,7 @@ mod tray;
 use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use board::{
@@ -36,13 +37,12 @@ use self::previews::Previews;
 use self::tray::Tray;
 use crate::boards::{describe_left, is_missing};
 use crate::editor::Editor;
-use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, reading_order};
 use crate::history::{Changes, Covered, Doomed, Dyed, Gone, History, Moved, Seat, Step, Way};
 use crate::icon_picker::Choice;
 use crate::icons::Glyph;
 use crate::images::{self, Images, Picture, Want};
-use crate::note::{HEADING_SIZE, LINE_HEIGHT, Print, TEXT_SIZE, draw_line};
+use crate::note::{HEADING_SIZE, LINE_HEIGHT, Page, PageView, Print, TEXT_SIZE};
 use crate::saver::{File, Saver};
 use crate::tags::TagList;
 use crate::theme::{self, HEADING_FONT, Paper, ink_on, palette};
@@ -97,7 +97,7 @@ const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(250);
 struct Placed {
     name: String,
     text: String,
-    lines: Vec<Line>,
+    page: Arc<Page>,
     is_note: bool,
     look: Option<BoardLook>,
     image: Option<Image>,
@@ -154,7 +154,7 @@ impl Placed {
         let mut placed = Self {
             name: card.name,
             text: String::new(),
-            lines: Vec::new(),
+            page: Arc::new(Page::new("")),
             is_note,
             look,
             image,
@@ -174,8 +174,7 @@ impl Placed {
 
     fn set_text(&mut self, text: String) {
         if self.is_note {
-            let shown = text.trim_end();
-            self.lines = Format::new(shown).lines(shown);
+            self.page = Arc::new(Page::new(text.trim_end()));
         }
         self.text = text;
     }
@@ -317,9 +316,12 @@ impl Placed {
             return FILE_HEIGHT;
         }
         let (text_size, line_height) = self.print().size();
-        let rows = |text: &str, side: f64, text_size: f64| {
+        let letters = |side: f64, text_size: f64| {
             let letter = LETTER_WIDTH * text_size / TEXT_SIZE;
-            let letters = ((self.width - 2.0 * side) / letter).max(1.0);
+            ((self.width - 2.0 * side) / letter).max(1.0)
+        };
+        let rows = |text: &str, side: f64, text_size: f64| {
+            let letters = letters(side, text_size);
             let lines = text.trim_end().lines();
             let rows = lines.map(|line| (line.chars().count() as f64 / letters).ceil().max(1.0));
             rows.sum::<f64>().max(1.0)
@@ -329,12 +331,14 @@ impl Placed {
             return guessed_link_height(&self.name, link, rows);
         }
         let lines = |text: &str, side| rows(text, side, text_size) * line_height;
-        if self.is_heading() {
-            let (side, top) = HEADING_PADDING;
-            return lines(&self.text, side) + 2.0 * top;
-        }
         let Some(image) = &self.image else {
-            return lines(&self.text, PADDING) + 2.0 * PADDING;
+            let (side, top) = if self.is_heading() {
+                HEADING_PADDING
+            } else {
+                (PADDING, PADDING)
+            };
+            let letters = |text_size| letters(side, text_size);
+            return self.page.guessed_height(self.print(), letters) + 2.0 * top;
         };
         let title = image.title.as_ref();
         let caption =
@@ -1426,6 +1430,13 @@ impl Canvas {
         }
         self.stop_editing(window, cx);
         self.focus.focus(window, cx);
+        let task = Some(&self.cards[index]).filter(|card| card.is_note && !card.is_swatch());
+        if !adds_to_selection(event)
+            && let Some(at) = task.and_then(|card| card.page.task_at(event.position))
+        {
+            self.check_task(index, at, window, cx);
+            return;
+        }
         let name = &self.cards[index].name;
         let was_selected = self.selected.contains(name);
         if adds_to_selection(event) {
@@ -2167,49 +2178,94 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let edit = move |this: &mut Self, index, window: &mut Window, cx: &mut Context<Self>| {
+            this.edit(index, at, window, cx);
+        };
+        self.opening = self.read_note(index, edit, window, cx);
+    }
+
+    fn check_task(&mut self, index: usize, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.cards[index].text.clone();
+        let check =
+            move |this: &mut Self, index: usize, window: &mut Window, cx: &mut Context<Self>| {
+                let mut text = this.cards[index].text.clone();
+                if text != shown {
+                    return;
+                }
+                let mark = if &text[at..=at] == " " { "x" } else { " " };
+                text.replace_range(at..=at, mark);
+                this.cards[index].set_text(text.clone());
+                let file = this.file(index);
+                this.saver
+                    .update(cx, |saver, cx| saver.save_text(&file, text, window, cx));
+                cx.notify();
+            };
+        if let Some(reading) = self.read_note(index, check, window, cx) {
+            reading.detach();
+        }
+    }
+
+    fn read_note(
+        &mut self,
+        index: usize,
+        then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
         let file = self.file(index);
         let work = self
             .saver
             .update(cx, |saver, cx| saver.wait_for_work(window, cx));
-        if let Some(work) = work {
-            self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+        if work.is_none() && self.saver.read(cx).is_busy_with(&file) {
+            then(self, index, window, cx);
+            return None;
+        }
+        Some(cx.spawn_in(window, async move |this, cx| {
+            if let Some(work) = work {
                 let _ = work.recv().await;
-                let _ = this.update_in(cx, |this, window, cx| match this.index_of(&file.name) {
-                    Some(index) => this.open_note(index, at, window, cx),
-                    None => this.opening = None,
+            }
+            let shown = |this: &Self, cx: &App| {
+                let is_busy = this.saver.read(cx).is_busy_with(&file);
+                let card = this.index_of(&file.name).map(|index| &this.cards[index]);
+                (is_busy, card.map(|card| card.text.clone()))
+            };
+            let note = loop {
+                let Ok((is_busy, before)) = this.read_with(cx, shown) else {
+                    return;
+                };
+                if is_busy {
+                    break None;
+                }
+                let reading = cx.background_spawn({
+                    let file = file.clone();
+                    async move { board::read_note(&file.folder, &file.name) }
                 });
-            }));
-            return;
-        }
-        if self.saver.read(cx).is_busy_with(&file) {
-            self.edit(index, at, window, cx);
-            return;
-        }
-        let reading = cx.background_spawn({
-            let file = file.clone();
-            async move { board::read_note(&file.folder, &file.name) }
-        });
-        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
-            let note = reading.await;
+                let note = reading.await;
+                let now = this.read_with(cx, shown);
+                if now.is_ok_and(|now| now == (false, before)) {
+                    break Some(note);
+                }
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(index) = this.index_of(&file.name) else {
                     this.opening = None;
                     return;
                 };
                 match note {
-                    Ok(note) => {
+                    None => then(this, index, window, cx),
+                    Some(Ok(note)) => {
                         this.cards[index].set_text(note.text().into());
                         this.saver.update(cx, |saver, _| saver.opened(file, note));
-                        this.edit(index, at, window, cx);
+                        then(this, index, window, cx);
                     }
-                    Err(error) => {
+                    Some(Err(error)) => {
                         let name = file.name;
                         this.notice = Some(format!("{name} cannot be edited: {error}").into());
                     }
                 }
                 cx.notify();
             });
-        }));
+        }))
     }
 
     fn edit(
@@ -3110,7 +3166,7 @@ fn selection_ring(cx: &App) -> Div {
         .border_color(palette(cx).text)
 }
 
-fn draw_heading(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div {
+fn draw_heading(card: &Placed, editor: Option<&Editor>, zoom: f64) -> Div {
     let scaled = |length: f64| px((length * zoom) as f32);
     let ((side, top), (text_size, line_height)) = (HEADING_PADDING, HEADING_SIZE);
     div()
@@ -3128,10 +3184,7 @@ fn draw_heading(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> 
                     .mx(-Editor::side_padding())
                     .child(editor.draw(None, zoom)),
             ),
-            None => {
-                let lines = card.lines.iter();
-                heading.children(lines.map(|line| draw_line(line, card.print(), zoom, cx)))
-            }
+            None => heading.child(PageView::new(&card.page, card.print(), zoom)),
         })
 }
 
@@ -3166,7 +3219,7 @@ fn draw_swatch(card: &Placed, zoom: f64, cx: &App) -> Div {
 
 fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div {
     match card.style() {
-        Some(Style::Heading) => return draw_heading(card, editor, zoom, cx),
+        Some(Style::Heading) => return draw_heading(card, editor, zoom),
         Some(Style::Swatch) => return draw_swatch(card, zoom, cx),
         _ => {}
     }
@@ -3177,7 +3230,11 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         return draw_file(card, file, zoom, cx);
     }
     let scaled = |length: f64| px((length * zoom) as f32);
-    let padding = scaled(PADDING) - BORDER;
+    let padding = if card.is_note && editor.is_none() && card.page.is_only_a_table() {
+        px(0.)
+    } else {
+        scaled(PADDING) - BORDER
+    };
     let side_padding = if editor.is_some() {
         (padding - Editor::side_padding()).max(px(0.))
     } else {
@@ -3201,11 +3258,7 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
             if let Some(editor) = editor {
                 card_box.child(editor.draw(card.text_height(), zoom))
             } else if card.is_note {
-                card_box.children(
-                    card.lines
-                        .iter()
-                        .map(|line| draw_line(line, card.print(), zoom, cx)),
-                )
+                card_box.child(PageView::new(&card.page, card.print(), zoom))
             } else {
                 card_box.child(card.text.clone())
             }
@@ -3973,7 +4026,35 @@ mod tests {
         assert_eq!(on_disk(&dir), "one \u{f1} **two**");
         canvas.read_with(cx, |canvas, _| {
             assert!(canvas.editing.is_none());
-            assert_eq!(canvas.cards[0].lines[0].text, "one \u{f1} two");
+            assert_eq!(canvas.cards[0].page.shown(), ["one \u{f1} two"]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_task_is_checked_with_a_click(cx: &mut TestAppContext) {
+        let text = "Before\r\n\r\n* [ ] one\r\n* [X] **two**\r\n\r\n<!-- kept -->\r\n";
+        let (dir, canvas, cx) = open_file(text, None, cx);
+        canvas.update(cx, |canvas, _| {
+            canvas.cards[0].set_text(text.replace("\r\n", "\n"))
+        });
+        settle(cx);
+        let boxes = canvas.read_with(cx, |canvas, _| canvas.cards[0].page.task_spots());
+        cx.simulate_click(boxes[0], Modifiers::default());
+        cx.simulate_click(boxes[1], Modifiers::default());
+        let is_free = canvas.read_with(cx, |canvas, _| {
+            canvas.editing.is_none() && canvas.drag.is_none() && canvas.selected.is_empty()
+        });
+        assert!(is_free);
+        cx.run_until_parked();
+        let both = text.replace("[ ]", "[x]").replace("[X]", "[ ]");
+        assert_eq!(on_disk(&dir), both);
+
+        std::fs::write(dir.path().join("Note.md"), "- [ ] another\n").unwrap();
+        cx.simulate_click(boxes[0], Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(on_disk(&dir), "- [ ] another\n");
+        canvas.read_with(cx, |canvas, _| {
+            assert_eq!(canvas.cards[0].page.shown(), ["another"]);
         });
     }
 
@@ -4325,7 +4406,10 @@ mod tests {
             (size_on_disk(&dir).1, height)
         };
         assert_eq!(type_lines(2), (Some(100.0), 100.0));
-        assert_eq!(type_lines(6), (None, 9.0 * LINE_HEIGHT + 2.0 * PADDING));
+        assert_eq!(
+            type_lines(6),
+            (None, 5.0 * LINE_HEIGHT + 4.0 * 8.0 + 2.0 * PADDING)
+        );
         assert!(on_disk(&dir).ends_with("end"));
     }
 

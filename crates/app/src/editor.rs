@@ -7,7 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::format::{Format, Look};
-use crate::note::{Print, style};
+use crate::note::Print;
 use crate::saver::{File, Saver};
 
 const PAUSE: Duration = Duration::from_millis(500);
@@ -143,4 +143,28 @@ fn set_ink(field: &Entity<TextareaState>, ink: Hsla, cx: &mut App) {
         ..Default::default()
     };
     field.update(cx, |field, _| field.set_editor_style(style));
+}
+
+fn style(look: Look, print: Print, cx: &App) -> HighlightStyle {
+    let theme = cx.theme();
+    HighlightStyle {
+        color: if print.paper.is_some() {
+            None
+        } else if look.symbol {
+            Some(theme.background.blend(theme.muted_foreground.opacity(0.6)))
+        } else {
+            look.link.then_some(theme.link)
+        },
+        font_weight: (look.bold && !print.is_heading).then_some(FontWeight::BOLD),
+        font_style: look.italic.then_some(FontStyle::Italic),
+        underline: look.link.then(|| UnderlineStyle {
+            thickness: px(1.),
+            ..Default::default()
+        }),
+        strikethrough: look.strike.then(|| StrikethroughStyle {
+            thickness: px(1.),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }

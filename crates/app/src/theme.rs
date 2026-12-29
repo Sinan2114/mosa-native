@@ -88,6 +88,12 @@ pub struct Palette {
     pub line: Hsla,
     pub line_ink: Hsla,
     pub found: Hsla,
+    pub note_rule: Hsla,
+    pub link: Hsla,
+    pub callout: Hsla,
+    pub callout_icon: Hsla,
+    pub checkbox: Hsla,
+    pub checked: Hsla,
 }
 
 pub const HEADING_FONT: &str = "Source Serif 4";
@@ -151,6 +157,12 @@ pub fn palette(cx: &App) -> Palette {
             line: rgb(0xcccccc).into(),
             line_ink: rgb(0x282828).into(),
             found: rgb(0x6b5900).into(),
+            note_rule: rgb(0x4e4e4e).into(),
+            link: rgb(0xfb7051).into(),
+            callout: rgb(0x3d3d3d).into(),
+            callout_icon: rgb(0xe0a030).into(),
+            checkbox: rgb(0xf2f2f2).into(),
+            checked: rgb(0x4e4e4e).into(),
         }
     } else {
         Palette {
@@ -188,6 +200,12 @@ pub fn palette(cx: &App) -> Palette {
             line: rgb(0x323b4a).into(),
             line_ink: white(),
             found: rgb(0xffe270).into(),
+            note_rule: rgb(0xd5d9de).into(),
+            link: rgb(0xe85d1f).into(),
+            callout: rgb(0xfff4d6).into(),
+            callout_icon: rgb(0xc98a00).into(),
+            checkbox: rgb(0x4b5059).into(),
+            checked: rgb(0xc5c9cf).into(),
         }
     }
 }

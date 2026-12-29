@@ -45,9 +45,14 @@ The user thinks out loud. Turn it into cards on a board, not into a long answer 
   file you leave here becomes a card, so keep your working files out of this folder.
 - Names can have spaces and accents, but not `\ / : * ? " < > |`.
 
-Notes show headings (`#`, `##`), bold, italic, strikethrough, links, lists, and tasks (`- [ ]`,
-`- [x]`). Every line break is kept. Other Markdown, such as tables, quotes or code, shows as plain
-text with its symbols.
+Notes show headings (`#`, `##`), bold, italic, strikethrough, links, lists, tasks (`- [ ]`,
+`- [x]`), tables, quotes, code and dividers (`---`). Every line break is kept, and a blank line
+separates paragraphs. Other Markdown and HTML show as plain text with their symbols. Also:
+
+- **Callout:** a quote whose first line is `> [!NOTE]`, for something that must stand out.
+- **Text color:** `<span style="color:#F52929">text</span>`. **Highlight:**
+  `<mark style="background:#FFCE26">text</mark>`. Always `#rrggbb`, and not both on the same text.
+- A table, a quote or a code block goes on its own, not inside a list.
 
 **Links to a board or note** are Markdown links with a path relative to the folder of the note, with
 spaces and symbols encoded: `[The crew](../Characters/The%20crew)`.
@@ -184,9 +189,14 @@ board by board, in the Comments panel.
 
 Work out the sizes before you write the positions:
 
-- **Note:** 24 of height plus 20 for each line on the card, 28 for a `#` heading and 24 for a `##`.
-  Blank lines count too. With a width of 300 a line fits about 36 letters, and a longer one takes
-  two or more: `ceil(letters / 36)`. For other widths, `(w - 24) / 7.5` letters.
+- **Note:** 24 of height plus 20 for each line on the card, 28 for a `#` heading and 25 for a `##`,
+  and between paragraphs, headings, lists and other blocks 8 more, which already counts the blank
+  line. Between the items of a list, 10 more. With a width of 300 a line fits about 36 letters, and
+  a longer one takes two or more: `ceil(letters / 36)`. For other widths, `(w - 24) / 7.5` letters.
+  Each level of a list takes 27 of width.
+- **Inside a note:** a row of a table is 16 plus 20 for each line of its tallest cell, and the
+  columns share the width by the length of their text. A callout and a code block add 16. A divider is 1, with 16 above and
+  below.
 - **Heading:** 8 of height plus 36 for each line. With a width of 400 a line fits about 26 letters.
 - **Swatch:** 144 × 144, always.
 - **Board:** 144 × 124, always.
