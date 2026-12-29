@@ -150,6 +150,7 @@ pub enum LeafKind {
 
 pub struct Leaf {
     pub range: Range<usize>,
+    pub top: Range<usize>,
     pub kind: LeafKind,
 }
 
@@ -167,6 +168,7 @@ pub struct Reader {
     pub leaves: Vec<Leaf>,
     pub items: Vec<Item>,
     pub quotes: Vec<Range<usize>>,
+    pub crossing: Vec<Range<usize>>,
 }
 
 fn hex(text: &str) -> Option<u32> {
@@ -215,7 +217,7 @@ impl Reader {
     pub fn new(source: &str) -> Self {
         let mut reader = Self::default();
         for child in &read_tree(source).children {
-            reader.block(child, source, 0);
+            reader.block(child, source, 0, &child.range);
         }
         reader.spans.sort_by_key(|(at, ..)| at.start);
         reader
@@ -227,6 +229,12 @@ impl Reader {
         }
     }
 
+    fn note_crossing(&mut self, at: Range<usize>, text: &str) {
+        if text[at.clone()].contains('\n') {
+            self.crossing.push(at);
+        }
+    }
+
     fn wrapped(&mut self, node: &Node, look: &Look, text: &str) {
         let at = node.range.clone();
         let first = node.children.first().map_or(at.end, |it| it.range.start);
@@ -234,6 +242,7 @@ impl Reader {
         self.show(at.start..first, look, Show::Hidden);
         self.inline(&node.children, look, text);
         self.show(last..at.end, look, Show::Hidden);
+        self.note_crossing(at, text);
     }
 
     fn inline(&mut self, nodes: &[Node], look: &Look, text: &str) {
@@ -269,6 +278,7 @@ impl Reader {
                     self.show(at.start..at.start + edge, &look, Show::Hidden);
                     self.show(at.start + edge..at.end - edge, &look, Show::Raw);
                     self.show(at.end - edge..at.end, &look, Show::Hidden);
+                    self.note_crossing(at, text);
                 }
                 What::Link(url) if text[at.clone()].starts_with('[') => {
                     let end = node.children.last().map_or(at.start + 1, |it| it.range.end);
@@ -289,6 +299,7 @@ impl Reader {
                             self.show(at.clone(), &inner, Show::Hidden);
                             self.inline(&nodes[index..end], &inner, text);
                             self.show(last.clone(), &inner, Show::Hidden);
+                            self.note_crossing(at.start..last.end, text);
                             index = end + 1;
                         }
                         None => self.show(at, &look, Show::Raw),
@@ -303,58 +314,62 @@ impl Reader {
         }
     }
 
-    fn leaf(&mut self, range: Range<usize>, kind: LeafKind) {
-        self.leaves.push(Leaf { range, kind });
+    fn leaf(&mut self, range: Range<usize>, top: &Range<usize>, kind: LeafKind) {
+        self.leaves.push(Leaf {
+            range,
+            top: top.clone(),
+            kind,
+        });
     }
 
-    fn inside_item(&mut self, children: &[Node], text: &str, depth: usize) {
+    fn inside_item(&mut self, children: &[Node], text: &str, depth: usize, top: &Range<usize>) {
         let mut rest = children;
         while let Some(first) = rest.first() {
             if first.what.is_block() {
-                self.block(first, text, depth);
+                self.block(first, text, depth, top);
                 rest = &rest[1..];
             } else {
                 let end = rest.iter().position(|node| node.what.is_block());
                 let (tight, more) = rest.split_at(end.unwrap_or(rest.len()));
                 let last = tight.last().map_or(first.range.end, |it| it.range.end);
-                self.leaf(first.range.start..last, LeafKind::Paragraph);
+                self.leaf(first.range.start..last, top, LeafKind::Paragraph);
                 self.inline(tight, &Look::default(), text);
                 rest = more;
             }
         }
     }
 
-    fn block(&mut self, node: &Node, text: &str, depth: usize) {
+    fn block(&mut self, node: &Node, text: &str, depth: usize, top: &Range<usize>) {
         let at = node.range.clone();
         match node.what {
             What::Paragraph => {
-                self.leaf(at, LeafKind::Paragraph);
+                self.leaf(at, top, LeafKind::Paragraph);
                 self.inline(&node.children, &Look::default(), text);
             }
             What::Heading(_) if text[at.clone()].bytes().all(|byte| byte == b'#') => {
-                self.leaf(at, LeafKind::Paragraph);
+                self.leaf(at, top, LeafKind::Paragraph);
             }
-            What::Heading(level) => self.heading(node, level, text),
+            What::Heading(level) => self.heading(node, level, text, top),
             What::List(begin) => {
                 for (index, child) in node.children.iter().enumerate() {
-                    self.item(child, begin, index, text, depth);
+                    self.item(child, begin, index, text, depth, top);
                 }
             }
             What::Quote if depth == 0 && !self.is_quoted(&at) => {
                 self.quotes.push(at);
                 for child in &node.children {
-                    self.block(child, text, 0);
+                    self.block(child, text, 0, &child.range);
                 }
             }
-            What::Fence if depth == 0 => self.leaf(at, LeafKind::Fence),
-            What::Rule if depth == 0 => self.leaf(at, LeafKind::Rule),
+            What::Fence if depth == 0 => self.leaf(at, top, LeafKind::Fence),
+            What::Rule if depth == 0 => self.leaf(at, top, LeafKind::Rule),
             What::Table if depth == 0 => {
-                self.leaf(at, LeafKind::Table);
+                self.leaf(at, top, LeafKind::Table);
                 for cell in node.children.iter().flat_map(|row| &row.children) {
                     self.inline(&cell.children, &Look::default(), text);
                 }
             }
-            _ => self.leaf(at, LeafKind::Raw),
+            _ => self.leaf(at, top, LeafKind::Raw),
         }
     }
 
@@ -362,7 +377,7 @@ impl Reader {
         self.quotes.last().is_some_and(|last| at.start < last.end)
     }
 
-    fn heading(&mut self, node: &Node, level: u8, text: &str) {
+    fn heading(&mut self, node: &Node, level: u8, text: &str, top: &Range<usize>) {
         let at = node.range.clone();
         let line = &text[at.start..line_end(text, at.start).min(at.end)];
         let marks = line.len() - line.trim_start_matches('#').len();
@@ -370,7 +385,7 @@ impl Reader {
         let spaces = rest.len() - rest.trim_start().len();
         let first = node.children.first();
         let first = first.map_or(at.start + marks + spaces, |child| child.range.start);
-        self.leaf(at.clone(), LeafKind::Heading { level, first });
+        self.leaf(at.clone(), top, LeafKind::Heading { level, first });
         self.inline(&node.children, &Look::default(), text);
         if let Some(last) = node.children.last()
             && marks > 0
@@ -380,7 +395,15 @@ impl Reader {
         }
     }
 
-    fn item(&mut self, node: &Node, begin: Option<u64>, index: usize, text: &str, depth: usize) {
+    fn item(
+        &mut self,
+        node: &Node,
+        begin: Option<u64>,
+        index: usize,
+        text: &str,
+        depth: usize,
+        top: &Range<usize>,
+    ) {
         let at = node.range.clone();
         let end = line_end(text, at.start);
         let line = &text[at.start..end];
@@ -434,6 +457,6 @@ impl Reader {
             }
             _ => children,
         };
-        self.inside_item(children, text, depth + 1);
+        self.inside_item(children, text, depth + 1, top);
     }
 }

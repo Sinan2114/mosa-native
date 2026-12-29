@@ -283,7 +283,7 @@ quotes, callouts, code and dividers. Any other Markdown stays as plain text.
 | -------------- | ------------------------------------------------- |
 | `crates/app`   | The app: window, canvas and mouse                 |
 | `crates/board` | Reads and saves boards, without any interface     |
-| `crates/note`  | Reads the Markdown of a note                      |
+| `crates/note`  | Reads and edits the Markdown of a note            |
 | `docs`         | How to publish a version, and images              |
 | `scripts`      | What the release needs besides Cargo              |
 | `installer`    | The installer for Windows                         |

@@ -44,7 +44,12 @@ pub struct Strip {
     pub block: Range<usize>,
     pub(crate) line: Range<usize>,
     pub(crate) lead: usize,
+    pub(crate) content: Range<usize>,
+    pub(crate) top: Range<usize>,
+    pub(crate) item: Option<Range<usize>>,
+    pub(crate) indent: usize,
     pub check: Option<usize>,
+    pub(crate) segment: Range<usize>,
 }
 
 impl Strip {
@@ -62,6 +67,10 @@ impl Strip {
     pub fn is_task(&self) -> bool {
         matches!(self.marker, Some(Marker::Task(_)))
     }
+
+    pub(crate) fn is_plain(&self) -> bool {
+        self.kind == Kind::Text && self.marker.is_none() && self.heading == 0
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -77,6 +86,7 @@ pub struct Document {
     pub(crate) source: String,
     pub(crate) strips: Vec<Strip>,
     pub(crate) tables: Vec<Table>,
+    crossing: Vec<Range<usize>>,
 }
 
 struct Line {
@@ -132,12 +142,21 @@ struct Builder<'a> {
     span: usize,
     leaf: usize,
     first_item: usize,
+    open: Option<usize>,
     strips: Vec<Strip>,
     tables: Vec<Table>,
 }
 
 impl Document {
     pub fn new(source: String) -> Self {
+        Self::read(source, None)
+    }
+
+    pub(crate) fn with_open_line(source: String, at: usize) -> Self {
+        Self::read(source, Some(at))
+    }
+
+    fn read(source: String, open: Option<usize>) -> Self {
         let reader = Reader::new(&source);
         let lines = read_lines(&source, &reader);
         let mut builder = Builder {
@@ -146,16 +165,25 @@ impl Document {
             span: 0,
             leaf: 0,
             first_item: 0,
+            open,
             strips: Vec::new(),
             tables: Vec::new(),
         };
         builder.build(&lines);
-        let Builder { strips, tables, .. } = builder;
-        Self {
-            source,
+        let Builder {
+            reader,
             strips,
             tables,
-        }
+            ..
+        } = builder;
+        let mut document = Self {
+            strips,
+            tables,
+            crossing: reader.crossing,
+            source: String::new(),
+        };
+        document.source = source;
+        document
     }
 
     pub fn source(&self) -> &str {
@@ -168,6 +196,57 @@ impl Document {
 
     pub fn table(&self, place: Place) -> &Table {
         &self.tables[place.table]
+    }
+
+    pub(crate) fn joined(&self, strip: usize) -> Range<usize> {
+        let mut group = strip..strip + 1;
+        loop {
+            let from = self.strips[group.start].content.start;
+            let to = self.strips[group.end - 1].content.end;
+            let mut wider = group.clone();
+            for mark in &self.crossing {
+                if mark.start < to && from < mark.end {
+                    while wider.start > 0 && self.strips[wider.start].content.start > mark.start {
+                        wider.start -= 1;
+                    }
+                    while wider.end < self.strips.len()
+                        && self.strips[wider.end - 1].content.end < mark.end
+                    {
+                        wider.end += 1;
+                    }
+                }
+            }
+            if wider == group {
+                return group;
+            }
+            group = wider;
+        }
+    }
+
+    pub(crate) fn place_of(&self, at: usize) -> (usize, usize) {
+        let after = self
+            .strips
+            .partition_point(|strip| strip.content.start <= at);
+        let strip = after.saturating_sub(1);
+        let chars = &self.strips[strip].chars;
+        (strip, chars.partition_point(|char| char.at < at))
+    }
+
+    pub(crate) fn keep_spaces(&mut self, strip: usize, count: usize) {
+        let Some(found) = self.strips.get_mut(strip) else {
+            return;
+        };
+        let from = found.content.end;
+        if found.cell().is_none() || from + count > found.segment.end {
+            return;
+        }
+        let look = found.chars.last().map(|char| char.look.clone());
+        for at in from..from + count {
+            let mut space = Char::new(' ', look.clone().unwrap_or_default());
+            space.at = at;
+            found.chars.push(space);
+        }
+        found.content.end += count;
     }
 }
 
@@ -226,11 +305,30 @@ impl Builder<'_> {
             }
             let run = self.blank_run(lines, index);
             if run > 0 {
+                let open = lines[index..index + run].iter().find(|line| {
+                    self.open
+                        .is_some_and(|at| line.at.start <= at && at <= line.at.end)
+                });
+                if let (Some(line), Some(above)) = (open, self.strips.last()) {
+                    let end = line.at.end;
+                    self.strips.push(Strip {
+                        chars: Vec::new(),
+                        marker: None,
+                        check: None,
+                        line: line.at.clone(),
+                        lead: line.lead,
+                        content: end..end,
+                        ..above.clone()
+                    });
+                    index += run;
+                    continue;
+                }
                 for blank in blanks_shown(lines, index, run) {
                     let line = &lines[index + blank];
                     self.strips.push(Strip {
                         line: line.at.clone(),
                         lead: line.lead,
+                        content: line.lead..line.at.end,
                         chars: read_chars(
                             self.source,
                             line.lead..line.at.end,
@@ -239,6 +337,7 @@ impl Builder<'_> {
                             false,
                         ),
                         block: line.at.clone(),
+                        top: line.at.clone(),
                         quote: line.quote.map(|quote| quotes[quote].clone()),
                         ..Strip::default()
                     });
@@ -286,14 +385,16 @@ impl Builder<'_> {
             line: at.clone(),
             lead: line.lead,
             block: at.clone(),
+            top: at.clone(),
             quote,
             ..Strip::default()
         };
         let mut heading = None;
         let leaf = self.leaf_at(&at);
         if let Some(leaf) = leaf.map(|leaf| &self.reader.leaves[leaf]) {
-            let Leaf { range, kind } = leaf;
+            let Leaf { range, top, kind } = leaf;
             strip.block = range.clone();
+            strip.top = top.clone();
             let is_last = range.end <= at.end;
             let is_first = range.start >= at.start;
             match *kind {
@@ -326,6 +427,8 @@ impl Builder<'_> {
         let spaces = text.len() - text.trim_start().len();
         if let Some(item) = self.item_at(&at) {
             strip.depth = item.depth;
+            strip.indent = item.indent;
+            strip.item = Some(item.range.clone());
             if at.contains(&item.range.start) {
                 strip.marker = Some(item.marker);
                 from = item.first.min(at.end);
@@ -346,6 +449,7 @@ impl Builder<'_> {
         if strip.kind == Kind::Rule {
             from = at.end;
         }
+        strip.content = from..at.end;
         let is_raw = matches!(strip.kind, Kind::Raw | Kind::Code);
         strip.chars = read_chars(
             self.source,
@@ -409,10 +513,13 @@ impl Builder<'_> {
                 let lead = inside.len() - inside.trim_start().len();
                 segment.start + lead..segment.start + inside.trim_end().len()
             };
-            let mut chars = read_chars(source, content, &self.reader, &mut self.span, false);
+            let mut chars =
+                read_chars(source, content.clone(), &self.reader, &mut self.span, false);
             find_links(&mut chars);
             self.strips.push(Strip {
                 chars,
+                content,
+                segment,
                 kind: Kind::Cell(Place {
                     table: index,
                     row,
