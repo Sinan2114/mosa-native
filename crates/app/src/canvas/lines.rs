@@ -6,7 +6,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::comments::column_bubble;
+use super::comments::{column_bubble, column_padlock};
 use super::tags::column_badge;
 use super::{
     Action, BOARD_TILE, CARET_WIDTH, CLICK_DISTANCE, Canvas, Grabbed, LINE_HALF, Layer, Placed,
@@ -204,7 +204,7 @@ impl Placed {
 
     fn shape(&self, tip: Tip) -> Shape {
         let area = self.drawn_or_guessed_area();
-        let badges = [self.tag_badge(), self.comment_bubble()];
+        let badges = [self.tag_badge(), self.comment_bubble(), self.padlock()];
         let badges = badges.map(|badge| badge_at(self.spot, badge, tip));
         let Area { x, y, w, h } = area;
         if self.look.is_none() || self.slot.is_some() {
@@ -259,7 +259,7 @@ impl Canvas {
                     y: area.y,
                 };
                 let tags = (!column.tags.is_empty()).then(|| column_badge(area.h, &column.tags));
-                let badges = [tags, column_bubble(column)];
+                let badges = [tags, column_bubble(column), column_padlock(column)];
                 Shape {
                     center: Spot { x, y },
                     wall: Some(area),

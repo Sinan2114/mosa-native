@@ -3041,6 +3041,10 @@ impl Canvas {
             },
             |_, _, _, _| {},
         );
+        let press = |name: String| {
+            cx.listener(move |this, event, window, cx| this.press(&name, event, window, cx))
+        };
+        let padlock = self.render_padlock(card.padlock(), cx);
         let is_fixed = card.look.is_some() || card.is_swatch() || card.slot.is_some();
         let sides = (!is_fixed).then(|| self.render_sides(index, cx));
         div()
@@ -3060,14 +3064,12 @@ impl Canvas {
                 card.place.comment.as_ref(),
                 cx,
             ))
+            .children(padlock.map(|it| it.on_mouse_down(MouseButton::Left, press(name.clone()))))
             .child(measure.absolute().size_full())
             .absolute()
             .left(px(at.x as f32))
             .top(px(at.y as f32))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event, window, cx| this.press(&name, event, window, cx)),
-            )
+            .on_mouse_down(MouseButton::Left, press(name))
     }
 
     fn render_sides(&self, index: usize, cx: &Context<Self>) -> Vec<Stateful<Div>> {

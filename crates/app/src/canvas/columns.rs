@@ -8,7 +8,7 @@ use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::comments::column_bubble;
+use super::comments::{column_bubble, column_padlock};
 use super::tags::column_badge;
 use super::{
     Action, CLICK_DISTANCE, Canvas, DOUBLE_CLICK_WAIT, Drag, EDGE, GRIP, GRIP_SIZE, Grabbed,
@@ -710,6 +710,12 @@ impl Canvas {
                 .justify_center()
                 .h(scaled(FOOT))
         });
+        let press = |id: String| {
+            cx.listener(move |this, event, window, cx| {
+                this.press_column(&id, event, window, cx);
+            })
+        };
+        let padlock = self.render_padlock(column_padlock(column), cx);
         let is_selected = self.selected_columns.contains(&column.id);
         let is_aimed = self.gap.as_ref().is_some_and(|gap| gap.column == column.id);
         let ring = |color| BoxShadow::new(px(0.), px(0.), color).spread_radius(SELECTION_WIDTH);
@@ -741,12 +747,8 @@ impl Canvas {
                 column.comment.as_ref(),
                 cx,
             ))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event, window, cx| {
-                    this.press_column(&id, event, window, cx);
-                }),
-            );
+            .children(padlock.map(|it| it.on_mouse_down(MouseButton::Left, press(id.clone()))))
+            .on_mouse_down(MouseButton::Left, press(id));
         Some(drawn.into_any_element())
     }
 

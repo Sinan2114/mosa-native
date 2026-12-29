@@ -4,6 +4,7 @@ use board::Column;
 use board::search::Place;
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -16,6 +17,7 @@ use crate::theme::palette;
 use crate::toolbar::popover;
 
 const OVER_HEADING: f64 = 20.0;
+const BESIDE: f64 = 28.0;
 const TEXT_WIDTH: Pixels = px(280.);
 const TEXT_HEIGHT: Pixels = px(264.);
 const LETTERS: usize = 32;
@@ -36,6 +38,12 @@ fn bubble(x: f64, y: f64) -> Area {
     Area { x, y, w, h }
 }
 
+fn beside(corner: Area, comment: Option<&String>) -> Area {
+    let shift = comment.map_or(0.0, |_| BESIDE);
+    let x = corner.x + shift;
+    Area { x, ..corner }
+}
+
 impl Placed {
     pub(super) fn bubble_area(&self) -> Area {
         if self.look.is_some() && self.slot.is_none() {
@@ -48,10 +56,20 @@ impl Placed {
     pub(super) fn comment_bubble(&self) -> Option<Area> {
         self.place.comment.as_ref().map(|_| self.bubble_area())
     }
+
+    pub(super) fn padlock(&self) -> Option<Area> {
+        let area = beside(self.bubble_area(), self.place.comment.as_ref());
+        self.place.is_locked.then_some(area)
+    }
 }
 
 pub(super) fn column_bubble(column: &Column) -> Option<Area> {
     column.comment.as_ref().map(|_| bubble(-OUT, -OUT))
+}
+
+pub(super) fn column_padlock(column: &Column) -> Option<Area> {
+    let area = beside(bubble(-OUT, -OUT), column.comment.as_ref());
+    column.is_locked.then_some(area)
 }
 
 fn guessed_height(text: &str) -> Pixels {
@@ -356,6 +374,21 @@ impl Canvas {
             }));
         Some(bubble)
     }
+
+    pub(super) fn render_padlock(&self, area: Option<Area>, cx: &App) -> Option<Stateful<Div>> {
+        let icon = Icon::default()
+            .path("icons/lock.svg")
+            .size(px((14.0 * self.view.zoom) as f32))
+            .text_color(cx.theme().muted_foreground);
+        let padlock = self.badge_frame("padlock", area?, cx);
+        Some(
+            padlock
+                .role(Role::Image)
+                .aria_label("Locked")
+                .tooltip(|window, cx| Tooltip::new("Locked").build(window, cx))
+                .child(icon),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -398,5 +431,17 @@ mod tests {
         assert_eq!(corner(&menu), (-10.0, -10.0, 24.0, 24.0));
         menu.place.comment = None;
         assert!(menu.comment_bubble().is_none());
+    }
+
+    #[test]
+    fn a_padlock_sits_in_the_corner_or_beside_the_bubble() {
+        let corner = |card: &Placed| card.padlock().map(|area| (area.x, area.y));
+        assert_eq!(corner(&placed("a.md", "")), None);
+        let mut note = placed("a.md", r#", "locked": true"#);
+        assert_eq!(corner(&note), Some((18.0, -10.0)));
+        note.place.comment = None;
+        assert_eq!(corner(&note), Some((-10.0, -10.0)));
+        let menu = placed("Menu", r#", "locked": true"#);
+        assert_eq!(corner(&menu), Some((54.0, -6.0)));
     }
 }
