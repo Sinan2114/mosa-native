@@ -1121,6 +1121,8 @@ impl Canvas {
             Kind::Note | Kind::Link | Kind::Line | Kind::Column => {
                 board::create_note(&folder, x, y)
             }
+            Kind::Todo => board::create_todo(&folder, x, y),
+            Kind::Table => board::create_table(&folder, x, y),
             Kind::Board => board::create_board(&folder, x, y),
             Kind::Swatch => board::create_swatch(&folder, x, y),
             Kind::Heading => board::create_heading(&folder, x, y),
@@ -2318,7 +2320,7 @@ impl Canvas {
         let card = &self.cards[index];
         let (file, saver) = (self.file(index), self.saver.clone());
         let editor = cx.new(|cx| Editor::new(file, &card.text, card.print(), saver, window, cx));
-        if at.is_none() {
+        if at.is_none() && !editor.read(cx).page().is_only_a_table() {
             editor.update(cx, |editor, cx| editor.select_all(cx));
         }
         let moves = cx.observe_in(&editor, window, |this, editor, window, cx| {
@@ -3507,7 +3509,7 @@ fn draw_still(card: &Placed, picture: Picture, width: f64, cx: &App) -> Div {
 
 fn drop_offset(kind: Kind) -> (f64, f64) {
     match kind {
-        Kind::Note => NOTE_DROP_OFFSET,
+        Kind::Note | Kind::Todo | Kind::Table => NOTE_DROP_OFFSET,
         Kind::Link => (FILE_DROP_OFFSET.0, LINK_DROP_TOP),
         Kind::Line => (LINE_HALF, LINE_HALF),
         Kind::Column => columns::DROP_OFFSET,
@@ -3551,6 +3553,8 @@ fn draft(kind: Kind) -> Card {
     let note = |text: &str| Content::Note(text.into());
     let (content, name, style) = match kind {
         Kind::Note | Kind::Link | Kind::Line | Kind::Column => (note(""), "Note.md", None),
+        Kind::Todo => (note(board::TODO), "To-do.md", None),
+        Kind::Table => (note(board::TABLE), "Table.md", None),
         Kind::Board => (Content::Board(Board::default()), "Untitled", None),
         Kind::Swatch => (note("#A9CDF0"), "Color.md", Some(Style::Swatch)),
         Kind::Heading => (note("Heading"), "Heading.md", Some(Style::Heading)),

@@ -30,6 +30,8 @@ const ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8
 const BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8h-9M6 5.5 3.5 8 6 10.5"/></svg>"##;
 const NOTE_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"><path d="M5.75 5.75h20.5M5.75 10.75h20.5M5.75 15.75h18.1"/></svg>"##;
 
+const TODO_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.8 7.8l1.5 1.5 3-3M5.8 15.4l1.5 1.5 3-3M14.75 8.15h11.3M14.75 15.75h11.3"/></svg>"##;
+const TABLE_GRID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000"><path d="M10.5 0v24M21.5 0v24M0 10.5h32M0 17.5h32"/></svg>"##;
 const COMMENT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18.25 9.25h-8a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2.25L15.75 24.5 19 22.25h3.25a2 2 0 0 0 2-2V16"/><path d="M12 13.75h8M12 17.25h6M24.5 6.75v5.5M21.75 9.5h5.5"/></svg>"##;
 const TAGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16.6 8.25h6.15a1 1 0 0 1 1 1v6.15a1.5 1.5 0 0 1-.44 1.06l-7 7a1.5 1.5 0 0 1-2.12 0l-5.65-5.65a1.5 1.5 0 0 1 0-2.12l7-7a1.5 1.5 0 0 1 1.06-.44z"/><path d="M19.75 12.25h.01" stroke-width="2.6"/></svg>"##;
 const UPLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 6.75h-7.3A1.75 1.75 0 0 0 8.75 8.5v15a1.75 1.75 0 0 0 1.75 1.75h11a1.75 1.75 0 0 0 1.75-1.75V12.2z"/><path d="M17.8 6.75v5.45h5.45"/></svg>"##;
@@ -77,6 +79,8 @@ const CAN_LID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 pub enum Kind {
     Note,
     Link,
+    Todo,
+    Table,
     Line,
     Board,
     Column,
@@ -85,12 +89,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    const FIRST: [Kind; 5] = [
+    const FIRST: [Kind; 7] = [
         Kind::Note,
         Kind::Link,
+        Kind::Todo,
         Kind::Line,
         Kind::Board,
         Kind::Column,
+        Kind::Table,
     ];
     const MORE: [Kind; 2] = [Kind::Swatch, Kind::Heading];
 
@@ -98,6 +104,8 @@ impl Kind {
         match self {
             Kind::Note => "Note",
             Kind::Link => "Link",
+            Kind::Todo => "To-do",
+            Kind::Table => "Table",
             Kind::Line => "Line",
             Kind::Board => "Board",
             Kind::Column => "Column",
@@ -1086,6 +1094,8 @@ fn draw_tool(
     let icon = match kind {
         Kind::Note => paper_icon(NOTE_LINES, lift, rail).into_any_element(),
         Kind::Link => paper_icon(CHAIN, lift, rail).into_any_element(),
+        Kind::Todo => paper_icon(TODO_LINES, lift, rail).into_any_element(),
+        Kind::Table => table_icon(lift, rail).into_any_element(),
         Kind::Line => line_icon(rail).into_any_element(),
         Kind::Board => logo(32.0 * rail.fit.scale())
             .shadow(shadows(lift, rail))
@@ -1166,6 +1176,27 @@ fn paper_icon(marks: &'static [u8], lift: f32, rail: &Rail) -> impl IntoElement 
         .bg(rail.tool_paper)
         .shadow(shadows(lift, rail))
         .child(svg().data(marks).size_full().text_color(rail.tool_mark))
+}
+
+fn table_icon(lift: f32, rail: &Rail) -> impl IntoElement + use<> {
+    let head = div()
+        .absolute()
+        .top_0()
+        .w_full()
+        .h(rail.px(5.))
+        .rounded_t(px(2.))
+        .bg(rail.tool_head);
+    let grid = svg().data(TABLE_GRID).absolute().inset_0().size_full();
+    div()
+        .relative()
+        .my(rail.px(2.))
+        .w(rail.px(32.))
+        .h(rail.px(24.))
+        .rounded(px(2.))
+        .bg(rail.tool_paper)
+        .shadow(shadows(lift, rail))
+        .child(head)
+        .child(grid.text_color(rail.tool_grid))
 }
 
 fn line_icon(rail: &Rail) -> impl IntoElement + use<> {

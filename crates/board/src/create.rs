@@ -22,6 +22,9 @@ const COLORS: [u32; 7] = [
     0xd9ed92, 0x99d98c, 0x52b69a, 0x4aaba2, 0x5e9cb9, 0x95acbd, 0xb8c7d1,
 ];
 
+pub const TODO: &str = "- [ ] \n";
+pub const TABLE: &str = "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n";
+
 pub fn clean_name(typed: &str) -> Option<String> {
     let name = normalized(typed.trim());
     let is_forbidden = |c: char| FORBIDDEN.contains(c) || c.is_control();
@@ -47,6 +50,14 @@ fn is_reserved(name: &str) -> bool {
 
 pub fn create_note(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
     create_text(dir, "Note", String::new(), Some(NOTE_WIDTH), None, x, y)
+}
+
+pub fn create_todo(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
+    create_text(dir, "To-do", TODO.into(), Some(NOTE_WIDTH), None, x, y)
+}
+
+pub fn create_table(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
+    create_text(dir, "Table", TABLE.into(), Some(NOTE_WIDTH), None, x, y)
 }
 
 pub fn create_heading(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {

@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use board::{
-    Card, Content, Place, Shift, Style, change_note, create_heading, create_swatch, read,
-    read_trash, shift, trash,
+    Card, Content, Place, Shift, Style, change_note, create_heading, create_swatch, create_table,
+    create_todo, read, read_trash, shift, trash,
 };
 use tempfile::TempDir;
 
@@ -43,6 +43,8 @@ fn change(dir: &Path, name: &str, change: impl Fn(&mut Place)) -> Shift {
     board::shift(dir, std::slice::from_ref(&shift)).unwrap();
     shift
 }
+
+type Create = fn(&std::path::Path, i64, i64) -> Result<Card, board::Error>;
 
 #[test]
 fn colors_and_styles_are_read() {
@@ -114,6 +116,18 @@ fn a_text_is_changed_only_if_it_is_the_one_expected() {
 #[test]
 fn headings_and_swatches_are_created_and_keep_their_look_in_the_trash() {
     let dir = tempfile::tempdir().unwrap();
+    for (create, name, text) in [
+        (create_todo as Create, "To-do.md", board::TODO),
+        (create_table, "Table.md", board::TABLE),
+    ] {
+        let card = create(dir.path(), 1, 2).unwrap();
+        assert_eq!((card.name.as_str(), card.width), (name, Some(300.0)));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(name)).unwrap(),
+            text
+        );
+        std::fs::remove_file(dir.path().join(name)).unwrap();
+    }
     let heading = create_heading(dir.path(), 1, 2).unwrap();
     let swatch = create_swatch(dir.path(), 3, 4).unwrap();
     assert_eq!((&*heading.name, &*swatch.name), ("Heading.md", "Color.md"));

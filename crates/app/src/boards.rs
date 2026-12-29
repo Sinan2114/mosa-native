@@ -2762,6 +2762,25 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn tables_and_tasks_are_created_and_filled(cx: &mut TestAppContext) {
+        let (dir, _, cx) = open(cx);
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        for (label, keys) in [("Table", "a tab b tab tab c"), ("To-do", "a enter b")] {
+            let at = tool(label, cx);
+            cx.simulate_click(at, Modifiers::default());
+            settle(cx);
+            cx.simulate_keystrokes(keys);
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            cx.simulate_keystrokes("escape");
+            slide(cx);
+        }
+        let table = read("Table.md").replace([' ', '-'], "");
+        assert_eq!(table, "|a|b||\n||||\n|c|||\n||||\n");
+        assert_eq!(read("To-do.md"), "- [ ] a\n- [ ] b\n");
+    }
+
+    #[gpui_kit::test]
     fn the_bar_changes_a_table(cx: &mut TestAppContext) {
         let (dir, boards, cx) = open(cx);
         double_click(&boards, "Guest list.md", cx);
