@@ -276,13 +276,14 @@ MP3, WAV, OGG, M4A and FLAC files play in their card, with a bar to jump to any 
 when its card leaves the view, and stops when you go to another board. One that can't be read, such as an
 OGG with Opus, shows as any other file.
 
-Notes show headings, bold, italic, strikethrough, links, lists and tasks. Any other Markdown
-stays as plain text.
+Notes show headings, bold, italic, strikethrough, links, lists, tasks, tables, text color, highlight,
+quotes, callouts, code and dividers. Any other Markdown stays as plain text.
 
 | Folder         | What it is                                        |
 | -------------- | ------------------------------------------------- |
 | `crates/app`   | The app: window, canvas and mouse                 |
 | `crates/board` | Reads and saves boards, without any interface     |
+| `crates/note`  | Reads the Markdown of a note                      |
 | `docs`         | How to publish a version, and images              |
 | `scripts`      | What the release needs besides Cargo              |
 | `installer`    | The installer for Windows                         |

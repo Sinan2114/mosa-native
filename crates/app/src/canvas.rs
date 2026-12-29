@@ -12,6 +12,7 @@ mod tray;
 use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use board::{
@@ -36,13 +37,12 @@ use self::previews::Previews;
 use self::tray::Tray;
 use crate::boards::{describe_left, is_missing};
 use crate::editor::Editor;
-use crate::format::{Format, Line};
 use crate::geometry::{Area, Spot, View, reading_order};
 use crate::history::{Changes, Covered, Doomed, Dyed, Gone, History, Moved, Seat, Step, Way};
 use crate::icon_picker::Choice;
 use crate::icons::Glyph;
 use crate::images::{self, Images, Picture, Want};
-use crate::note::{HEADING_SIZE, LINE_HEIGHT, Print, TEXT_SIZE, draw_line};
+use crate::note::{HEADING_SIZE, LINE_HEIGHT, Page, PageView, Print, TEXT_SIZE};
 use crate::saver::{File, Saver};
 use crate::tags::TagList;
 use crate::theme::{self, HEADING_FONT, Paper, ink_on, palette};
@@ -97,7 +97,7 @@ const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(250);
 struct Placed {
     name: String,
     text: String,
-    lines: Vec<Line>,
+    page: Arc<Page>,
     is_note: bool,
     look: Option<BoardLook>,
     image: Option<Image>,
@@ -154,7 +154,7 @@ impl Placed {
         let mut placed = Self {
             name: card.name,
             text: String::new(),
-            lines: Vec::new(),
+            page: Arc::new(Page::new("")),
             is_note,
             look,
             image,
@@ -174,8 +174,7 @@ impl Placed {
 
     fn set_text(&mut self, text: String) {
         if self.is_note {
-            let shown = text.trim_end();
-            self.lines = Format::new(shown).lines(shown);
+            self.page = Arc::new(Page::new(text.trim_end()));
         }
         self.text = text;
     }
@@ -317,9 +316,12 @@ impl Placed {
             return FILE_HEIGHT;
         }
         let (text_size, line_height) = self.print().size();
-        let rows = |text: &str, side: f64, text_size: f64| {
+        let letters = |side: f64, text_size: f64| {
             let letter = LETTER_WIDTH * text_size / TEXT_SIZE;
-            let letters = ((self.width - 2.0 * side) / letter).max(1.0);
+            ((self.width - 2.0 * side) / letter).max(1.0)
+        };
+        let rows = |text: &str, side: f64, text_size: f64| {
+            let letters = letters(side, text_size);
             let lines = text.trim_end().lines();
             let rows = lines.map(|line| (line.chars().count() as f64 / letters).ceil().max(1.0));
             rows.sum::<f64>().max(1.0)
@@ -329,12 +331,14 @@ impl Placed {
             return guessed_link_height(&self.name, link, rows);
         }
         let lines = |text: &str, side| rows(text, side, text_size) * line_height;
-        if self.is_heading() {
-            let (side, top) = HEADING_PADDING;
-            return lines(&self.text, side) + 2.0 * top;
-        }
         let Some(image) = &self.image else {
-            return lines(&self.text, PADDING) + 2.0 * PADDING;
+            let (side, top) = if self.is_heading() {
+                HEADING_PADDING
+            } else {
+                (PADDING, PADDING)
+            };
+            let letters = |text_size| letters(side, text_size);
+            return self.page.guessed_height(self.print(), letters) + 2.0 * top;
         };
         let title = image.title.as_ref();
         let caption =
@@ -3110,7 +3114,7 @@ fn selection_ring(cx: &App) -> Div {
         .border_color(palette(cx).text)
 }
 
-fn draw_heading(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div {
+fn draw_heading(card: &Placed, editor: Option<&Editor>, zoom: f64) -> Div {
     let scaled = |length: f64| px((length * zoom) as f32);
     let ((side, top), (text_size, line_height)) = (HEADING_PADDING, HEADING_SIZE);
     div()
@@ -3128,10 +3132,7 @@ fn draw_heading(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> 
                     .mx(-Editor::side_padding())
                     .child(editor.draw(None, zoom)),
             ),
-            None => {
-                let lines = card.lines.iter();
-                heading.children(lines.map(|line| draw_line(line, card.print(), zoom, cx)))
-            }
+            None => heading.child(PageView::new(&card.page, card.print(), zoom)),
         })
 }
 
@@ -3166,7 +3167,7 @@ fn draw_swatch(card: &Placed, zoom: f64, cx: &App) -> Div {
 
 fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div {
     match card.style() {
-        Some(Style::Heading) => return draw_heading(card, editor, zoom, cx),
+        Some(Style::Heading) => return draw_heading(card, editor, zoom),
         Some(Style::Swatch) => return draw_swatch(card, zoom, cx),
         _ => {}
     }
@@ -3177,7 +3178,11 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
         return draw_file(card, file, zoom, cx);
     }
     let scaled = |length: f64| px((length * zoom) as f32);
-    let padding = scaled(PADDING) - BORDER;
+    let padding = if card.is_note && editor.is_none() && card.page.is_only_a_table() {
+        px(0.)
+    } else {
+        scaled(PADDING) - BORDER
+    };
     let side_padding = if editor.is_some() {
         (padding - Editor::side_padding()).max(px(0.))
     } else {
@@ -3201,11 +3206,7 @@ fn card_box(card: &Placed, editor: Option<&Editor>, zoom: f64, cx: &App) -> Div 
             if let Some(editor) = editor {
                 card_box.child(editor.draw(card.text_height(), zoom))
             } else if card.is_note {
-                card_box.children(
-                    card.lines
-                        .iter()
-                        .map(|line| draw_line(line, card.print(), zoom, cx)),
-                )
+                card_box.child(PageView::new(&card.page, card.print(), zoom))
             } else {
                 card_box.child(card.text.clone())
             }
@@ -3973,7 +3974,7 @@ mod tests {
         assert_eq!(on_disk(&dir), "one \u{f1} **two**");
         canvas.read_with(cx, |canvas, _| {
             assert!(canvas.editing.is_none());
-            assert_eq!(canvas.cards[0].lines[0].text, "one \u{f1} two");
+            assert_eq!(canvas.cards[0].page.shown(), ["one \u{f1} two"]);
         });
     }
 
@@ -4325,7 +4326,10 @@ mod tests {
             (size_on_disk(&dir).1, height)
         };
         assert_eq!(type_lines(2), (Some(100.0), 100.0));
-        assert_eq!(type_lines(6), (None, 9.0 * LINE_HEIGHT + 2.0 * PADDING));
+        assert_eq!(
+            type_lines(6),
+            (None, 5.0 * LINE_HEIGHT + 4.0 * 8.0 + 2.0 * PADDING)
+        );
         assert!(on_disk(&dir).ends_with("end"));
     }
 

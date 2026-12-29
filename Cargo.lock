@@ -4587,6 +4587,7 @@ dependencies = [
  "jiff 1.1.1",
  "markdown",
  "markup5ever_rcdom",
+ "note",
  "notify",
  "rodio",
  "serde_json",
