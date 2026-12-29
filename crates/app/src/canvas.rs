@@ -40,6 +40,7 @@ use crate::boards::{describe_left, is_missing};
 use crate::editor::Editor;
 use crate::format_bar::TextEdit;
 use crate::geometry::{Area, Spot, View, reading_order};
+use crate::grid::Grid;
 use crate::history::{Changes, Covered, Doomed, Dyed, Gone, History, Moved, Seat, Step, Way};
 use crate::icon_picker::Choice;
 use crate::icons::Glyph;
@@ -539,6 +540,7 @@ pub struct Canvas {
     hold: Option<Task<()>>,
     labeling: Option<Labeling>,
     view: View,
+    grid: Option<Grid>,
     bounds: Bounds<Pixels>,
     drag: Option<Drag>,
     editing: Option<Editing>,
@@ -608,6 +610,7 @@ impl Canvas {
             hold: None,
             labeling: None,
             view,
+            grid: Some(Grid::default()),
             bounds: Bounds::default(),
             drag: None,
             editing: None,
@@ -753,6 +756,10 @@ impl Canvas {
 
     pub fn is_settled(&self) -> bool {
         !self.is_unsettled && self.previews.is_settled() && self.players.is_settled()
+    }
+
+    pub fn hide_grid(&mut self) {
+        self.grid = None;
     }
 
     pub fn look_from(&mut self, view: View, cx: &mut Context<Self>) {
@@ -3670,7 +3677,15 @@ impl Render for Canvas {
                         this.update(cx, |this, cx| this.measured(bounds, window, cx));
                         window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     },
-                    move |_, over, window, _| Self::listen_to_mouse(&listening, over, window),
+                    move |bounds, over, window, cx| {
+                        listening.update(cx, |this, cx| {
+                            let view = this.view;
+                            if let Some(grid) = &mut this.grid {
+                                grid.paint(bounds, view, window, cx);
+                            }
+                        });
+                        Self::listen_to_mouse(&listening, over, window);
+                    },
                 )
                 .absolute()
                 .size_full(),

@@ -10,6 +10,7 @@ mod create;
 mod editor;
 mod format_bar;
 mod geometry;
+mod grid;
 mod history;
 mod icon_picker;
 mod icons;

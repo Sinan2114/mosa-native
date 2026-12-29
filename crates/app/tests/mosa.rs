@@ -33,6 +33,10 @@ fn a_picture_tells_how_many_cards_are_unsorted() {
     let message = String::from_utf8(output.stdout).unwrap();
     assert!(message.contains("2 cards are in Unsorted"), "{message}");
     assert!(message.contains("(364 x"), "{message}");
+    let picture = image::open(&image).unwrap().into_rgba8();
+    let empty = *picture.get_pixel(0, 0);
+    let mut margin = picture.rows().take(20).flatten();
+    assert!(margin.all(|pixel| *pixel == empty));
 }
 
 #[test]
