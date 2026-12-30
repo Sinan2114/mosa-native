@@ -341,7 +341,8 @@ impl Boards {
         {
             old.update(cx, |canvas, _| canvas.silence());
         }
-        if self.path != path {
+        let is_another = self.path != path;
+        if is_another {
             self.wanted.take_if(|(wanted, _)| *wanted != path);
             self.trash = None;
             if let Page::Board(canvas) = &page {
@@ -353,7 +354,11 @@ impl Boards {
         self.open = None;
         self.note_view(cx);
         let had_search = self.search.take().is_some();
-        if self.viewer.take().is_some() | self.image_editor.take().is_some() | had_search {
+        if self.viewer.take().is_some()
+            | self.image_editor.take().is_some()
+            | had_search
+            | is_another
+        {
             self.focus_page(window, cx);
         }
         cx.notify();
@@ -3813,6 +3818,14 @@ mod tests {
         keys("secondary-z", cx);
         assert_eq!(spot(&boards, "Food", cx), start);
         assert_eq!(notice(&boards, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_reach_a_board_that_was_just_opened(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        enter(&boards, "Menu", cx);
+        keys("secondary-a", cx);
+        assert_eq!(selected(&boards, cx)[0], ["Drinks.md"]);
     }
 
     #[gpui_kit::test]
