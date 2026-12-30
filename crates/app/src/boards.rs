@@ -18,8 +18,8 @@ use note::Format;
 
 use crate::board_picker::{BoardPicker, PickBoard};
 use crate::canvas::{
-    Canvas, Commented, Crumb, FollowLink, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released,
-    RenamedBoard, TrashedCard, draw_draft,
+    Canvas, Clip, Commented, Crumb, FollowLink, OpenBoard, OpenImage, OpenSwatch, OpenTags,
+    Released, RenamedBoard, TrashedCard, draw_draft,
 };
 use crate::colors::{ColorEvent, ColorPanel};
 use crate::comment_panel::CommentPanel;
@@ -99,6 +99,13 @@ enum SidePanel {
     Comments(Entity<CommentPanel>),
 }
 
+type Shared<'a> = (
+    &'a Entity<Saver>,
+    &'a Entity<Images>,
+    &'a Entity<TagList>,
+    &'a Entity<Clip>,
+);
+
 pub struct Boards {
     root: PathBuf,
     path: Vec<String>,
@@ -113,6 +120,7 @@ pub struct Boards {
     images: Entity<Images>,
     crumbs: Entity<Images>,
     tags: Entity<TagList>,
+    clip: Entity<Clip>,
     tool: Option<Tool>,
     hovered: Option<Kind>,
     card_tools: CardTools,
@@ -163,7 +171,8 @@ impl Boards {
         let crumbs = cx.new(|_| Images::default());
         cx.observe(&crumbs, |_, _, cx| cx.notify()).detach();
         let tags = cx.new(|_| TagList::new(root.clone()));
-        let shared = (&saver, &images, &tags);
+        let clip = cx.new(|_| Clip::default());
+        let shared = (&saver, &images, &tags, &clip);
         let home = Self::canvas(root.clone(), root.clone(), contents, shared, window, cx);
         Self {
             visited: HashMap::from([(root.clone(), home.clone())]),
@@ -179,6 +188,7 @@ impl Boards {
             images,
             crumbs,
             tags,
+            clip,
             tool: None,
             hovered: None,
             card_tools: CardTools::default(),
@@ -201,14 +211,16 @@ impl Boards {
         root: PathBuf,
         folder: PathBuf,
         contents: Contents,
-        (saver, images, tags): (&Entity<Saver>, &Entity<Images>, &Entity<TagList>),
+        (saver, images, tags, clip): Shared,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Canvas> {
-        let (saver, images, tags) = (saver.clone(), images.clone(), tags.clone());
+        let (saver, images) = (saver.clone(), images.clone());
+        let (tags, clip) = (tags.clone(), clip.clone());
         let canvas = cx.new(|cx| {
             let mut canvas = Canvas::new(root, folder, contents, saver, images, window, cx);
             canvas.share_tags(tags, cx);
+            canvas.share_clip(clip, cx);
             if !cfg!(test) {
                 canvas.look_up_links();
             }
@@ -500,7 +512,7 @@ impl Boards {
             }
             (Ok(contents), None) => {
                 let root = self.root.clone();
-                let shared = (&self.saver, &self.images, &self.tags);
+                let shared = (&self.saver, &self.images, &self.tags, &self.clip);
                 let canvas = Self::canvas(root, folder.clone(), contents, shared, window, cx);
                 self.visited.insert(folder, canvas.clone());
                 self.look(PAUSE, window, cx);
