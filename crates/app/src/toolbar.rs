@@ -167,6 +167,7 @@ pub struct CardTools {
     pub text: Option<TextTools>,
     pub line: Option<LineTools>,
     pub locks: Option<bool>,
+    pub can_restack: bool,
     pub takes_color: bool,
     pub convert: Option<Convert>,
     pub color: Option<u32>,
@@ -246,6 +247,8 @@ pub enum ToolEvent {
     CardMore,
     Convert(Convert),
     Line(LineEdit),
+    BringToFront,
+    SendToBack,
     Lock,
     Weight,
     EditImage,
@@ -444,6 +447,20 @@ pub fn card_menu(
         };
         menu_item(convert.label(), convert.icon(), click, cx)
     });
+    let front = {
+        let on_event = on_event.clone();
+        move |window: &mut Window, cx: &mut App| on_event(ToolEvent::BringToFront, window, cx)
+    };
+    let back = {
+        let on_event = on_event.clone();
+        move |window: &mut Window, cx: &mut App| on_event(ToolEvent::SendToBack, window, cx)
+    };
+    let layers = tools.can_restack.then(|| {
+        [
+            menu_item("Bring to Front", "icons/bring-to-front.svg", front, cx),
+            menu_item("Send to Back", "icons/send-to-back.svg", back, cx),
+        ]
+    });
     let click = move |window: &mut Window, cx: &mut App| on_event(ToolEvent::Lock, window, cx);
     let menu = div()
         .id("card-menu")
@@ -452,6 +469,7 @@ pub fn card_menu(
         .min_w(px(224.))
         .p(px(8.))
         .children(convert)
+        .children(layers.into_iter().flatten())
         .child(menu_item(label, icon, click, cx));
     Some(menu)
 }

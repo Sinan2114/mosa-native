@@ -130,6 +130,7 @@ about the same thing: they line up on their own and never overlap.
   icon, and its own `x`, `y`, `w` and `h` are not used while it is there.
 - `collapsed: true`: shows only the title and how many cards it has.
 - `above`: the name of the card that the column is drawn over. Without it, it is below everything.
+  If two columns are over the same card, the last one in `columns` is on top.
 - `color`: paints the frame, not its cards. `tags` and `comment` are also its own, and not of its cards.
 - `locked: true`: the user locked it. Do not move it.
 

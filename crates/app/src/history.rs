@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 
-use board::{Column, ColumnChange, CoverFile, LineChange, Place, Removed, RemovedTag, Shift};
+use board::{
+    Column, ColumnChange, CoverFile, LineChange, Place, Removed, RemovedTag, Restack, Shift,
+};
 
 use crate::geometry::Spot;
 
@@ -46,11 +48,13 @@ pub struct Changes {
     pub cards: Vec<Moved>,
     pub columns: Vec<ColumnChange>,
     pub lines: Vec<LineChange>,
+    pub order: Option<Restack>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.cards.is_empty() && self.columns.is_empty() && self.lines.is_empty()
+        let has_cards = !self.cards.is_empty() || self.order.is_some();
+        !has_cards && self.columns.is_empty() && self.lines.is_empty()
     }
 
     pub fn has_comments(&self) -> bool {
@@ -65,6 +69,7 @@ impl Changes {
             cards: self.cards.into_iter().map(Moved::back).collect(),
             columns: self.columns.into_iter().map(ColumnChange::back).collect(),
             lines: self.lines.into_iter().map(LineChange::back).collect(),
+            order: self.order.map(Restack::back),
         }
     }
 
@@ -73,6 +78,7 @@ impl Changes {
         cards.for_each(|card| card.name = to.into());
         self.columns.iter_mut().for_each(|it| it.rename(from, to));
         self.lines.iter_mut().for_each(|it| it.rename(from, to));
+        self.order.iter_mut().for_each(|it| it.rename(from, to));
     }
 }
 

@@ -131,7 +131,7 @@ impl Canvas {
         let changes = Changes {
             cards: self.changed_cards(names, |place| change(&mut place.tags)),
             columns: self.changed_columns(&self.selected_columns, |it| change(&mut it.tags)),
-            lines: Vec::new(),
+            ..Changes::default()
         };
         self.put_back(changes, None, window, cx);
         let tags = self.tags.clone();
