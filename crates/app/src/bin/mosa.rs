@@ -3,6 +3,7 @@ use std::io::{self, Write};
 use std::process::{Command, ExitCode, Stdio};
 
 const PICTURE: &str = "picture";
+const USAGE: &str = include_str!("../usage.txt");
 
 fn main() -> ExitCode {
     match run() {
@@ -23,9 +24,7 @@ fn run() -> io::Result<ExitCode> {
     if args.len() == 1 {
         match args.peek().and_then(|arg| arg.to_str()) {
             Some("--help") => {
-                println!(
-                    "Usage: mosa picture <project folder> <image.png> [--board \"Menu/Drinks\"] [--area \"x,y,width,height\"]"
-                );
+                println!("{USAGE}");
                 return Ok(ExitCode::SUCCESS);
             }
             Some("--version") if !picture => {
