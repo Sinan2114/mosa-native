@@ -41,7 +41,7 @@ fn files(dir: &TempDir, board: &str) -> Vec<String> {
 }
 
 fn parcel(board: &str, cards: &[(&str, i64, i64)]) -> Parcel {
-    let card = |(name, x, y): &(&str, i64, i64)| (name.to_string(), (*x, *y));
+    let card = |(name, x, y): &(&str, i64, i64)| (name.to_string(), Some((*x, *y)));
     Parcel {
         path: path(board),
         cards: cards.iter().map(card).collect(),
@@ -285,6 +285,31 @@ fn carried_cards_take_their_lines_and_what_leads_to_them_follows() {
     assert_eq!(names(&again), ["A.md", "B 2.md"]);
     assert_eq!(layout(&dir, "board.json"), home);
     assert_eq!(layout(&dir, "Menu/board.json"), menu);
+}
+
+#[test]
+fn cards_without_a_spot_arrive_unsorted_in_their_order() {
+    let dir = garden();
+    let before = layout(&dir, "board.json");
+    let mut chosen = parcel("", &[("B.md", 0, 0), ("C.md", 0, 0), ("A.md", 0, 0)]);
+    for (_, spot) in &mut chosen.cards {
+        *spot = None;
+    }
+    let carried = carry_cards(dir.path(), &chosen, &path("Menu")).unwrap();
+    assert_eq!(names(&carried), ["B 2.md", "C.md", "A.md"]);
+    let menu = layout(&dir, "Menu/board.json");
+    assert_eq!(
+        menu["cards"],
+        json!([
+            { "name": "B.md", "x": 9, "y": 9 },
+            { "name": "B 2.md", "color": "#ffe08a" },
+            { "name": "C.md" },
+            { "name": "A.md", "later": 1 }
+        ])
+    );
+    assert_eq!(menu["lines"].as_array().unwrap().len(), 1);
+    carry_back(dir.path(), &carried).unwrap();
+    assert_eq!(layout(&dir, "board.json"), before);
 }
 
 #[test]

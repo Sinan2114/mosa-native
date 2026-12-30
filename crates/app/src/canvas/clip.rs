@@ -75,7 +75,7 @@ impl Taken {
         let cards = self.cards.iter().map(|(name, from_corner)| {
             let spot = corner.moved(from_corner.x, from_corner.y);
             let spot = (spot.x.round() as i64, spot.y.round() as i64);
-            (name.clone(), spot)
+            (name.clone(), Some(spot))
         });
         let start = self.corner.unwrap_or(corner);
         let lines = self.lines.iter().map(|TakenLine { line, loose }| {
@@ -227,8 +227,8 @@ impl Canvas {
             let is_cut = |card: &String| parcel.cards.iter().any(|(name, _)| name == card);
             column.cards.retain(|card| !is_cut(card));
         });
-        let cards = parcel.cards.iter().filter_map(|(name, (x, y))| {
-            let (x, y) = (*x as f64, *y as f64);
+        let cards = parcel.cards.iter().filter_map(|(name, spot)| {
+            let (x, y) = spot.map(|(x, y)| (x as f64, y as f64))?;
             let from = self.cards[self.index_of(name)?].seat();
             let mut to = from.clone();
             to.spot = Spot { x, y };
