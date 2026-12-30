@@ -207,3 +207,127 @@ fn the_shortcuts_act_on_the_text_being_edited(cx: &mut TestAppContext) {
     keys("secondary-v escape", cx);
     assert_eq!(saved(&dir, "").cards.len(), 7);
 }
+
+#[gpui_kit::test]
+fn cut_cards_go_to_another_board_once_and_undo_brings_them_back(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    let (home, menu) = (layout(&dir), saved(&dir, "Menu"));
+    select(&boards, &["Welcome.md", "Piñata.md"], cx);
+    keys("secondary-x", cx);
+    assert_eq!(layout(&dir), home);
+    page(&boards, cx).read_with(cx, |canvas, cx| {
+        assert!(canvas.is_cut_out("Piñata.md", cx) && !canvas.is_cut_out("Menu", cx));
+    });
+    enter(&boards, "Menu", cx);
+    mouse_to(500., 400., cx);
+    let (x, y) = spot_at(&boards, 500., 400., cx);
+    keys("secondary-v", cx);
+    let there = saved(&dir, "Menu");
+    assert_eq!(spot_in(&there, "Welcome.md"), (x, y));
+    assert_eq!(spot_in(&there, "Piñata.md"), (x + 760.0, y + 40.0));
+    assert_eq!(chosen(&boards, cx)[0], ["Piñata.md", "Welcome.md"]);
+    assert!(!dir.path().join("Welcome.md").exists());
+    let left = saved(&dir, "");
+    assert_eq!((left.cards.len(), left.lines.len()), (5, 1));
+
+    keys("secondary-v", cx);
+    assert!(notice(&boards, cx).is_some());
+    assert_eq!(saved(&dir, "Menu"), there);
+
+    keys("secondary-z", cx);
+    assert_eq!(layout(&dir), home);
+    assert_eq!(saved(&dir, "Menu"), menu);
+    assert_eq!(names(&boards, cx), ["Drinks.md"]);
+    keys("secondary-y", cx);
+    assert_eq!(saved(&dir, "Menu"), there);
+    assert_eq!(names(&boards, cx).len(), 3);
+    keys("secondary-z", cx);
+    go_home(cx);
+    settle(cx);
+    assert_eq!(names(&boards, cx).len(), 7);
+}
+
+#[gpui_kit::test]
+fn cut_cards_only_change_place_on_the_same_board(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    let home = layout(&dir);
+    select(&boards, &["Welcome.md"], cx);
+    keys("secondary-x", cx);
+    mouse_to(700., 600., cx);
+    let at = spot_at(&boards, 700., 600., cx);
+    keys("secondary-v", cx);
+    let now = saved(&dir, "");
+    assert_eq!(spot_in(&now, "Welcome.md"), at);
+    assert_eq!((now.cards.len(), now.lines.len()), (7, 2));
+    assert_eq!(chosen(&boards, cx)[0], ["Welcome.md"]);
+    keys("secondary-z", cx);
+    assert_eq!(layout(&dir), home);
+}
+
+#[gpui_kit::test]
+fn escape_cancels_a_cut(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    let home = layout(&dir);
+    select(&boards, &["Welcome.md"], cx);
+    keys("secondary-x escape", cx);
+    page(&boards, cx).read_with(cx, |canvas, cx| {
+        assert!(!canvas.is_cut_out("Welcome.md", cx));
+    });
+    keys("secondary-v", cx);
+    assert!(notice(&boards, cx).is_some());
+    assert_eq!(layout(&dir), home);
+}
+
+#[gpui_kit::test]
+fn a_cut_line_leaves_its_cards_on_another_board(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    let home = layout(&dir);
+    choose_line(&boards, "line-2", cx);
+    keys("secondary-x", cx);
+    enter(&boards, "Menu", cx);
+    keys("secondary-v", cx);
+    let moved = line(&dir, "Menu");
+    assert!(moved.ends().iter().all(|end| end.is_loose()));
+    assert_eq!(moved.label.as_deref(), Some("Same table?"));
+    assert_eq!(saved(&dir, "").lines.len(), 1);
+    keys("secondary-z", cx);
+    assert_eq!(layout(&dir), home);
+    assert!(saved(&dir, "Menu").lines.is_empty());
+}
+
+#[gpui_kit::test]
+fn a_cut_board_can_be_opened_where_it_was_pasted(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    fs::create_dir(dir.path().join("Plans")).unwrap();
+    write_position(dir.path(), "Plans", 700);
+    look(&boards, cx);
+    enter(&boards, "Menu", cx);
+    go_home(cx);
+    settle(cx);
+    select(&boards, &["Menu"], cx);
+    keys("secondary-x", cx);
+    enter(&boards, "Plans", cx);
+    keys("secondary-v", cx);
+    assert!(dir.path().join("Plans/Menu/Drinks.md").exists());
+    enter(&boards, "Menu", cx);
+    assert_eq!(path(&boards, cx), "Plans/Menu");
+    assert_eq!(names(&boards, cx), ["Drinks.md"]);
+}
+
+#[gpui_kit::test]
+fn a_cut_that_fails_changes_nothing_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    let home = layout(&dir);
+    select(&boards, &["Welcome.md"], cx);
+    keys("secondary-x", cx);
+    enter(&boards, "Menu", cx);
+    let file = dir.path().join("Menu/board.json");
+    let good = fs::read(&file).unwrap();
+    fs::write(&file, "{").unwrap();
+    keys("secondary-v", cx);
+    assert!(notice(&boards, cx).unwrap().contains("Couldn't paste"));
+    assert_eq!(layout(&dir), home);
+    fs::write(&file, good).unwrap();
+    keys("secondary-v", cx);
+    assert!(dir.path().join("Menu/Welcome.md").exists());
+}

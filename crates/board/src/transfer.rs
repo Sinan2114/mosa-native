@@ -218,6 +218,14 @@ impl Carry<'_> {
     }
 }
 
+impl Carried {
+    pub fn rename(&mut self, from: &str, to: &str) {
+        for card in self.cards.iter_mut().filter(|card| card.name == from) {
+            card.name = to.into();
+        }
+    }
+}
+
 fn at(path: &[String], name: &str) -> Vec<String> {
     let names = path.iter().map(String::as_str).chain([name]);
     names.map(normalized).collect()

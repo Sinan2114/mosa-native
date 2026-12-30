@@ -30,7 +30,7 @@ use gpui_kit::*;
 
 use self::caption::{Captioning, draw_caption};
 pub use self::clip::Clip;
-use self::clip::Mark;
+use self::clip::{FADED, Mark};
 use self::columns::{Gap, Layer, Slot, Titling, stack};
 use self::comments::{Commenting, Reading};
 use self::files::{FILE_HEIGHT, draw_file, draw_link, guessed_link_height, paper_box};
@@ -1640,7 +1640,8 @@ impl Canvas {
                 self.selected_lines = self.shown_lines().map(|line| line.id.clone()).collect();
                 cx.notify();
             }
-            "c" if *modifiers == secondary => self.copy(window, cx),
+            "c" if *modifiers == secondary => self.copy(false, window, cx),
+            "x" if *modifiers == secondary => self.copy(true, window, cx),
             "d" if *modifiers == secondary => self.duplicate(window, cx),
             "v" if *modifiers == secondary => self.paste(window, cx),
             "z" if *modifiers == secondary => self.travel(Way::Undo, window, cx),
@@ -1665,6 +1666,7 @@ impl Canvas {
                 self.tray.is_open &= !is_idle || self.drag.is_some();
                 self.drop_drag(window, cx);
                 self.clear_selection();
+                self.cancel_cut(cx);
                 cx.notify();
             }
             _ => {}
@@ -1701,6 +1703,7 @@ impl Canvas {
             Step::Trash(doomed) if self.has_conflict(&doomed.cards, cx) => {
                 self.history.keep(way, Step::Trash(doomed));
             }
+            Step::Carry(carried) => self.carry_back(carried, way, window, cx),
             Step::Trash(doomed) => self.trash(doomed, Some(way), window, cx),
             Step::Restore(gone, changes) => self.bring_back(gone, changes, way, window, cx),
         }
@@ -2264,20 +2267,28 @@ impl Canvas {
             ends.for_each(|end| end.rename(from, &name));
             let columns = self.columns.iter_mut();
             columns.for_each(|column| column.rename(from, &name));
-            self.saver
-                .update(cx, |saver, _| saver.renamed(&self.folder, from, &name));
             if self.selected.remove(from) {
                 self.selected.insert(name.clone());
             }
-            let before = self.folder.join(from);
-            self.clip.update(cx, |clip, cx| clip.forget(&before, cx));
-            cx.emit(RenamedBoard {
-                before,
-                after: self.folder.join(&name),
-            });
+            self.file_moved(self.folder.join(from), self.folder.join(&name), true, cx);
         }
         cx.notify();
         name
+    }
+
+    fn file_moved(
+        &mut self,
+        before: PathBuf,
+        after: PathBuf,
+        is_board: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.saver
+            .update(cx, |saver, _| saver.moved(&before, &after));
+        self.clip.update(cx, |clip, cx| clip.forget(&before, cx));
+        if is_board {
+            cx.emit(RenamedBoard { before, after });
+        }
     }
 
     fn is_editing(&self, index: usize) -> bool {
@@ -3052,8 +3063,16 @@ impl Canvas {
             .map(|editing| &editing.editor);
         let is_selected = self.selected.contains(&card.name) && editor.is_none();
         let ring = BoxShadow::new(px(0.), px(0.), palette(cx).text).spread_radius(SELECTION_WIDTH);
-        let shadow = if is_selected { vec![ring] } else { Vec::new() };
+        let is_cut_out = self.is_cut_out(&card.name, cx);
+        let shadow = if is_selected && !is_cut_out {
+            vec![ring]
+        } else {
+            Vec::new()
+        };
         let zoom = self.view.zoom;
+        let has_shadow = card.look.is_none() && card.image.is_none() && !card.is_heading();
+        let cut_ring = (is_selected && is_cut_out && has_shadow)
+            .then(|| selection_ring(cx).rounded(px((4.0 * zoom) as f32)));
         let drawn = match &card.look {
             Some(look) => {
                 let file = card.picture_file(self.folder.join(&card.name));
@@ -3117,8 +3136,10 @@ impl Canvas {
         let sides = (!is_fixed).then(|| self.render_sides(index, cx));
         div()
             .id(format!("card-{name}"))
+            .when(is_cut_out, |card| card.opacity(FADED))
             .group("card")
             .child(drawn)
+            .children(cut_ring)
             .children(sides.into_iter().flatten())
             .children(self.render_badge(
                 search::Place::Card(card.name.clone()),

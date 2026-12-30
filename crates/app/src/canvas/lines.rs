@@ -6,7 +6,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::clip::shifted;
+use super::clip::{FADED, shifted};
 use super::comments::{column_bubble, column_padlock};
 use super::tags::column_badge;
 use super::{
@@ -990,12 +990,16 @@ impl Canvas {
                 (pen, drawn, over.prepaint_in(bounds, window, cx), over_all)
             },
             move |_, (pen, drawn, mut over, over_all), window, cx| {
-                let (selected, cursor) = {
+                let (selected, cursor, faded) = {
                     let this = painted.read(cx);
-                    (this.selected_lines.clone(), this.line_cursor())
+                    let faded = drawn.iter().map(|it| this.is_cut_line(&it.line, cx));
+                    let faded: Vec<_> = faded.collect();
+                    (this.selected_lines.clone(), this.line_cursor(), faded)
                 };
-                for drawn in &drawn {
-                    pen.draw(drawn, color_of(&drawn.line, cx), window);
+                for (drawn, faded) in drawn.iter().zip(faded) {
+                    let color = color_of(&drawn.line, cx);
+                    let color = if faded { color.opacity(FADED) } else { color };
+                    pen.draw(drawn, color, window);
                 }
                 for drawn in drawn.iter().filter(|it| selected.contains(&it.line.id)) {
                     let color = color_of(&drawn.line, cx).opacity(0.3);
@@ -1146,6 +1150,7 @@ impl Canvas {
             .text_center()
             .bg(paper.map_or(colors.line, |paper| paper.color))
             .text_color(paper.map_or(colors.line_ink, |paper| paper.ink))
+            .when(self.is_cut_line(line, cx), |label| label.opacity(FADED))
             .child(label.clone());
         Some(self.centered(path.middle, self.measured_label(line, shown, cx)))
     }

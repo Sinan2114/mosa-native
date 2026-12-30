@@ -1,18 +1,19 @@
-use board::{Contents, Copied, End, Error, Line, Parcel};
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 
+use board::{Carried, Contents, Copied, End, Error, Line, LineChange, Parcel};
 use gpui_kit::*;
 
-use super::{Canvas, Placed};
+use super::{Canvas, Placed, Released};
 use crate::boards::describe_left;
 use crate::geometry::Spot;
-use crate::history::{Doomed, Step};
+use crate::history::{Changes, Doomed, Moved, Step, Way};
 
 const CARD_OFFSET: f64 = 30.0;
 const LINE_OFFSET: f64 = 20.0;
 const UNSORTED_STEP: f64 = 20.0;
 
+pub(super) const FADED: f32 = 0.45;
 const MARK: &str = "mosa-cards";
 
 #[derive(Default)]
@@ -24,6 +25,7 @@ struct Held {
     id: String,
     folder: PathBuf,
     taken: Taken,
+    is_cut: bool,
 }
 
 impl Clip {
@@ -54,6 +56,8 @@ impl Mark {
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, mark));
     }
 }
+
+type Brought = Result<(Carried, Result<Contents, Error>), Error>;
 
 pub(super) struct TakenLine {
     line: Line,
@@ -104,7 +108,7 @@ impl Canvas {
         cx.notify();
     }
 
-    pub(super) fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn copy(&mut self, is_cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_drag(window, cx);
         let Some(taken) = self.taken() else {
             return self.warn_of_columns(cx);
@@ -126,6 +130,7 @@ impl Canvas {
             id,
             folder: self.folder.clone(),
             taken,
+            is_cut,
         };
         self.clip.update(cx, |clip, cx| {
             clip.held = Some(held);
@@ -160,9 +165,238 @@ impl Canvas {
         let files: Vec<_> = { parcel.cards.iter() }
             .map(|(name, _)| held.folder.join(name))
             .collect();
-        if !self.has_conflict_in(files, cx) {
-            self.copy_in(parcel, "paste", window, cx);
+        let is_cut = held.is_cut;
+        if self.has_conflict_in(files, cx) {
+            return;
         }
+        if !is_cut {
+            return self.copy_in(parcel, "paste", window, cx);
+        }
+        let held = self.clip.update(cx, |clip, cx| {
+            cx.notify();
+            clip.held.take()
+        });
+        if is_here {
+            self.move_here(parcel, window, cx);
+        } else {
+            self.carry_in(parcel, held, window, cx);
+        }
+    }
+
+    pub(super) fn cancel_cut(&mut self, cx: &mut Context<Self>) {
+        self.clip.update(cx, |clip, cx| {
+            if clip.held.take_if(|held| held.is_cut).is_some() {
+                cx.notify();
+            }
+        });
+    }
+
+    fn cut_out<'a>(&self, cx: &'a App) -> Option<&'a Taken> {
+        let held = self.clip.read(cx).held.as_ref()?;
+        (held.is_cut && held.folder == self.folder).then_some(&held.taken)
+    }
+
+    pub fn is_cut_out(&self, name: &str, cx: &App) -> bool {
+        let cut = self.cut_out(cx);
+        cut.is_some_and(|cut| cut.cards.iter().any(|(card, _)| card == name))
+    }
+
+    pub(super) fn is_cut_line(&self, line: &Line, cx: &App) -> bool {
+        let is_cut = |end: &End| end.card().is_some_and(|name| self.is_cut_out(name, cx));
+        let own = |cut: &Taken| cut.lines.iter().any(|it| it.line.id == line.id);
+        self.cut_out(cx).is_some_and(own) || line.ends().into_iter().all(is_cut)
+    }
+
+    fn move_here(&mut self, parcel: Parcel, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx);
+        self.notice = None;
+        let gone = parcel
+            .cards
+            .iter()
+            .find(|(name, _)| self.index_of(name).is_none());
+        if let Some((name, _)) = gone {
+            let error = Error::Gone(name.clone());
+            return self.warn(format!("Couldn't paste: {error}"), cx);
+        }
+        let ids = self
+            .columns
+            .iter()
+            .map(|column| column.id.clone())
+            .collect();
+        let columns = self.changed_columns(&ids, |column| {
+            let is_cut = |card: &String| parcel.cards.iter().any(|(name, _)| name == card);
+            column.cards.retain(|card| !is_cut(card));
+        });
+        let cards = parcel.cards.iter().filter_map(|(name, (x, y))| {
+            let (x, y) = (*x as f64, *y as f64);
+            let from = self.cards[self.index_of(name)?].seat();
+            let mut to = from.clone();
+            to.spot = Spot { x, y };
+            to.place.position = Some((x, y));
+            let name = name.clone();
+            Some(Moved { name, from, to })
+        });
+        let lines = parcel.lines.iter().filter_map(|moved| {
+            let from = self.line(&moved.id)?.clone();
+            let mut to = from.clone();
+            (to.from, to.to, to.bend) = (moved.from.clone(), moved.to.clone(), moved.bend);
+            (from != to).then(|| LineChange {
+                from: Some(from),
+                to: Some(to),
+            })
+        });
+        let changes = Changes {
+            cards: cards.collect(),
+            lines: lines.collect(),
+            columns,
+            order: None,
+        };
+        self.selected = parcel.cards.into_iter().map(|(name, _)| name).collect();
+        let lines = parcel.lines.into_iter().map(|line| line.id);
+        self.selected_lines = lines.filter(|id| self.line(id).is_some()).collect();
+        self.put_back(changes, None, window, cx);
+    }
+
+    fn carry_in(
+        &mut self,
+        parcel: Parcel,
+        held: Option<Held>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave(window, cx);
+        self.notice = None;
+        self.waits_for_new = true;
+        let (root, folder) = (self.root.clone(), self.folder.clone());
+        let (path, this) = (self.path(), cx.weak_entity());
+        let work = move || {
+            let carried = board::carry_cards(&root, &parcel, &path)?;
+            Ok((carried, board::open(&folder)))
+        };
+        let done = move |made: Brought, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                if made.is_err() {
+                    this.clip.update(cx, |clip, cx| {
+                        clip.held = clip.held.take().or(held);
+                        cx.notify();
+                    });
+                }
+                let step = this.arrived(made, "paste", cx);
+                this.finish(None, step, window, cx);
+            });
+        };
+        self.history.start();
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+        cx.notify();
+    }
+
+    fn arrived(&mut self, made: Brought, verb: &str, cx: &mut Context<Self>) -> Option<Step> {
+        match made {
+            Ok((carried, contents)) => {
+                let names: Vec<_> = carried.cards.iter().map(|it| it.name.clone()).collect();
+                self.show_new(&names, &carried.lines, contents, cx);
+                self.follow_carried(&carried, cx);
+                Some(Step::Carry(Box::new(carried)))
+            }
+            Err(error) => {
+                self.waits_for_new = false;
+                self.warn(format!("Couldn't {verb}: {error}"), cx);
+                None
+            }
+        }
+    }
+
+    fn follow_carried(&mut self, carried: &Carried, cx: &mut Context<Self>) {
+        let folder = |path: &[String]| {
+            path.iter()
+                .fold(self.root.clone(), |it, name| it.join(name))
+        };
+        let (from, to) = (folder(&carried.from), folder(&carried.path));
+        for card in &carried.cards {
+            self.file_moved(from.join(&card.was), to.join(&card.name), card.is_board, cx);
+        }
+        if let Some(problem) = describe_left(&carried.left) {
+            self.warn(problem, cx);
+        }
+    }
+
+    pub(super) fn carry_back(
+        &mut self,
+        carried: Box<Carried>,
+        way: Way,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = carried
+            .path
+            .iter()
+            .fold(self.root.clone(), |it, name| it.join(name));
+        let files = carried.cards.iter().map(|card| folder.join(&card.name));
+        if self.has_conflict_in(files.collect(), cx) {
+            return self.history.keep(way, Step::Carry(carried));
+        }
+        let leaves = way == Way::Undo;
+        let names: Vec<_> = carried.cards.iter().map(|card| card.name.clone()).collect();
+        let (mut cards, mut lines) = (Vec::new(), Vec::new());
+        if leaves {
+            for name in &names {
+                self.selected.remove(name);
+                self.players.forget(name);
+                let index = self.index_of(name);
+                self.forget_card(name);
+                cards.extend(index.map(|index| self.cards.remove(index)));
+            }
+            let is_gone = |line: &mut Line| {
+                carried.lines.contains(&line.id) || names.iter().any(|name| line.touches(name))
+            };
+            lines.extend(self.lines.extract_if(.., is_gone));
+            for line in &lines {
+                self.selected_lines.remove(&line.id);
+            }
+        }
+        let (root, here) = (self.root.clone(), self.folder.clone());
+        let this = cx.weak_entity();
+        let wanted: Vec<_> = carried.cards.iter().map(|card| card.was.clone()).collect();
+        let work = move || {
+            let back = board::carry_back(&root, &carried)?;
+            Ok((back, board::open(&here)))
+        };
+        let done = move |back: Brought, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let step = match back {
+                    Ok((back, contents)) => {
+                        for (card, wanted) in back.cards.iter().zip(&wanted) {
+                            if card.name != *wanted {
+                                if !leaves {
+                                    this.history.renamed(way, wanted, &card.name);
+                                }
+                                this.warn(format!("{wanted} came back as {}", card.name), cx);
+                            }
+                        }
+                        if leaves {
+                            this.follow_carried(&back, cx);
+                            Some(Step::Carry(Box::new(back)))
+                        } else {
+                            this.arrived(Ok((back, contents)), "redo", cx)
+                        }
+                    }
+                    Err(error) => {
+                        this.cards.extend(cards);
+                        this.lines.extend(lines);
+                        cx.emit(Released);
+                        let verb = if leaves { "undo" } else { "redo" };
+                        this.warn(format!("Couldn't {verb}: {error}"), cx);
+                        None
+                    }
+                };
+                this.finish(Some(way), step, window, cx);
+            });
+        };
+        self.history.start();
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+        cx.notify();
     }
 
     fn taken(&self) -> Option<Taken> {
