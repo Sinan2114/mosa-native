@@ -21,20 +21,18 @@ fn run() -> io::Result<ExitCode> {
         args.next();
     }
     if args.len() == 1 {
-        if let Some(flag) = args.peek().and_then(|arg| arg.to_str()) {
-            match flag {
-                "--help" => {
-                    println!(
-                        "Usage: mosa picture <project folder> <image.png> [--board \"Menu/Drinks\"] [--area \"x,y,width,height\"]"
-                    );
-                    return Ok(ExitCode::SUCCESS);
-                }
-                "--version" if !picture => {
-                    println!("mosa {}", env!("CARGO_PKG_VERSION"));
-                    return Ok(ExitCode::SUCCESS);
-                }
-                _ => {}
+        match args.peek().and_then(|arg| arg.to_str()) {
+            Some("--help") => {
+                println!(
+                    "Usage: mosa picture <project folder> <image.png> [--board \"Menu/Drinks\"] [--area \"x,y,width,height\"]"
+                );
+                return Ok(ExitCode::SUCCESS);
             }
+            Some("--version") if !picture => {
+                println!("mosa {}", env!("CARGO_PKG_VERSION"));
+                return Ok(ExitCode::SUCCESS);
+            }
+            _ => {}
         }
     }
     let app = env::current_exe()?.with_file_name(format!("mosa-native{EXE_SUFFIX}"));
