@@ -1,4 +1,5 @@
 mod caption;
+mod clip;
 mod columns;
 mod comments;
 mod files;
@@ -28,6 +29,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use self::caption::{Captioning, draw_caption};
+pub use self::clip::Clip;
+use self::clip::{FADED, Mark};
 use self::columns::{Gap, Layer, Slot, Titling, stack};
 use self::comments::{Commenting, Reading};
 use self::files::{FILE_HEIGHT, draw_file, draw_link, guessed_link_height, paper_box};
@@ -561,6 +564,7 @@ pub struct Canvas {
     saver: Entity<Saver>,
     images: Entity<Images>,
     tags: Entity<TagList>,
+    clip: Entity<Clip>,
     previews: Previews,
     players: Players,
     tray: Tray,
@@ -631,6 +635,7 @@ impl Canvas {
             saver,
             images,
             tags: cx.new(|_| TagList::default()),
+            clip: cx.new(|_| Clip::default()),
             previews: Previews::default(),
             players: Players::default(),
             tray,
@@ -1219,6 +1224,9 @@ impl Canvas {
                     return self.add_files(files.paths().to_vec(), at, window, cx);
                 }
                 ClipboardEntry::Image(pasted) => image = Some(pasted),
+                ClipboardEntry::String(text) if let Some(mark) = Mark::read(&text) => {
+                    return self.paste_cards(mark, at, window, cx);
+                }
                 ClipboardEntry::String(text) => address = board::web_address(text.text()),
             }
         }
@@ -1460,8 +1468,12 @@ impl Canvas {
     }
 
     fn path(&self) -> Vec<String> {
-        let inside = self.folder.strip_prefix(&self.root);
-        let names = inside.unwrap_or(&self.folder).iter();
+        self.path_of_board(&self.folder)
+    }
+
+    fn path_of_board(&self, folder: &Path) -> Vec<String> {
+        let inside = folder.strip_prefix(&self.root);
+        let names = inside.unwrap_or(folder).iter();
         names
             .map(|name| name.to_string_lossy().into_owned())
             .collect()
@@ -1628,6 +1640,9 @@ impl Canvas {
                 self.selected_lines = self.shown_lines().map(|line| line.id.clone()).collect();
                 cx.notify();
             }
+            "c" if *modifiers == secondary => self.copy(false, window, cx),
+            "x" if *modifiers == secondary => self.copy(true, window, cx),
+            "d" if *modifiers == secondary => self.duplicate(window, cx),
             "v" if *modifiers == secondary => self.paste(window, cx),
             "z" if *modifiers == secondary => self.travel(Way::Undo, window, cx),
             "z" if *modifiers == shifted => self.travel(Way::Redo, window, cx),
@@ -1651,6 +1666,7 @@ impl Canvas {
                 self.tray.is_open &= !is_idle || self.drag.is_some();
                 self.drop_drag(window, cx);
                 self.clear_selection();
+                self.cancel_cut(cx);
                 cx.notify();
             }
             _ => {}
@@ -1687,6 +1703,7 @@ impl Canvas {
             Step::Trash(doomed) if self.has_conflict(&doomed.cards, cx) => {
                 self.history.keep(way, Step::Trash(doomed));
             }
+            Step::Carry(carried) => self.carry_back(carried, way, window, cx),
             Step::Trash(doomed) => self.trash(doomed, Some(way), window, cx),
             Step::Restore(gone, changes) => self.bring_back(gone, changes, way, window, cx),
         }
@@ -1946,8 +1963,13 @@ impl Canvas {
     }
 
     fn has_conflict(&mut self, names: &[String], cx: &mut Context<Self>) -> bool {
+        let files = names.iter().map(|name| self.folder.join(name)).collect();
+        self.has_conflict_in(files, cx)
+    }
+
+    fn has_conflict_in(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) -> bool {
         let saver = self.saver.read(cx);
-        let mut files = names.iter().map(|name| self.folder.join(name));
+        let mut files = files.into_iter();
         let has_conflict = files.any(|file| saver.has_conflict_in(&file));
         if has_conflict {
             self.warn("Choose first which version of the note stays.".into(), cx);
@@ -2013,7 +2035,9 @@ impl Canvas {
                             if let Some(problem) = describe_left(&removed.left) {
                                 this.warn(problem, cx);
                             }
-                            cx.emit(TrashedCard(folder.join(&name)));
+                            let file = folder.join(&name);
+                            this.clip.update(cx, |clip, cx| clip.forget(&file, cx));
+                            cx.emit(TrashedCard(file));
                             gone.push(Gone { name, removed });
                         }
                         Err(error) => {
@@ -2243,18 +2267,28 @@ impl Canvas {
             ends.for_each(|end| end.rename(from, &name));
             let columns = self.columns.iter_mut();
             columns.for_each(|column| column.rename(from, &name));
-            self.saver
-                .update(cx, |saver, _| saver.renamed(&self.folder, from, &name));
             if self.selected.remove(from) {
                 self.selected.insert(name.clone());
             }
-            cx.emit(RenamedBoard {
-                before: self.folder.join(from),
-                after: self.folder.join(&name),
-            });
+            self.file_moved(self.folder.join(from), self.folder.join(&name), true, cx);
         }
         cx.notify();
         name
+    }
+
+    fn file_moved(
+        &mut self,
+        before: PathBuf,
+        after: PathBuf,
+        is_board: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.saver
+            .update(cx, |saver, _| saver.moved(&before, &after));
+        self.clip.update(cx, |clip, cx| clip.forget(&before, cx));
+        if is_board {
+            cx.emit(RenamedBoard { before, after });
+        }
     }
 
     fn is_editing(&self, index: usize) -> bool {
@@ -3029,8 +3063,16 @@ impl Canvas {
             .map(|editing| &editing.editor);
         let is_selected = self.selected.contains(&card.name) && editor.is_none();
         let ring = BoxShadow::new(px(0.), px(0.), palette(cx).text).spread_radius(SELECTION_WIDTH);
-        let shadow = if is_selected { vec![ring] } else { Vec::new() };
+        let is_cut_out = self.is_cut_out(&card.name, cx);
+        let shadow = if is_selected && !is_cut_out {
+            vec![ring]
+        } else {
+            Vec::new()
+        };
         let zoom = self.view.zoom;
+        let has_shadow = card.look.is_none() && card.image.is_none() && !card.is_heading();
+        let cut_ring = (is_selected && is_cut_out && has_shadow)
+            .then(|| selection_ring(cx).rounded(px((4.0 * zoom) as f32)));
         let drawn = match &card.look {
             Some(look) => {
                 let file = card.picture_file(self.folder.join(&card.name));
@@ -3094,8 +3136,10 @@ impl Canvas {
         let sides = (!is_fixed).then(|| self.render_sides(index, cx));
         div()
             .id(format!("card-{name}"))
+            .when(is_cut_out, |card| card.opacity(FADED))
             .group("card")
             .child(drawn)
+            .children(cut_ring)
             .children(sides.into_iter().flatten())
             .children(self.render_badge(
                 search::Place::Card(card.name.clone()),
@@ -3786,6 +3830,10 @@ impl Canvas {
     pub fn chosen(&self) -> [Vec<String>; 3] {
         [&self.selected, &self.selected_columns, &self.selected_lines]
             .map(|chosen| chosen.iter().cloned().collect())
+    }
+
+    pub fn corner(&self) -> Point<Pixels> {
+        self.bounds.origin
     }
 
     pub fn off_center(&self) -> f64 {

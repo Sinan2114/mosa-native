@@ -229,7 +229,7 @@ pub fn rename_board(root: &Path, path: &[String], from: &str, to: &str) -> Resul
         let names = path.iter().map(String::as_str).chain([name]);
         names.map(normalized).collect::<Vec<_>>()
     };
-    let left = follow(root, &at(&old), &at(&name), true);
+    let left = follow(root, &[(at(&old), at(&name))], true);
     Ok(Renamed { name, left })
 }
 

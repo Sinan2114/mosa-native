@@ -2,6 +2,7 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::clip::FADED;
 use super::columns::Slot;
 use super::{
     Action, Canvas, Drag, Grabbed, Placed, Pressed, SELECTION_WIDTH, adds_to_selection, draw_link,
@@ -289,6 +290,7 @@ impl Canvas {
         let (name, is_selected) = (card.name.clone(), self.selected.contains(&card.name));
         let row = div()
             .id(format!("unsorted-{}", card.name))
+            .when(self.is_cut_out(&name, cx), |row| row.opacity(FADED))
             .test_support()
             .relative()
             .cursor_grab()

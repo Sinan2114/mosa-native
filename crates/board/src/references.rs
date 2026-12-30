@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ static NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)^Note=([^\r\n]
 struct Holder {
     file: PathBuf,
     at: Vec<String>,
+    before: Option<Vec<String>>,
 }
 
 pub(crate) struct Copy {
@@ -41,7 +43,7 @@ pub(crate) fn find_copies(root: &Path) -> Vec<Copy> {
     find_holders(root, Vec::new(), &mut holders, &mut Vec::new());
     holders.retain(|holder| is_synced(&holder.file));
     holders.sort_by(|a, b| a.at.cmp(&b.at));
-    let copy = |Holder { file, at }| {
+    let copy = |Holder { file, at, .. }| {
         let target = read_copy(&file).ok()?;
         Some(Copy { at, target })
     };
@@ -62,41 +64,72 @@ pub(crate) fn write_copy(file: &Path, target: &[String]) -> io::Result<()> {
     write_file(file, format!("Note={}\n", target.join("/")).as_bytes())
 }
 
-pub(crate) fn follow(root: &Path, from: &[String], to: &[String], everywhere: bool) -> Vec<String> {
-    if from == to {
+pub(crate) type Trip = (Vec<String>, Vec<String>);
+
+pub(crate) fn follow(root: &Path, trips: &[Trip], everywhere: bool) -> Vec<String> {
+    if trips.iter().all(|(from, to)| from == to) {
         return Vec::new();
     }
     let mut left = Vec::new();
-    if everywhere && move_entries(root, |path| swapped(path, from, to)).is_err() {
+    let mut holders = Vec::new();
+    find_holders(root, Vec::new(), &mut holders, &mut left);
+    for holder in &mut holders {
+        holder.before = came_from(&holder.at, trips);
+    }
+    let old: HashMap<_, _> = read_entries(root)
+        .into_iter()
+        .map(|entry| (entry.id.clone(), entry.at()))
+        .collect();
+    if everywhere && move_entries(root, |path| arrives(path, trips)).is_err() {
         left.push("the trash".into());
     }
     let entries = read_entries(root);
-    let find = |target: &[String]| {
-        let moved = swapped(target, from, to);
-        let target = moved.unwrap_or_else(|| target.to_vec());
-        exists(root, &entries, &target).then_some(target)
-    };
-    let mut holders = Vec::new();
-    find_holders(root, Vec::new(), &mut holders, &mut left);
     for entry in &entries {
-        let (file, at) = (entry.file(root), entry.at());
-        if is_folder(&file) {
-            find_holders(&file, at, &mut holders, &mut left);
-        } else {
-            holders.push(Holder { file, at });
+        let at = entry.at();
+        let before = old.get(&entry.id).unwrap_or(&at);
+        let start = holders.len();
+        find_inside(entry.file(root), at.clone(), &mut holders, &mut left);
+        for holder in &mut holders[start..] {
+            holder.before = (at != *before).then(|| [before, &holder.at[at.len()..]].concat());
         }
     }
-    for Holder { file, at } in holders {
-        let before = swapped(&at, to, from);
-        if !everywhere && before.is_none() {
-            continue;
-        }
+    if !everywhere {
+        holders.retain(|holder| holder.before.is_some());
+    }
+    relink(root, holders, &entries, trips, &mut left);
+    left
+}
+
+pub(crate) fn follow_copy(root: &Path, trip: Trip) -> Vec<String> {
+    let (mut holders, mut left) = (Vec::new(), Vec::new());
+    let to = trip.1.clone();
+    find_inside(board_dir(root, &to), to, &mut holders, &mut left);
+    let trips = [trip];
+    for holder in &mut holders {
+        holder.before = came_from(&holder.at, &trips);
+    }
+    relink(root, holders, &read_entries(root), &trips, &mut left);
+    left
+}
+
+fn relink(
+    root: &Path,
+    holders: Vec<Holder>,
+    entries: &[Entry],
+    trips: &[Trip],
+    left: &mut Vec<String>,
+) {
+    let find = |target: &[String]| {
+        let target = arrives(target, trips).unwrap_or_else(|| target.to_vec());
+        exists(root, entries, &target).then_some(target)
+    };
+    for Holder { file, at, before } in holders {
         let before = before.as_ref().unwrap_or(&at);
         let corrected = correct(&file, |text| match kind(&file)? {
             Kind::Note => rebase(text, folder(before), folder(&at), find),
             Kind::Pointer(line) => {
                 let target = read_target(line, text);
-                swapped(&target, from, to)?;
+                arrives(&target, trips)?;
                 write_target(line, text, &find(&target)?)
             }
         });
@@ -104,7 +137,16 @@ pub(crate) fn follow(root: &Path, from: &[String], to: &[String], everywhere: bo
             left.push(at.join("/"));
         }
     }
-    left
+}
+
+fn arrives(target: &[String], trips: &[Trip]) -> Option<Vec<String>> {
+    let mut trips = trips.iter();
+    trips.find_map(|(from, to)| swapped(target, from, to))
+}
+
+fn came_from(at: &[String], trips: &[Trip]) -> Option<Vec<String>> {
+    let mut trips = trips.iter();
+    trips.find_map(|(from, to)| swapped(at, to, from))
 }
 
 enum Kind {
@@ -151,8 +193,24 @@ fn find_holders(dir: &Path, at: Vec<String>, found: &mut Vec<Holder>, left: &mut
         if is_folder(&file) {
             find_holders(&file, at, found, left);
         } else if kind(&file).is_some() {
-            found.push(Holder { file, at });
+            found.push(Holder {
+                file,
+                at,
+                before: None,
+            });
         }
+    }
+}
+
+fn find_inside(file: PathBuf, at: Vec<String>, found: &mut Vec<Holder>, left: &mut Vec<String>) {
+    if is_folder(&file) {
+        find_holders(&file, at, found, left);
+    } else {
+        found.push(Holder {
+            file,
+            at,
+            before: None,
+        });
     }
 }
 

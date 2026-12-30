@@ -18,8 +18,8 @@ use note::Format;
 
 use crate::board_picker::{BoardPicker, PickBoard};
 use crate::canvas::{
-    Canvas, Commented, Crumb, FollowLink, OpenBoard, OpenImage, OpenSwatch, OpenTags, Released,
-    RenamedBoard, TrashedCard, draw_draft,
+    Canvas, Clip, Commented, Crumb, FollowLink, OpenBoard, OpenImage, OpenSwatch, OpenTags,
+    Released, RenamedBoard, TrashedCard, draw_draft,
 };
 use crate::colors::{ColorEvent, ColorPanel};
 use crate::comment_panel::CommentPanel;
@@ -99,6 +99,13 @@ enum SidePanel {
     Comments(Entity<CommentPanel>),
 }
 
+type Shared<'a> = (
+    &'a Entity<Saver>,
+    &'a Entity<Images>,
+    &'a Entity<TagList>,
+    &'a Entity<Clip>,
+);
+
 pub struct Boards {
     root: PathBuf,
     path: Vec<String>,
@@ -113,6 +120,7 @@ pub struct Boards {
     images: Entity<Images>,
     crumbs: Entity<Images>,
     tags: Entity<TagList>,
+    clip: Entity<Clip>,
     tool: Option<Tool>,
     hovered: Option<Kind>,
     card_tools: CardTools,
@@ -163,7 +171,8 @@ impl Boards {
         let crumbs = cx.new(|_| Images::default());
         cx.observe(&crumbs, |_, _, cx| cx.notify()).detach();
         let tags = cx.new(|_| TagList::new(root.clone()));
-        let shared = (&saver, &images, &tags);
+        let clip = cx.new(|_| Clip::default());
+        let shared = (&saver, &images, &tags, &clip);
         let home = Self::canvas(root.clone(), root.clone(), contents, shared, window, cx);
         Self {
             visited: HashMap::from([(root.clone(), home.clone())]),
@@ -179,6 +188,7 @@ impl Boards {
             images,
             crumbs,
             tags,
+            clip,
             tool: None,
             hovered: None,
             card_tools: CardTools::default(),
@@ -201,14 +211,16 @@ impl Boards {
         root: PathBuf,
         folder: PathBuf,
         contents: Contents,
-        (saver, images, tags): (&Entity<Saver>, &Entity<Images>, &Entity<TagList>),
+        (saver, images, tags, clip): Shared,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Canvas> {
-        let (saver, images, tags) = (saver.clone(), images.clone(), tags.clone());
+        let (saver, images) = (saver.clone(), images.clone());
+        let (tags, clip) = (tags.clone(), clip.clone());
         let canvas = cx.new(|cx| {
             let mut canvas = Canvas::new(root, folder, contents, saver, images, window, cx);
             canvas.share_tags(tags, cx);
+            canvas.share_clip(clip, cx);
             if !cfg!(test) {
                 canvas.look_up_links();
             }
@@ -341,7 +353,8 @@ impl Boards {
         {
             old.update(cx, |canvas, _| canvas.silence());
         }
-        if self.path != path {
+        let is_another = self.path != path;
+        if is_another {
             self.wanted.take_if(|(wanted, _)| *wanted != path);
             self.trash = None;
             if let Page::Board(canvas) = &page {
@@ -353,7 +366,11 @@ impl Boards {
         self.open = None;
         self.note_view(cx);
         let had_search = self.search.take().is_some();
-        if self.viewer.take().is_some() | self.image_editor.take().is_some() | had_search {
+        if self.viewer.take().is_some()
+            | self.image_editor.take().is_some()
+            | had_search
+            | is_another
+        {
             self.focus_page(window, cx);
         }
         cx.notify();
@@ -495,7 +512,7 @@ impl Boards {
             }
             (Ok(contents), None) => {
                 let root = self.root.clone();
-                let shared = (&self.saver, &self.images, &self.tags);
+                let shared = (&self.saver, &self.images, &self.tags, &self.clip);
                 let canvas = Self::canvas(root, folder.clone(), contents, shared, window, cx);
                 self.visited.insert(folder, canvas.clone());
                 self.look(PAUSE, window, cx);
@@ -1717,6 +1734,8 @@ impl Render for Boards {
 
 #[cfg(test)]
 mod tests {
+    mod clip;
+
     use std::fs;
     use std::prelude::v1::test;
 
@@ -3811,6 +3830,14 @@ mod tests {
         keys("secondary-z", cx);
         assert_eq!(spot(&boards, "Food", cx), start);
         assert_eq!(notice(&boards, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_reach_a_board_that_was_just_opened(cx: &mut TestAppContext) {
+        let (_dir, boards, cx) = open(cx);
+        enter(&boards, "Menu", cx);
+        keys("secondary-a", cx);
+        assert_eq!(selected(&boards, cx)[0], ["Drinks.md"]);
     }
 
     #[gpui_kit::test]

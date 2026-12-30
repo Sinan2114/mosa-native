@@ -303,11 +303,19 @@ impl Saver {
         files.any(|file| file.folder.join(&file.name).starts_with(path))
     }
 
-    pub fn renamed(&mut self, folder: &Path, from: &str, to: &str) {
-        let (before, after) = (folder.join(from), folder.join(to));
-        let follow = |file: File| File {
-            folder: moved_path(&file.folder, &before, &after).unwrap_or(file.folder),
-            name: file.name,
+    pub fn moved(&mut self, before: &Path, after: &Path) {
+        let follow = |file: File| {
+            let path = moved_path(&file.folder.join(&file.name), before, after);
+            let place = path
+                .as_deref()
+                .and_then(|path| path.parent().zip(path.file_name()));
+            match place {
+                Some((folder, name)) => File {
+                    folder: folder.into(),
+                    name: name.to_string_lossy().into_owned(),
+                },
+                None => file,
+            }
         };
         self.notes = mem::take(&mut self.notes)
             .into_iter()
@@ -320,18 +328,21 @@ impl Saver {
                 .collect();
         };
         follow_texts(&mut self.conflicts);
+        let (from, to) = (board_name(before), board_name(after));
         for changes in &mut self.waiting {
             follow_texts(&mut changes.texts);
-            if let Some(moves) = changes.moves.get_mut(folder)
-                && let Some(mut moved) = moves.remove(from)
+            let moves = before.parent().and_then(|it| changes.moves.get_mut(it));
+            if let Some(moves) = moves
+                && let Some(mut moved) = moves.remove(&*from)
+                && before.parent() == after.parent()
             {
-                moved.name = to.into();
-                moves.insert(to.into(), moved);
+                moved.name = to.to_string();
+                moves.insert(to.to_string(), moved);
             }
             changes.moves = mem::take(&mut changes.moves)
                 .into_iter()
                 .map(|(folder, moves)| {
-                    let folder = moved_path(&folder, &before, &after).unwrap_or(folder);
+                    let folder = moved_path(&folder, before, after).unwrap_or(folder);
                     (folder, moves)
                 })
                 .collect();
@@ -749,7 +760,9 @@ mod tests {
                 move || board::rename_board(&inside, &[], "Menu", "Food"),
                 move |name, _, cx| {
                     let name = name.unwrap().name;
-                    let _ = weak.update(cx, |saver, _| saver.renamed(&folder, "Menu", &name));
+                    let _ = weak.update(cx, |saver, _| {
+                        saver.moved(&folder.join("Menu"), &folder.join(name))
+                    });
                 },
                 window,
                 cx,

@@ -12,6 +12,7 @@ pub mod search;
 mod style;
 mod synced;
 mod tags;
+mod transfer;
 mod trash;
 
 use std::collections::{HashMap, HashSet};
@@ -53,6 +54,7 @@ pub use tags::{
     remove_tag, rename_tag, restore_tag, tag_key,
 };
 use tags::{read_tags, write_tags};
+pub use transfer::{Carried, CarriedCard, Copied, Parcel, carry_back, carry_cards, copy_cards};
 pub use trash::{
     Removed, Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash, undo_trash,
 };
@@ -245,6 +247,8 @@ pub enum Error {
     NotText,
     BadName,
     Taken,
+    Gone(String),
+    InsideItself,
     NotCover,
 }
 
@@ -281,6 +285,8 @@ impl fmt::Display for Error {
                 "a name can't be empty, start or end with a dot, or have \\ / : * ? \" < > |"
             ),
             Error::Taken => write!(f, "something with that name already exists"),
+            Error::Gone(name) => write!(f, "{name} is no longer in its board"),
+            Error::InsideItself => write!(f, "a board can't go inside itself"),
             Error::NotCover => write!(
                 f,
                 "it is not a PNG, JPG, GIF or WebP image that can be read"

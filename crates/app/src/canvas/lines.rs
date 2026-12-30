@@ -6,6 +6,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::clip::{FADED, shifted};
 use super::comments::{column_bubble, column_padlock};
 use super::tags::column_badge;
 use super::{
@@ -350,14 +351,7 @@ impl Canvas {
 
     pub(super) fn move_lines(&mut self, started_at: &[Line], dx: f64, dy: f64) {
         for before in started_at {
-            let mut line = before.clone();
-            for end in line.ends_mut() {
-                if let End::Loose { x, y } = end {
-                    let moved = Spot { x: *x, y: *y }.moved(dx, dy);
-                    (*x, *y) = (moved.x, moved.y);
-                }
-            }
-            self.show_line(Some(before), Some(&line));
+            self.show_line(Some(before), Some(&shifted(before, dx, dy)));
         }
     }
 
@@ -571,27 +565,34 @@ impl Canvas {
             if hits == [false, false] {
                 return None;
             }
-            let Path { full, range, .. } = self.path_of(line)?;
-            let start = if hits[0] { range.0 } else { 0.0 };
-            let end = if hits[1] { range.1 } else { 1.0 };
-            let (a, b) = (full.at(start), full.at(end));
-            let loose = |spot: Spot| End::Loose {
-                x: spot.x.round(),
-                y: spot.y.round(),
-            };
-            let mut to = line.clone();
-            if hits[0] {
-                to.from = loose(a);
-            }
-            if hits[1] {
-                to.to = loose(b);
-            }
-            let middle = full.at((start + end) / 2.0);
-            to.bend = line.bend.map(|_| bend_through(a, b, middle));
-            let to = Some(to.rounded());
+            let to = Some(self.loosened(line, hits)?);
             Some(LineChange { from, to })
         };
         self.shown_lines().filter_map(change).collect()
+    }
+
+    pub(super) fn loosened(&self, line: &Line, hits: [bool; 2]) -> Option<Line> {
+        if hits == [false, false] {
+            return Some(line.clone());
+        }
+        let Path { full, range, .. } = self.path_of(line)?;
+        let start = if hits[0] { range.0 } else { 0.0 };
+        let end = if hits[1] { range.1 } else { 1.0 };
+        let (a, b) = (full.at(start), full.at(end));
+        let loose = |spot: Spot| End::Loose {
+            x: spot.x.round(),
+            y: spot.y.round(),
+        };
+        let mut to = line.clone();
+        if hits[0] {
+            to.from = loose(a);
+        }
+        if hits[1] {
+            to.to = loose(b);
+        }
+        let middle = full.at((start + end) / 2.0);
+        to.bend = line.bend.map(|_| bend_through(a, b, middle));
+        Some(to.rounded())
     }
 
     fn grips(&self, line: &Line, path: &Path) -> Vec<(Grip, Spot)> {
@@ -989,12 +990,16 @@ impl Canvas {
                 (pen, drawn, over.prepaint_in(bounds, window, cx), over_all)
             },
             move |_, (pen, drawn, mut over, over_all), window, cx| {
-                let (selected, cursor) = {
+                let (selected, cursor, faded) = {
                     let this = painted.read(cx);
-                    (this.selected_lines.clone(), this.line_cursor())
+                    let faded = drawn.iter().map(|it| this.is_cut_line(&it.line, cx));
+                    let faded: Vec<_> = faded.collect();
+                    (this.selected_lines.clone(), this.line_cursor(), faded)
                 };
-                for drawn in &drawn {
-                    pen.draw(drawn, color_of(&drawn.line, cx), window);
+                for (drawn, faded) in drawn.iter().zip(faded) {
+                    let color = color_of(&drawn.line, cx);
+                    let color = if faded { color.opacity(FADED) } else { color };
+                    pen.draw(drawn, color, window);
                 }
                 for drawn in drawn.iter().filter(|it| selected.contains(&it.line.id)) {
                     let color = color_of(&drawn.line, cx).opacity(0.3);
@@ -1145,6 +1150,7 @@ impl Canvas {
             .text_center()
             .bg(paper.map_or(colors.line, |paper| paper.color))
             .text_color(paper.map_or(colors.line_ink, |paper| paper.ink))
+            .when(self.is_cut_line(line, cx), |label| label.opacity(FADED))
             .child(label.clone());
         Some(self.centered(path.middle, self.measured_label(line, shown, cx)))
     }
