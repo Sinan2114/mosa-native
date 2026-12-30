@@ -1717,6 +1717,8 @@ impl Render for Boards {
 
 #[cfg(test)]
 mod tests {
+    mod clip;
+
     use std::fs;
     use std::prelude::v1::test;
 

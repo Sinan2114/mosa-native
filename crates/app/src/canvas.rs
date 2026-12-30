@@ -1,4 +1,5 @@
 mod caption;
+mod clip;
 mod columns;
 mod comments;
 mod files;
@@ -1628,6 +1629,7 @@ impl Canvas {
                 self.selected_lines = self.shown_lines().map(|line| line.id.clone()).collect();
                 cx.notify();
             }
+            "d" if *modifiers == secondary => self.duplicate(window, cx),
             "v" if *modifiers == secondary => self.paste(window, cx),
             "z" if *modifiers == secondary => self.travel(Way::Undo, window, cx),
             "z" if *modifiers == shifted => self.travel(Way::Redo, window, cx),

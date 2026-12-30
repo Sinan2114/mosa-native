@@ -6,6 +6,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::clip::shifted;
 use super::comments::{column_bubble, column_padlock};
 use super::tags::column_badge;
 use super::{
@@ -350,14 +351,7 @@ impl Canvas {
 
     pub(super) fn move_lines(&mut self, started_at: &[Line], dx: f64, dy: f64) {
         for before in started_at {
-            let mut line = before.clone();
-            for end in line.ends_mut() {
-                if let End::Loose { x, y } = end {
-                    let moved = Spot { x: *x, y: *y }.moved(dx, dy);
-                    (*x, *y) = (moved.x, moved.y);
-                }
-            }
-            self.show_line(Some(before), Some(&line));
+            self.show_line(Some(before), Some(&shifted(before, dx, dy)));
         }
     }
 
@@ -571,27 +565,34 @@ impl Canvas {
             if hits == [false, false] {
                 return None;
             }
-            let Path { full, range, .. } = self.path_of(line)?;
-            let start = if hits[0] { range.0 } else { 0.0 };
-            let end = if hits[1] { range.1 } else { 1.0 };
-            let (a, b) = (full.at(start), full.at(end));
-            let loose = |spot: Spot| End::Loose {
-                x: spot.x.round(),
-                y: spot.y.round(),
-            };
-            let mut to = line.clone();
-            if hits[0] {
-                to.from = loose(a);
-            }
-            if hits[1] {
-                to.to = loose(b);
-            }
-            let middle = full.at((start + end) / 2.0);
-            to.bend = line.bend.map(|_| bend_through(a, b, middle));
-            let to = Some(to.rounded());
+            let to = Some(self.loosened(line, hits)?);
             Some(LineChange { from, to })
         };
         self.shown_lines().filter_map(change).collect()
+    }
+
+    pub(super) fn loosened(&self, line: &Line, hits: [bool; 2]) -> Option<Line> {
+        if hits == [false, false] {
+            return Some(line.clone());
+        }
+        let Path { full, range, .. } = self.path_of(line)?;
+        let start = if hits[0] { range.0 } else { 0.0 };
+        let end = if hits[1] { range.1 } else { 1.0 };
+        let (a, b) = (full.at(start), full.at(end));
+        let loose = |spot: Spot| End::Loose {
+            x: spot.x.round(),
+            y: spot.y.round(),
+        };
+        let mut to = line.clone();
+        if hits[0] {
+            to.from = loose(a);
+        }
+        if hits[1] {
+            to.to = loose(b);
+        }
+        let middle = full.at((start + end) / 2.0);
+        to.bend = line.bend.map(|_| bend_through(a, b, middle));
+        Some(to.rounded())
     }
 
     fn grips(&self, line: &Line, path: &Path) -> Vec<(Grip, Spot)> {
