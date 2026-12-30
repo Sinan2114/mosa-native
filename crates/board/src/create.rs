@@ -48,8 +48,8 @@ fn is_reserved(name: &str) -> bool {
     ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || is_port("COM") || is_port("LPT")
 }
 
-pub fn create_note(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {
-    create_text(dir, "Note", String::new(), Some(NOTE_WIDTH), None, x, y)
+pub fn create_note(dir: &Path, text: &str, x: i64, y: i64) -> Result<Card, Error> {
+    create_text(dir, "Note", text.into(), Some(NOTE_WIDTH), None, x, y)
 }
 
 pub fn create_todo(dir: &Path, x: i64, y: i64) -> Result<Card, Error> {

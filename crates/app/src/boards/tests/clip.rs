@@ -177,6 +177,7 @@ fn the_last_thing_copied_is_pasted_and_what_is_gone_is_told(cx: &mut TestAppCont
             .unwrap()
             .contains("the project they were copied from")
     );
+    assert!(!dir.path().join("Note.md").exists());
 }
 
 #[gpui_kit::test]

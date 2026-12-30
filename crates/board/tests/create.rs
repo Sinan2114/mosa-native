@@ -15,8 +15,16 @@ fn new_cards_never_take_a_name_in_use() {
     let old = json!({ "cards": [{ "name": "Note 2.md", "color": "#fff" }], "extra": [1.50] });
     fs::write(dir.path().join("board.json"), old.to_string()).unwrap();
 
-    assert_eq!(create_note(dir.path(), 5, -6).unwrap().name, "Note 2.md");
-    assert_eq!(create_note(dir.path(), 1, 2).unwrap().name, "Note 3.md");
+    assert_eq!(
+        create_note(dir.path(), "", 5, -6).unwrap().name,
+        "Note 2.md"
+    );
+    let written = create_note(dir.path(), "one\n\ntwo", 1, 2).unwrap();
+    assert_eq!(written.name, "Note 3.md");
+    assert_eq!(
+        fs::read(dir.path().join("Note 3.md")).unwrap(),
+        b"one\n\ntwo"
+    );
     let board = create_board(dir.path(), 3, 4).unwrap();
     assert_eq!(board.name, "Untitled 2");
     let color = layout(&dir)["cards"][2]["color"].clone();
@@ -34,6 +42,7 @@ fn new_cards_never_take_a_name_in_use() {
     let cards = read(dir.path()).unwrap();
     assert!(matches!(cards[2].content, Content::Board(_)) && cards[2].color.is_some());
     assert_eq!(cards[2], board);
+    assert_eq!(cards[1], written);
 }
 
 #[test]
@@ -42,7 +51,7 @@ fn a_damaged_layout_creates_and_renames_nothing() {
     fs::create_dir(dir.path().join("Menu")).unwrap();
     fs::write(dir.path().join("board.json"), "{").unwrap();
     assert!(matches!(
-        create_note(dir.path(), 0, 0),
+        create_note(dir.path(), "", 0, 0),
         Err(Error::Damaged(_))
     ));
     assert!(create_board(dir.path(), 0, 0).is_err());
