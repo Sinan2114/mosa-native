@@ -15,7 +15,7 @@ use crate::{Error, Layout, Line, end_card, end_name, entry_name, normalized, rep
 #[derive(Clone, Debug, Default)]
 pub struct Parcel {
     pub path: Vec<String>,
-    pub cards: Vec<(String, (i64, i64))>,
+    pub cards: Vec<(String, Option<(i64, i64)>)>,
     pub lines: Vec<Line>,
 }
 
@@ -219,9 +219,18 @@ impl Carry<'_> {
 }
 
 impl Carried {
-    pub fn rename(&mut self, from: &str, to: &str) {
-        for card in self.cards.iter_mut().filter(|card| card.name == from) {
-            card.name = to.into();
+    pub fn rename(&mut self, board: &[String], from: &str, to: &str) {
+        if self.path == board {
+            for card in self.cards.iter_mut().filter(|card| card.name == from) {
+                card.name = to.into();
+            }
+        }
+        for path in [&mut self.path, &mut self.from] {
+            if path.starts_with(board)
+                && let Some(name) = path.get_mut(board.len()).filter(|name| *name == from)
+            {
+                *name = to.into();
+            }
         }
     }
 }
@@ -334,13 +343,16 @@ impl Layout {
         }
     }
 
-    fn receive(&mut self, name: &str, entry: Option<Value>, (x, y): (i64, i64)) {
+    fn receive(&mut self, name: &str, entry: Option<Value>, spot: Option<(i64, i64)>) {
         self.take(name, &mut Map::new());
-        let mut entry = entry.unwrap_or_else(|| json!({}));
-        entry["name"] = name.into();
-        entry["x"] = x.into();
-        entry["y"] = y.into();
-        self.add(entry);
+        let mut entry = match entry {
+            Some(Value::Object(entry)) => entry,
+            _ => Map::new(),
+        };
+        entry.insert("name".into(), name.into());
+        set(&mut entry, "x", spot.map(|(x, _)| x.into()));
+        set(&mut entry, "y", spot.map(|(_, y)| y.into()));
+        self.add(entry.into());
     }
 
     fn bring_lines(&mut self, lines: Vec<Value>, names: &Names) -> Vec<String> {

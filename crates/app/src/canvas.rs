@@ -98,6 +98,8 @@ const VIEW_MARGIN: f64 = 200.0;
 const FRAMES: usize = 5;
 const NUDGE: f64 = 5.0;
 const BIG_NUDGE: f64 = 20.0;
+const AIM_GAP: f64 = 6.0;
+const AIM_RADIUS: f64 = 14.0;
 const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(PartialEq)]
@@ -540,6 +542,7 @@ pub struct Canvas {
     column_heights: HashMap<String, f64>,
     is_unsettled: bool,
     gap: Option<Gap>,
+    drop_board: Option<String>,
     selected_columns: HashSet<String>,
     titling: Option<Titling>,
     lines: Vec<board::Line>,
@@ -611,6 +614,7 @@ impl Canvas {
             column_heights: HashMap::new(),
             is_unsettled: true,
             gap: None,
+            drop_board: None,
             selected_columns: HashSet::new(),
             titling: None,
             lines,
@@ -2132,7 +2136,7 @@ impl Canvas {
                         Ok(restored) => {
                             let new_name = restored.name;
                             if new_name != name {
-                                this.history.renamed(way, &name, &new_name);
+                                this.history.renamed(way, &this.path(), &name, &new_name);
                                 this.warn(format!("{name} came back as {new_name}"), cx);
                             }
                             if let Some(problem) = describe_left(&restored.left) {
@@ -2234,7 +2238,7 @@ impl Canvas {
                 if let Some(way) = way
                     && name != typed
                 {
-                    this.history.renamed(way, &typed, &name);
+                    this.history.renamed(way, &this.path(), &typed, &name);
                 }
                 let step = (name != from).then_some(Step::Rename {
                     from: name,
@@ -2725,13 +2729,13 @@ impl Canvas {
         match &drag.action {
             Action::Move { grabbed, .. } if grabbed.is_from_tray => {
                 self.pile_up(&grabbed.clone(), cursor);
-                self.gap = self.find_gap(cursor);
+                self.aim(cursor);
             }
             Action::Move { grabbed, .. } => {
                 let dx = (cursor.x - drag.from.x).round();
                 let dy = (cursor.y - drag.from.y).round();
                 self.move_all(&grabbed.clone(), dx, dy);
-                self.gap = self.find_gap(cursor);
+                self.aim(cursor);
             }
             Action::ResizeColumn(before) => {
                 let before = before.clone();
@@ -2816,7 +2820,7 @@ impl Canvas {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        let gap = self.gap.take();
+        let (gap, board) = (self.gap.take(), self.drop_board.take());
         self.release(cx);
         cx.notify();
         let (pressed, grabbed) = match drag.action {
@@ -2854,6 +2858,9 @@ impl Canvas {
             }
             Action::Select { .. } => return,
         };
+        if let Some(board) = board {
+            return self.drop_on_board(grabbed, board, window, cx);
+        }
         let stays_loose = !goes_to_tray && gap.is_none() && !grabbed.is_from_tray;
         if drag.is_moving && stays_loose {
             let cursor = self.view.to_canvas(self.on_canvas(drag.cursor));
@@ -3143,12 +3150,21 @@ impl Canvas {
         let is_fixed = card.look.is_some() || card.is_swatch() || card.slot.is_some();
         let is_fixed = is_fixed || card.place.is_locked;
         let sides = (!is_fixed).then(|| self.render_sides(index, cx));
+        let aim = (self.drop_board.as_ref() == Some(&card.name)).then(|| {
+            div()
+                .absolute()
+                .inset(px(-(AIM_GAP * zoom) as f32) - SELECTION_WIDTH)
+                .border(SELECTION_WIDTH)
+                .border_color(palette(cx).focus)
+                .rounded(px((AIM_RADIUS * zoom) as f32))
+        });
         div()
             .id(format!("card-{name}"))
             .when(is_cut_out, |card| card.opacity(FADED))
             .group("card")
             .child(drawn)
             .children(cut_ring)
+            .children(aim)
             .children(sides.into_iter().flatten())
             .children(self.render_badge(
                 search::Place::Card(card.name.clone()),
@@ -3732,6 +3748,21 @@ impl Canvas {
 
     pub fn trouble(&self) -> Option<SharedString> {
         self.trouble.clone()
+    }
+
+    pub fn aimed_board(&self) -> Option<String> {
+        self.drop_board.clone()
+    }
+
+    pub fn board_count(&self, name: &str) -> String {
+        let look = self
+            .index_of(name)
+            .and_then(|at| self.cards[at].look.as_ref());
+        look.unwrap().count.to_string()
+    }
+
+    pub fn line_ids(&self) -> Vec<String> {
+        self.lines.iter().map(|line| line.id.clone()).collect()
     }
 
     pub fn grip(&self, name: &str) -> Point<Pixels> {

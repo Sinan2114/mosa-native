@@ -1,12 +1,12 @@
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 
-use board::{Carried, Contents, Copied, End, Error, Line, LineChange, Parcel};
+use board::{Carried, Column, Content, Contents, Copied, End, Error, Line, LineChange, Parcel};
 use gpui_kit::*;
 
-use super::{Canvas, Placed, Released};
+use super::{Canvas, Grabbed, Placed, Released, count_label};
 use crate::boards::describe_left;
-use crate::geometry::Spot;
+use crate::geometry::{Spot, reading_order};
 use crate::history::{Changes, Doomed, Moved, Step, Way};
 
 const CARD_OFFSET: f64 = 30.0;
@@ -59,6 +59,13 @@ impl Mark {
 
 type Brought = Result<(Carried, Result<Contents, Error>), Error>;
 
+struct Lifted {
+    names: Vec<String>,
+    cards: Vec<Placed>,
+    columns: Vec<Column>,
+    lines: Vec<Line>,
+}
+
 pub(super) struct TakenLine {
     line: Line,
     loose: Line,
@@ -75,7 +82,7 @@ impl Taken {
         let cards = self.cards.iter().map(|(name, from_corner)| {
             let spot = corner.moved(from_corner.x, from_corner.y);
             let spot = (spot.x.round() as i64, spot.y.round() as i64);
-            (name.clone(), spot)
+            (name.clone(), Some(spot))
         });
         let start = self.corner.unwrap_or(corner);
         let lines = self.lines.iter().map(|TakenLine { line, loose }| {
@@ -227,8 +234,8 @@ impl Canvas {
             let is_cut = |card: &String| parcel.cards.iter().any(|(name, _)| name == card);
             column.cards.retain(|card| !is_cut(card));
         });
-        let cards = parcel.cards.iter().filter_map(|(name, (x, y))| {
-            let (x, y) = (*x as f64, *y as f64);
+        let cards = parcel.cards.iter().filter_map(|(name, spot)| {
+            let (x, y) = spot.map(|(x, y)| (x as f64, y as f64))?;
             let from = self.cards[self.index_of(name)?].seat();
             let mut to = from.clone();
             to.spot = Spot { x, y };
@@ -291,6 +298,77 @@ impl Canvas {
         cx.notify();
     }
 
+    pub(super) fn drop_on_board(
+        &mut self,
+        grabbed: Grabbed,
+        board: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cards = grabbed.spots.iter().map(|(index, _)| &self.cards[*index]);
+        let (names, areas): (Vec<_>, Vec<_>) = cards
+            .map(|card| (card.name.clone(), card.drawn_or_guessed_area()))
+            .unzip();
+        let order = reading_order(&areas).into_iter();
+        let names: Vec<_> = order.map(|at| names[at].clone()).collect();
+        for (index, spot) in &grabbed.spots {
+            self.cards[*index].spot = *spot;
+        }
+        for line in &grabbed.lines {
+            self.show_line(None, Some(line));
+        }
+        if self.has_conflict(&names, cx) {
+            return;
+        }
+        self.leave(window, cx);
+        self.notice = None;
+        let parcel = Parcel {
+            path: self.path(),
+            cards: names.iter().map(|name| (name.clone(), None)).collect(),
+            lines: Vec::new(),
+        };
+        let mut to = self.path();
+        to.push(board);
+        let lifted = self.lift(names, &[]);
+        let (root, folder, this) = (self.root.clone(), self.folder.clone(), cx.weak_entity());
+        let work = move || {
+            let carried = board::carry_cards(&root, &parcel, &to)?;
+            Ok((carried, board::open(&folder)))
+        };
+        let done = move |made: Brought, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let step = match made {
+                    Ok((carried, contents)) => {
+                        this.show_counts(&contents);
+                        this.follow_carried(&carried, cx);
+                        Some(Step::Carry(Box::new(carried)))
+                    }
+                    Err(error) => {
+                        this.put_down(lifted, cx);
+                        this.warn(format!("Couldn't move to the board: {error}"), cx);
+                        None
+                    }
+                };
+                this.finish(None, step, window, cx);
+            });
+        };
+        self.history.start();
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+        cx.notify();
+    }
+
+    fn show_counts(&mut self, contents: &Result<Contents, Error>) {
+        for card in contents.iter().flat_map(|it| &it.cards) {
+            let index = self.index_of(&card.name);
+            if let Content::Board(board) = &card.content
+                && let Some(look) = index.and_then(|index| self.cards[index].look.as_mut())
+            {
+                look.count = count_label(board).into();
+            }
+        }
+    }
+
     fn arrived(&mut self, made: Brought, verb: &str, cx: &mut Context<Self>) -> Option<Step> {
         match made {
             Ok((carried, contents)) => {
@@ -336,25 +414,9 @@ impl Canvas {
         if self.has_conflict_in(files.collect(), cx) {
             return self.history.keep(way, Step::Carry(carried));
         }
-        let leaves = way == Way::Undo;
-        let names: Vec<_> = carried.cards.iter().map(|card| card.name.clone()).collect();
-        let (mut cards, mut lines) = (Vec::new(), Vec::new());
-        if leaves {
-            for name in &names {
-                self.selected.remove(name);
-                self.players.forget(name);
-                let index = self.index_of(name);
-                self.forget_card(name);
-                cards.extend(index.map(|index| self.cards.remove(index)));
-            }
-            let is_gone = |line: &mut Line| {
-                carried.lines.contains(&line.id) || names.iter().any(|name| line.touches(name))
-            };
-            lines.extend(self.lines.extract_if(.., is_gone));
-            for line in &lines {
-                self.selected_lines.remove(&line.id);
-            }
-        }
+        let names = carried.cards.iter().map(|card| card.name.clone());
+        let lifted =
+            (carried.path == self.path()).then(|| self.lift(names.collect(), &carried.lines));
         let (root, here) = (self.root.clone(), self.folder.clone());
         let this = cx.weak_entity();
         let wanted: Vec<_> = carried.cards.iter().map(|card| card.was.clone()).collect();
@@ -364,28 +426,33 @@ impl Canvas {
         };
         let done = move |back: Brought, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
+                let leaves = lifted.is_some();
                 let step = match back {
                     Ok((back, contents)) => {
+                        this.show_counts(&contents);
                         for (card, wanted) in back.cards.iter().zip(&wanted) {
                             if card.name != *wanted {
                                 if !leaves {
-                                    this.history.renamed(way, wanted, &card.name);
+                                    let path = this.path();
+                                    this.history.renamed(way, &path, wanted, &card.name);
                                 }
                                 this.warn(format!("{wanted} came back as {}", card.name), cx);
                             }
                         }
-                        if leaves {
-                            this.follow_carried(&back, cx);
-                            Some(Step::Carry(Box::new(back)))
-                        } else {
-                            this.arrived(Ok((back, contents)), "redo", cx)
+                        if !leaves {
+                            this.show_returned(&back, contents, window, cx);
                         }
+                        this.follow_carried(&back, cx);
+                        Some(Step::Carry(Box::new(back)))
                     }
                     Err(error) => {
-                        this.cards.extend(cards);
-                        this.lines.extend(lines);
-                        cx.emit(Released);
-                        let verb = if leaves { "undo" } else { "redo" };
+                        if let Some(lifted) = lifted {
+                            this.put_down(lifted, cx);
+                        }
+                        let verb = match way {
+                            Way::Undo => "undo",
+                            Way::Redo => "redo",
+                        };
                         this.warn(format!("Couldn't {verb}: {error}"), cx);
                         None
                     }
@@ -397,6 +464,66 @@ impl Canvas {
         self.saver
             .update(cx, |saver, cx| saver.run(work, done, window, cx));
         cx.notify();
+    }
+
+    fn lift(&mut self, names: Vec<String>, ids: &[String]) -> Lifted {
+        let columns = self.columns.clone();
+        let mut cards = Vec::new();
+        for name in &names {
+            self.selected.remove(name);
+            self.players.forget(name);
+            let index = self.index_of(name);
+            self.forget_card(name);
+            cards.extend(index.map(|index| self.cards.remove(index)));
+        }
+        let is_gone =
+            |line: &mut Line| ids.contains(&line.id) || names.iter().any(|name| line.touches(name));
+        let lines: Vec<_> = self.lines.extract_if(.., is_gone).collect();
+        for line in &lines {
+            self.selected_lines.remove(&line.id);
+        }
+        Lifted {
+            names,
+            cards,
+            columns,
+            lines,
+        }
+    }
+
+    fn put_down(&mut self, lifted: Lifted, cx: &mut Context<Self>) {
+        self.cards.extend(lifted.cards);
+        self.lines.extend(lifted.lines);
+        self.take_back(&lifted.columns, &lifted.names);
+        cx.emit(Released);
+    }
+
+    fn show_returned(
+        &mut self,
+        back: &Carried,
+        contents: Result<Contents, Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.drag.is_some() || self.is_occupied() {
+            self.drop_drag(window, cx);
+            self.stop_editing(window, cx);
+        }
+        match contents {
+            Ok(Contents {
+                cards,
+                mut columns,
+                lines,
+            }) => {
+                let names: Vec<_> = back.cards.iter().map(|card| card.name.clone()).collect();
+                self.show_again(cards, &names);
+                columns.retain(|column| self.column(&column.id).is_some());
+                self.take_back(&columns, &names);
+                let lines = lines.into_iter();
+                self.lines
+                    .extend(lines.filter(|line| back.lines.contains(&line.id)));
+            }
+            Err(error) => self.warn(format!("Couldn't read the board: {error}"), cx),
+        }
     }
 
     fn taken(&self) -> Option<Taken> {

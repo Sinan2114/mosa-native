@@ -223,19 +223,53 @@ impl Canvas {
             .collect()
     }
 
-    pub(super) fn find_gap(&self, cursor: Spot) -> Option<Gap> {
+    pub(super) fn aim(&mut self, cursor: Spot) {
+        let before = self.gap.take();
+        self.drop_board = self.find_board(cursor);
+        self.gap = self.find_gap(cursor);
+        if let Some(board) = &self.drop_board {
+            let gap = self.gap.take().filter(|gap| {
+                let column = self.column(&gap.column);
+                column.is_some_and(|column| column.cards.contains(board))
+            });
+            self.gap = gap.map(|gap| before.filter(|it| it.column == gap.column).unwrap_or(gap));
+        }
+    }
+
+    fn droppable(&self) -> Option<&Grabbed> {
         let Action::Move { pressed, grabbed } = &self.drag.as_ref()?.action else {
             return None;
         };
         let is_free = grabbed.is_from_tray || self.selected_columns.is_empty();
-        if !matches!(pressed, Pressed::Card(_))
-            || grabbed.spots.is_empty()
-            || !is_free
-            || self.is_dragging_outside()
-            || self.is_over_tray()
-        {
-            return None;
+        let can_drop = matches!(pressed, Pressed::Card(_))
+            && !grabbed.spots.is_empty()
+            && is_free
+            && !self.is_dragging_outside()
+            && !self.is_over_tray();
+        can_drop.then_some(grabbed)
+    }
+
+    fn find_board(&self, cursor: Spot) -> Option<String> {
+        let grabbed = self.droppable()?;
+        let is_dragged = |index: usize| grabbed.spots.iter().any(|(at, _)| *at == index);
+        let is_over = |layer: &Layer| match *layer {
+            Layer::Column(index) => self.column_area(&self.columns[index]).contains(cursor),
+            Layer::Card(index) => {
+                let card = &self.cards[index];
+                let is_seen = !is_dragged(index) && !card.is_hidden();
+                is_seen && card.drawn_or_guessed_area().contains(cursor)
+            }
+        };
+        match self.layers().into_iter().rev().find(is_over)? {
+            Layer::Card(index) if self.cards[index].look.is_some() => {
+                Some(self.cards[index].name.clone())
+            }
+            _ => None,
         }
+    }
+
+    fn find_gap(&self, cursor: Spot) -> Option<Gap> {
+        let grabbed = self.droppable()?;
         let is_over = |column: &&Column| self.column_area(column).contains(cursor);
         let layers = self.layers().into_iter().rev();
         let columns = layers.filter_map(|layer| match layer {
@@ -248,11 +282,14 @@ impl Canvas {
         let stays = stays.filter(|card| !grabbed.lifted.contains(&card.name));
         let (mut index, mut top) = (0, column.y + HEADER);
         for card in stays {
-            let height = card.drawn_or_guessed_area().h;
-            if column.is_collapsed || top + height / 2.0 < cursor.y {
-                index += 1;
+            let area = card.drawn_or_guessed_area();
+            let is_aimed = self.drop_board.as_ref() == Some(&card.name);
+            let seen_top = if card.look.is_some() { area.y } else { top };
+            if !column.is_collapsed && !is_aimed && seen_top + area.h / 2.0 >= cursor.y {
+                break;
             }
-            top += height + GAP;
+            index += 1;
+            top += area.h + GAP;
         }
         let dragged = grabbed.spots.iter();
         let heights = dragged.map(|(index, _)| self.cards[*index].drawn_or_guessed_area().h);
@@ -712,7 +749,8 @@ impl Canvas {
         };
         let padlock = self.render_padlock(column_padlock(column), cx);
         let is_selected = self.selected_columns.contains(&column.id);
-        let is_aimed = self.gap.as_ref().is_some_and(|gap| gap.column == column.id);
+        let takes_cards = self.gap.as_ref().filter(|_| self.drop_board.is_none());
+        let is_aimed = takes_cards.is_some_and(|gap| gap.column == column.id);
         let ring = |color| BoxShadow::new(px(0.), px(0.), color).spread_radius(SELECTION_WIDTH);
         let (ring, aim) = (ring(colors.text), ring(colors.focus));
         let drawn = div()
@@ -1308,15 +1346,41 @@ mod tests {
     #[gpui_kit::test]
     fn cards_change_their_order(cx: &mut TestAppContext) {
         let (dir, canvas, cx) = open(BOARD, cx);
-        drag((400.0, 100.0), (400.0, 210.0), cx);
+        drag((400.0, 100.0), (400.0, 230.0), cx);
         assert_eq!(listed(&dir)[0], ["Inside", "B.md", "Gone.md"]);
         assert_eq!(area(&canvas, "Inside", cx)[1], 78.0);
-        drag((400.0, 200.0), (400.0, 90.0), cx);
+        drag((400.0, 200.0), (400.0, 60.0), cx);
         assert_eq!(listed(&dir)[0], ["B.md", "Gone.md", "Inside"]);
         let saved = layout(&dir);
         drag((400.0, 100.0), (405.0, 110.0), cx);
         assert_eq!(layout(&dir), saved);
         assert_eq!(area(&canvas, "B.md", cx)[..2], [308.0, 78.0]);
+    }
+
+    #[gpui_kit::test]
+    fn a_board_keeps_its_place_in_the_column_while_it_is_aimed_at(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        cx.simulate_mouse_down(at(400.0, 100.0), MouseButton::Left, Modifiers::default());
+        let hover = |y: f32, cx: &mut VisualTestContext| {
+            let left = Some(MouseButton::Left);
+            cx.simulate_mouse_move(at(400.0, y), left, Modifiers::default());
+            settle(cx);
+            let top = area(&canvas, "Inside", cx)[1];
+            (canvas.read_with(cx, |it, _| it.aimed_board()), top)
+        };
+        let inside = || Some("Inside".to_string());
+        assert_eq!(hover(110.0, cx), (None, 130.0));
+        for y in [135.0, 210.0] {
+            assert_eq!(hover(y, cx), (inside(), 130.0));
+        }
+        assert_eq!(hover(230.0, cx), (None, 78.0));
+        for y in [160.0, 85.0] {
+            assert_eq!(hover(y, cx), (inside(), 78.0));
+        }
+        assert_eq!(hover(200.0, cx), (None, 78.0));
+        cx.simulate_mouse_up(at(400.0, 200.0), MouseButton::Left, Modifiers::default());
+        settle(cx);
+        assert_eq!(listed(&dir)[0], ["Inside", "B.md", "Gone.md"]);
     }
 
     #[gpui_kit::test]

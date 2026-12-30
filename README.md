@@ -124,6 +124,7 @@ On a board:
 | Drag a column by its title       | Moves it with its cards                     |
 | Drag a card over a column        | Puts it where the gap opens                 |
 | Drag a card out of a column      | Takes it back to the board                  |
+| Drop cards on a board            | Moves them into it, to its Unsorted tray    |
 | Click **Unsorted**               | Opens the tray of cards without a position  |
 | Drag a card out of the tray      | Places it, or all the selected ones         |
 | Drag a card to the tray          | Takes it off the board and keeps the file   |
