@@ -214,7 +214,7 @@ impl History {
         self.steps(way).push(step);
     }
 
-    pub fn renamed(&mut self, way: Way, from: &str, to: &str) {
+    pub fn renamed(&mut self, way: Way, board: &[String], from: &str, to: &str) {
         let follow = |name: &mut String| {
             if name == from {
                 *name = to.into();
@@ -227,8 +227,8 @@ impl History {
                 Step::Cover(covered) => covered.iter_mut().for_each(|it| follow(&mut it.name)),
                 Step::Swatch(dyed) => follow(&mut dyed.name),
                 Step::Restore(_, changes) => changes.rename(from, to),
-                Step::Carry(carried) if way == Way::Undo => carried.rename(from, to),
-                Step::Carry(_) | Step::Tag(_) => {}
+                Step::Carry(carried) => carried.rename(board, from, to),
+                Step::Tag(_) => {}
                 Step::Rename { from: name, .. } => {
                     if name == from {
                         *name = to.into();

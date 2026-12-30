@@ -313,6 +313,18 @@ fn cards_without_a_spot_arrive_unsorted_in_their_order() {
 }
 
 #[test]
+fn a_new_name_is_followed_only_in_its_board() {
+    let dir = garden();
+    let mut carried = carry(&dir);
+    carried.rename(&[], "A.md", "Other.md");
+    assert_eq!(names(&carried), ["A.md", "B 2.md"]);
+    carried.rename(&path("Menu"), "A.md", "A 2.md");
+    assert_eq!(names(&carried), ["A 2.md", "B 2.md"]);
+    carried.rename(&[], "Menu", "Menu 2");
+    assert_eq!((carried.path, carried.from), (path("Menu 2"), path("")));
+}
+
+#[test]
 fn cards_come_back_among_the_changes_made_meanwhile() {
     let dir = garden();
     let carried = carry(&dir);

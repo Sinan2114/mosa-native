@@ -1,7 +1,7 @@
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 
-use board::{Carried, Contents, Copied, End, Error, Line, LineChange, Parcel};
+use board::{Carried, Column, Contents, Copied, End, Error, Line, LineChange, Parcel};
 use gpui_kit::*;
 
 use super::{Canvas, Placed, Released};
@@ -58,6 +58,13 @@ impl Mark {
 }
 
 type Brought = Result<(Carried, Result<Contents, Error>), Error>;
+
+struct Lifted {
+    names: Vec<String>,
+    cards: Vec<Placed>,
+    columns: Vec<Column>,
+    lines: Vec<Line>,
+}
 
 pub(super) struct TakenLine {
     line: Line,
@@ -336,25 +343,9 @@ impl Canvas {
         if self.has_conflict_in(files.collect(), cx) {
             return self.history.keep(way, Step::Carry(carried));
         }
-        let leaves = way == Way::Undo;
-        let names: Vec<_> = carried.cards.iter().map(|card| card.name.clone()).collect();
-        let (mut cards, mut lines) = (Vec::new(), Vec::new());
-        if leaves {
-            for name in &names {
-                self.selected.remove(name);
-                self.players.forget(name);
-                let index = self.index_of(name);
-                self.forget_card(name);
-                cards.extend(index.map(|index| self.cards.remove(index)));
-            }
-            let is_gone = |line: &mut Line| {
-                carried.lines.contains(&line.id) || names.iter().any(|name| line.touches(name))
-            };
-            lines.extend(self.lines.extract_if(.., is_gone));
-            for line in &lines {
-                self.selected_lines.remove(&line.id);
-            }
-        }
+        let names = carried.cards.iter().map(|card| card.name.clone());
+        let lifted =
+            (carried.path == self.path()).then(|| self.lift(names.collect(), &carried.lines));
         let (root, here) = (self.root.clone(), self.folder.clone());
         let this = cx.weak_entity();
         let wanted: Vec<_> = carried.cards.iter().map(|card| card.was.clone()).collect();
@@ -364,28 +355,32 @@ impl Canvas {
         };
         let done = move |back: Brought, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
+                let leaves = lifted.is_some();
                 let step = match back {
                     Ok((back, contents)) => {
                         for (card, wanted) in back.cards.iter().zip(&wanted) {
                             if card.name != *wanted {
                                 if !leaves {
-                                    this.history.renamed(way, wanted, &card.name);
+                                    let path = this.path();
+                                    this.history.renamed(way, &path, wanted, &card.name);
                                 }
                                 this.warn(format!("{wanted} came back as {}", card.name), cx);
                             }
                         }
-                        if leaves {
-                            this.follow_carried(&back, cx);
-                            Some(Step::Carry(Box::new(back)))
-                        } else {
-                            this.arrived(Ok((back, contents)), "redo", cx)
+                        if !leaves {
+                            this.show_returned(&back, contents, window, cx);
                         }
+                        this.follow_carried(&back, cx);
+                        Some(Step::Carry(Box::new(back)))
                     }
                     Err(error) => {
-                        this.cards.extend(cards);
-                        this.lines.extend(lines);
-                        cx.emit(Released);
-                        let verb = if leaves { "undo" } else { "redo" };
+                        if let Some(lifted) = lifted {
+                            this.put_down(lifted, cx);
+                        }
+                        let verb = match way {
+                            Way::Undo => "undo",
+                            Way::Redo => "redo",
+                        };
                         this.warn(format!("Couldn't {verb}: {error}"), cx);
                         None
                     }
@@ -397,6 +392,66 @@ impl Canvas {
         self.saver
             .update(cx, |saver, cx| saver.run(work, done, window, cx));
         cx.notify();
+    }
+
+    fn lift(&mut self, names: Vec<String>, ids: &[String]) -> Lifted {
+        let columns = self.columns.clone();
+        let mut cards = Vec::new();
+        for name in &names {
+            self.selected.remove(name);
+            self.players.forget(name);
+            let index = self.index_of(name);
+            self.forget_card(name);
+            cards.extend(index.map(|index| self.cards.remove(index)));
+        }
+        let is_gone =
+            |line: &mut Line| ids.contains(&line.id) || names.iter().any(|name| line.touches(name));
+        let lines: Vec<_> = self.lines.extract_if(.., is_gone).collect();
+        for line in &lines {
+            self.selected_lines.remove(&line.id);
+        }
+        Lifted {
+            names,
+            cards,
+            columns,
+            lines,
+        }
+    }
+
+    fn put_down(&mut self, lifted: Lifted, cx: &mut Context<Self>) {
+        self.cards.extend(lifted.cards);
+        self.lines.extend(lifted.lines);
+        self.take_back(&lifted.columns, &lifted.names);
+        cx.emit(Released);
+    }
+
+    fn show_returned(
+        &mut self,
+        back: &Carried,
+        contents: Result<Contents, Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.drag.is_some() || self.is_occupied() {
+            self.drop_drag(window, cx);
+            self.stop_editing(window, cx);
+        }
+        match contents {
+            Ok(Contents {
+                cards,
+                mut columns,
+                lines,
+            }) => {
+                let names: Vec<_> = back.cards.iter().map(|card| card.name.clone()).collect();
+                self.show_again(cards, &names);
+                columns.retain(|column| self.column(&column.id).is_some());
+                self.take_back(&columns, &names);
+                let lines = lines.into_iter();
+                self.lines
+                    .extend(lines.filter(|line| back.lines.contains(&line.id)));
+            }
+            Err(error) => self.warn(format!("Couldn't read the board: {error}"), cx),
+        }
     }
 
     fn taken(&self) -> Option<Taken> {

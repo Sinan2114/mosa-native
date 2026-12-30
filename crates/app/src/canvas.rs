@@ -2132,7 +2132,7 @@ impl Canvas {
                         Ok(restored) => {
                             let new_name = restored.name;
                             if new_name != name {
-                                this.history.renamed(way, &name, &new_name);
+                                this.history.renamed(way, &this.path(), &name, &new_name);
                                 this.warn(format!("{name} came back as {new_name}"), cx);
                             }
                             if let Some(problem) = describe_left(&restored.left) {
@@ -2234,7 +2234,7 @@ impl Canvas {
                 if let Some(way) = way
                     && name != typed
                 {
-                    this.history.renamed(way, &typed, &name);
+                    this.history.renamed(way, &this.path(), &typed, &name);
                 }
                 let step = (name != from).then_some(Step::Rename {
                     from: name,

@@ -219,9 +219,18 @@ impl Carry<'_> {
 }
 
 impl Carried {
-    pub fn rename(&mut self, from: &str, to: &str) {
-        for card in self.cards.iter_mut().filter(|card| card.name == from) {
-            card.name = to.into();
+    pub fn rename(&mut self, board: &[String], from: &str, to: &str) {
+        if self.path == board {
+            for card in self.cards.iter_mut().filter(|card| card.name == from) {
+                card.name = to.into();
+            }
+        }
+        for path in [&mut self.path, &mut self.from] {
+            if path.starts_with(board)
+                && let Some(name) = path.get_mut(board.len()).filter(|name| *name == from)
+            {
+                *name = to.into();
+            }
         }
     }
 }
