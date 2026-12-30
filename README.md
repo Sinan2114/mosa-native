@@ -106,6 +106,7 @@ On a board:
 | Click Upload                     | Chooses files from the computer             |
 | Drop files on the board          | Adds them where they are dropped            |
 | `Ctrl` + `V`                     | Adds the copied image, files or web address |
+| `Ctrl` + `V`                     | Creates a note with the copied text         |
 | `Ctrl` + `C`, `X`                | Copies the selected cards, or cuts them     |
 | `Ctrl` + `V`                     | Pastes them at the mouse, on any board      |
 | `Ctrl` + `D`                     | Repeats the selected cards beside them      |
