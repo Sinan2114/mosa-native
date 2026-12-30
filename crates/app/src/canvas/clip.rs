@@ -1,12 +1,12 @@
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 
-use board::{Carried, Column, Contents, Copied, End, Error, Line, LineChange, Parcel};
+use board::{Carried, Column, Content, Contents, Copied, End, Error, Line, LineChange, Parcel};
 use gpui_kit::*;
 
-use super::{Canvas, Placed, Released};
+use super::{Canvas, Grabbed, Placed, Released, count_label};
 use crate::boards::describe_left;
-use crate::geometry::Spot;
+use crate::geometry::{Spot, reading_order};
 use crate::history::{Changes, Doomed, Moved, Step, Way};
 
 const CARD_OFFSET: f64 = 30.0;
@@ -298,6 +298,77 @@ impl Canvas {
         cx.notify();
     }
 
+    pub(super) fn drop_on_board(
+        &mut self,
+        grabbed: Grabbed,
+        board: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cards = grabbed.spots.iter().map(|(index, _)| &self.cards[*index]);
+        let (names, areas): (Vec<_>, Vec<_>) = cards
+            .map(|card| (card.name.clone(), card.drawn_or_guessed_area()))
+            .unzip();
+        let order = reading_order(&areas).into_iter();
+        let names: Vec<_> = order.map(|at| names[at].clone()).collect();
+        for (index, spot) in &grabbed.spots {
+            self.cards[*index].spot = *spot;
+        }
+        for line in &grabbed.lines {
+            self.show_line(None, Some(line));
+        }
+        if self.has_conflict(&names, cx) {
+            return;
+        }
+        self.leave(window, cx);
+        self.notice = None;
+        let parcel = Parcel {
+            path: self.path(),
+            cards: names.iter().map(|name| (name.clone(), None)).collect(),
+            lines: Vec::new(),
+        };
+        let mut to = self.path();
+        to.push(board);
+        let lifted = self.lift(names, &[]);
+        let (root, folder, this) = (self.root.clone(), self.folder.clone(), cx.weak_entity());
+        let work = move || {
+            let carried = board::carry_cards(&root, &parcel, &to)?;
+            Ok((carried, board::open(&folder)))
+        };
+        let done = move |made: Brought, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let step = match made {
+                    Ok((carried, contents)) => {
+                        this.show_counts(&contents);
+                        this.follow_carried(&carried, cx);
+                        Some(Step::Carry(Box::new(carried)))
+                    }
+                    Err(error) => {
+                        this.put_down(lifted, cx);
+                        this.warn(format!("Couldn't move to the board: {error}"), cx);
+                        None
+                    }
+                };
+                this.finish(None, step, window, cx);
+            });
+        };
+        self.history.start();
+        self.saver
+            .update(cx, |saver, cx| saver.run(work, done, window, cx));
+        cx.notify();
+    }
+
+    fn show_counts(&mut self, contents: &Result<Contents, Error>) {
+        for card in contents.iter().flat_map(|it| &it.cards) {
+            let index = self.index_of(&card.name);
+            if let Content::Board(board) = &card.content
+                && let Some(look) = index.and_then(|index| self.cards[index].look.as_mut())
+            {
+                look.count = count_label(board).into();
+            }
+        }
+    }
+
     fn arrived(&mut self, made: Brought, verb: &str, cx: &mut Context<Self>) -> Option<Step> {
         match made {
             Ok((carried, contents)) => {
@@ -358,6 +429,7 @@ impl Canvas {
                 let leaves = lifted.is_some();
                 let step = match back {
                     Ok((back, contents)) => {
+                        this.show_counts(&contents);
                         for (card, wanted) in back.cards.iter().zip(&wanted) {
                             if card.name != *wanted {
                                 if !leaves {

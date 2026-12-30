@@ -332,3 +332,184 @@ fn a_cut_that_fails_changes_nothing_and_can_be_tried_again(cx: &mut TestAppConte
     keys("secondary-v", cx);
     assert!(dir.path().join("Menu/Welcome.md").exists());
 }
+
+fn hold_over(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    for at in [from + point(px(10.), px(10.)), to] {
+        cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
+    }
+    cx.update(|window, cx| window.render_frame(cx));
+}
+
+fn drop_on(boards: &Entity<Boards>, name: &str, target: &str, cx: &mut VisualTestContext) {
+    let (from, to) = (grip(boards, name, cx), grip(boards, target, cx));
+    hold_over(from, to, cx);
+    let to = grip(boards, target, cx);
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    settle(cx);
+}
+
+fn aimed(boards: &Entity<Boards>, cx: &mut VisualTestContext) -> Option<String> {
+    page(boards, cx).read_with(cx, |canvas, _| canvas.aimed_board())
+}
+
+fn count(boards: &Entity<Boards>, name: &str, cx: &mut VisualTestContext) -> String {
+    page(boards, cx).read_with(cx, |canvas, _| canvas.board_count(name))
+}
+
+fn unsorted(dir: &TempDir, board: &str) -> Vec<String> {
+    let cards = saved(dir, board).cards.into_iter();
+    let cards = cards.filter(|card| card.position.is_none());
+    cards.map(|card| card.name).collect()
+}
+
+fn edit_layout(dir: &TempDir, edit: impl FnOnce(&mut serde_json::Value)) {
+    let mut saved = serde_json::from_str(&layout(dir)).unwrap();
+    edit(&mut saved);
+    fs::write(dir.path().join("board.json"), saved.to_string()).unwrap();
+}
+
+fn reread(boards: &Entity<Boards>, cx: &mut VisualTestContext) {
+    look(boards, cx);
+    wait(cx);
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn cards_dropped_on_a_board_wait_in_its_tray(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    let (home, menu) = (layout(&dir), saved(&dir, "Menu"));
+    select(&boards, &["Rain plan.md", "Piñata.md"], cx);
+    assert_eq!(count(&boards, "Menu", cx), "1 card");
+    drop_on(&boards, "Piñata.md", "Menu", cx);
+    assert_eq!(aimed(&boards, cx), None);
+    assert_eq!(count(&boards, "Menu", cx), "3 cards");
+    assert_eq!(names(&boards, cx).len(), 5);
+    assert!(!dir.path().join("Rain plan.md").exists());
+    assert_eq!(unsorted(&dir, "Menu"), ["Piñata.md", "Rain plan.md"]);
+    let there = saved(&dir, "Menu");
+    let rain = there.cards.iter().find(|card| card.name == "Rain plan.md");
+    let comment = rain.unwrap().comment.as_deref();
+    assert_eq!(comment, Some("Ask who has the key"));
+
+    keys("secondary-z", cx);
+    assert_eq!(layout(&dir), home);
+    assert_eq!(saved(&dir, "Menu"), menu);
+    assert_eq!(count(&boards, "Menu", cx), "1 card");
+    assert_eq!(names(&boards, cx).len(), 7);
+    keys("secondary-y", cx);
+    assert_eq!(saved(&dir, "Menu"), there);
+    assert_eq!(count(&boards, "Menu", cx), "3 cards");
+    assert_eq!(names(&boards, cx).len(), 5);
+}
+
+#[gpui_kit::test]
+fn undo_returns_a_dropped_card_with_its_line(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    let (home, before) = (layout(&dir), shown(&boards, cx));
+    drop_on(&boards, "Guest list.md", "Menu", cx);
+    let lines = |cx: &mut VisualTestContext| {
+        page(&boards, cx).read_with(cx, |canvas, _| canvas.line_ids().len())
+    };
+    assert_eq!((lines(cx), saved(&dir, "").lines.len()), (1, 1));
+    keys("secondary-z", cx);
+    assert_eq!(layout(&dir), home);
+    assert_eq!(shown(&boards, cx), before);
+    assert_eq!(lines(cx), 2);
+}
+
+#[gpui_kit::test]
+fn the_board_under_the_mouse_is_highlighted(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    let home = layout(&dir);
+    let (from, to) = (grip(&boards, "Piñata.md", cx), grip(&boards, "Menu", cx));
+    hold_over(from, to, cx);
+    assert_eq!(aimed(&boards, cx).as_deref(), Some("Menu"));
+    cx.simulate_mouse_move(from, MouseButton::Left, Modifiers::default());
+    assert_eq!(aimed(&boards, cx), None);
+    cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::default());
+    settle(cx);
+    assert_eq!(layout(&dir), home);
+}
+
+#[gpui_kit::test]
+fn a_locked_card_stays_and_a_locked_board_takes_the_others(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    edit_layout(&dir, |saved| {
+        for index in [2, 4] {
+            saved["cards"][index]["locked"] = true.into();
+        }
+    });
+    reread(&boards, cx);
+    let before = spot(&boards, "Piñata.md", cx);
+    select(&boards, &["Piñata.md", "Rain plan.md"], cx);
+    drop_on(&boards, "Rain plan.md", "Menu", cx);
+    assert_eq!(unsorted(&dir, "Menu"), ["Rain plan.md"]);
+    assert_eq!(spot(&boards, "Piñata.md", cx), before);
+    drop_on(&boards, "Piñata.md", "Menu", cx);
+    assert!(dir.path().join("Piñata.md").exists());
+}
+
+#[gpui_kit::test]
+fn cards_move_between_a_column_and_a_board_inside_it(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    edit_layout(&dir, |saved| {
+        saved["columns"] = serde_json::json!([
+            { "id": "c", "title": "One", "x": 800, "y": 40, "above": "Rain plan.md", "cards": ["Piñata.md", "Menu", "Rain plan.md"] }
+        ]);
+    });
+    reread(&boards, cx);
+    let (home, before) = (saved(&dir, ""), shown(&boards, cx));
+    select(&boards, &["Rain plan.md", "Piñata.md"], cx);
+    drop_on(&boards, "Piñata.md", "Menu", cx);
+    assert_eq!(unsorted(&dir, "Menu"), ["Piñata.md", "Rain plan.md"]);
+    assert_eq!(saved(&dir, "").columns[0].cards, ["Menu"]);
+    keys("secondary-z", cx);
+    assert_eq!(saved(&dir, ""), home);
+    assert_eq!(shown(&boards, cx), before);
+}
+
+#[gpui_kit::test]
+fn a_board_goes_into_another_and_can_be_opened_there(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    fs::create_dir(dir.path().join("Plans")).unwrap();
+    write_position(dir.path(), "Plans", 700);
+    reread(&boards, cx);
+    drop_on(&boards, "Menu", "Plans", cx);
+    assert_eq!(count(&boards, "Plans", cx), "1 board");
+    assert_eq!(unsorted(&dir, "Plans"), ["Menu"]);
+    assert!(dir.path().join("Plans/Menu/Drinks.md").exists());
+}
+
+#[gpui_kit::test]
+fn a_drop_that_fails_leaves_the_cards_where_they_were(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    let (home, before) = (layout(&dir), shown(&boards, cx));
+    fs::write(dir.path().join("Menu/board.json"), "{").unwrap();
+    drop_on(&boards, "Guest list.md", "Menu", cx);
+    let problem = notice(&boards, cx).unwrap();
+    assert!(problem.contains("Couldn't move to the board"), "{problem}");
+    wait(cx);
+    assert_eq!(layout(&dir), home);
+    assert_eq!(shown(&boards, cx), before);
+}
+
+#[gpui_kit::test]
+fn cards_dropped_with_a_column_stay_on_the_board(cx: &mut TestAppContext) {
+    let (dir, boards, cx) = open(cx);
+    edit_layout(&dir, |saved| {
+        saved["columns"] =
+            serde_json::json!([{ "id": "c", "title": "One", "x": 80, "y": 560, "cards": [] }]);
+    });
+    reread(&boards, cx);
+    select(&boards, &["Piñata.md"], cx);
+    keys("secondary-a", cx);
+    let menu = grip(&boards, "Menu", cx);
+    cx.simulate_click(menu, Modifiers::shift());
+    cx.simulate_modifiers_change(Modifiers::default());
+    assert_eq!(selected(&boards, cx)[1], ["c"]);
+    drop_on(&boards, "Piñata.md", "Menu", cx);
+    assert_eq!(saved(&dir, "").cards.len(), 7);
+    assert_eq!(unsorted(&dir, "Menu"), Vec::<String>::new());
+}
