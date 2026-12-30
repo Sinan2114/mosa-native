@@ -1162,7 +1162,7 @@ impl Canvas {
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let work = move || match kind {
             Kind::Note | Kind::Link | Kind::Line | Kind::Column => {
-                board::create_note(&folder, x, y)
+                board::create_note(&folder, "", x, y)
             }
             Kind::Todo => board::create_todo(&folder, x, y),
             Kind::Table => board::create_table(&folder, x, y),
