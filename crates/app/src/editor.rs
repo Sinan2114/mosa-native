@@ -402,9 +402,8 @@ impl Editor {
         let is_cell = strip.cell().is_some();
         let takes_formats = is_cell || strip.kind == Kind::Text;
         let written = takes_formats
-            .then(copied_html)
+            .then(copied_formats)
             .flatten()
-            .and_then(|html| note::from_html(&html))
             .filter(|written| !is_cell || !written.contains(['\n', '|']));
         match written {
             Some(written) => self.change(|edit| edit.paste(&written), window, cx),
@@ -560,6 +559,22 @@ impl Editor {
             self.edit.move_to(to, true);
         }
     }
+}
+
+pub fn copied_note(text: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let mut edit = Edit::new(String::new());
+    match copied_formats() {
+        Some(written) => edit.paste(&written),
+        None => edit.insert(text),
+    }
+    Some(edit.document().source().to_string())
+}
+
+fn copied_formats() -> Option<String> {
+    copied_html().and_then(|html| note::from_html(&html))
 }
 
 #[cfg(not(test))]

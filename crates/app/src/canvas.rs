@@ -41,7 +41,7 @@ use self::previews::Previews;
 use self::tray::Tray;
 use crate::boards::HOME;
 use crate::boards::{describe_left, is_missing};
-use crate::editor::Editor;
+use crate::editor::{Editor, copied_note};
 use crate::format_bar::TextEdit;
 use crate::geometry::{Area, Spot, View, reading_order};
 use crate::grid::{Grid, snap_spot};
@@ -438,6 +438,7 @@ enum Source {
     File(PathBuf),
     Pasted(gpui_kit::Image),
     Address(String),
+    Text(String),
 }
 
 impl Source {
@@ -453,6 +454,10 @@ impl Source {
             Source::Address(url) => {
                 let added = board::create_link(folder, &url, x, y);
                 (url, added)
+            }
+            Source::Text(text) => {
+                let added = board::create_note(folder, &text, x, y);
+                ("The note".into(), added)
             }
         };
         added.map_err(|error| format!("{name} could not be added: {error}"))
@@ -1217,7 +1222,7 @@ impl Canvas {
         } else {
             self.center()
         };
-        let (mut image, mut address) = (None, None);
+        let (mut image, mut text) = (None, None);
         for entry in item.into_entries() {
             match entry {
                 ClipboardEntry::ExternalPaths(files) => {
@@ -1227,13 +1232,16 @@ impl Canvas {
                 ClipboardEntry::String(text) if let Some(mark) = Mark::read(&text) => {
                     return self.paste_cards(mark, at, window, cx);
                 }
-                ClipboardEntry::String(text) => address = board::web_address(text.text()),
+                ClipboardEntry::String(copied) => text = Some(copied),
             }
         }
-        if let Some(image) = image {
-            self.add_sources(vec![Source::Pasted(image)], None, at, window, cx);
-        } else if let Some(url) = address {
-            self.add_sources(vec![Source::Address(url)], None, at, window, cx);
+        let written = |text: ClipboardString| match board::web_address(text.text()) {
+            Some(url) => Some(Source::Address(url)),
+            None => copied_note(text.text()).map(Source::Text),
+        };
+        let source = image.map(Source::Pasted).or_else(|| written(text?));
+        if let Some(source) = source {
+            self.add_sources(vec![source], None, at, window, cx);
         }
     }
 
@@ -1262,6 +1270,7 @@ impl Canvas {
                 let x = spot.x - left + index as f64 * FILE_STEP;
                 let top = match source {
                     Source::Address(_) => LINK_DROP_TOP,
+                    Source::Text(_) => NOTE_DROP_OFFSET.1,
                     _ => top,
                 };
                 source.add(&folder, x.round() as i64, (spot.y - top).round() as i64)
@@ -4087,7 +4096,8 @@ mod tests {
         ];
         cx.simulate_click(point(px(600.), px(400.)), Modifiers::default());
         for entry in copied {
-            let entries = vec![entry];
+            let text = ClipboardString::new("text".into());
+            let entries = vec![entry, ClipboardEntry::String(text)];
             cx.write_to_clipboard(ClipboardItem { entries });
             keys("secondary-v", cx);
         }
@@ -4101,10 +4111,6 @@ mod tests {
         }
         assert_eq!(selected(&canvas, cx), ["a.png"]);
 
-        cx.write_to_clipboard(ClipboardItem::new_string("text".into()));
-        keys("secondary-v", cx);
-        assert_eq!(board::read(dir.path()).unwrap().len(), 4);
-
         let address = "https://example.com/a\n";
         cx.write_to_clipboard(ClipboardItem::new_string(address.into()));
         keys("secondary-v", cx);
@@ -4113,6 +4119,42 @@ mod tests {
         assert_eq!(cards[3].position, Some((410.0, 336.0)));
         keys("secondary-z", cx);
         assert_eq!(board::read(dir.path()).unwrap().len(), 4);
+    }
+
+    #[gpui_kit::test]
+    fn text_is_pasted_as_a_note_at_the_cursor(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open_file("one", None, cx);
+        let paste = |text: &str, html: Option<&str>, cx: &mut VisualTestContext| {
+            crate::editor::COPIED.set(html.map(Into::into));
+            cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+            keys("secondary-v", cx);
+        };
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        cx.simulate_click(point(px(600.), px(400.)), Modifiers::default());
+        paste(" \n\t\n", Some("<p><b> </b></p>"), cx);
+        assert_eq!(board::read(dir.path()).unwrap().len(), 1);
+
+        paste("two\n\nthree", None, cx);
+        assert_eq!(read("Note 2.md"), "two\n\nthree");
+        assert_eq!(selected(&canvas, cx), ["Note 2.md"]);
+        let cards = board::read(dir.path()).unwrap();
+        assert_eq!(cards[0].position, Some((410.0, 330.0)));
+        assert_eq!(cards[0].width, Some(300.0));
+
+        let html = "<p>x <b>bold</b></p><ul><li>one</li></ul>";
+        paste("x bold\none", Some(html), cx);
+        assert_eq!(read("Note 3.md"), "x **bold**\n\n- one");
+        assert_eq!(selected(&canvas, cx), ["Note 3.md"]);
+
+        keys("secondary-z", cx);
+        assert!(!dir.path().join("Note 3.md").exists());
+        assert!(dir.path().join("Note 2.md").exists());
+        let trashed = std::fs::read_dir(dir.path().join(".trash")).unwrap();
+        let mut texts = trashed
+            .filter_map(|it| std::fs::read_to_string(it.unwrap().path().join("Note 3.md")).ok());
+        assert!(texts.any(|text| text == "x **bold**\n\n- one"));
+        keys("secondary-shift-z", cx);
+        assert_eq!(read("Note 3.md"), "x **bold**\n\n- one");
     }
 
     #[gpui_kit::test]
