@@ -2,6 +2,7 @@ mod caption;
 mod columns;
 mod comments;
 mod files;
+mod layers;
 mod lines;
 mod link_form;
 mod player;
@@ -875,6 +876,7 @@ impl Canvas {
             text: None,
             line: None,
             locks: self.locks(),
+            can_restack: self.can_restack(),
             takes_color,
             convert,
             color: color.filter(|_| is_same),
@@ -1021,7 +1023,7 @@ impl Canvas {
         let changes = Changes {
             cards: self.changed_cards(names, |place| place.color = color),
             columns: self.changed_columns(&chosen, |column| column.color = color),
-            lines: Vec::new(),
+            ..Changes::default()
         };
         self.put_back(changes, None, window, cx);
     }
@@ -1050,7 +1052,7 @@ impl Canvas {
         let changes = Changes {
             cards: self.changed_cards(names, |place| place.is_locked = !is_locked),
             columns: self.changed_columns(&chosen, |column| column.is_locked = !is_locked),
-            lines: Vec::new(),
+            ..Changes::default()
         };
         self.put_back(changes, None, window, cx);
     }
@@ -1727,12 +1729,19 @@ impl Canvas {
         for LineChange { from, to } in &changes.lines {
             self.show_line(from.as_ref(), to.as_ref());
         }
+        if let Some(order) = &changes.order {
+            self.show_order(&order.to);
+        }
         self.stack_cards();
         let shifts = changes.cards.iter().map(Moved::shift);
         let shifts: Vec<_> = shifts.filter(|shift| shift.from != shift.to).collect();
         let (folder, this) = (self.folder.clone(), cx.weak_entity());
         let (columns, lines) = (changes.columns.clone(), changes.lines.clone());
-        let work = move || board::change(&folder, &shifts, &columns, &lines);
+        let order = changes.order.clone();
+        let work = move || match order {
+            Some(order) => board::restack(&folder, &order, &columns),
+            None => board::change(&folder, &shifts, &columns, &lines),
+        };
         let done = move |result: Result<(), Error>, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
                 let step = match result {
@@ -1746,9 +1755,13 @@ impl Canvas {
                         this.refuse(&changes.cards);
                         this.refuse_columns(&changes.columns);
                         this.refuse_lines(&changes.lines);
+                        if let Some(order) = &changes.order {
+                            this.refuse_order(order);
+                        }
                         let verb = match way {
                             Some(Way::Undo) => "undo",
                             Some(Way::Redo) => "redo",
+                            None if changes.order.is_some() => "change the layers",
                             None if !changes.cards.is_empty() => "change the card",
                             None if !changes.columns.is_empty() => "change the column",
                             None => "change the line",
@@ -2016,9 +2029,9 @@ impl Canvas {
                 }
                 this.take_back(&trashed.left, &kept);
                 let back = Changes {
-                    cards: Vec::new(),
                     columns: trashed.columns,
                     lines,
+                    ..Changes::default()
                 };
                 let has_step = !gone.is_empty() || !back.is_empty();
                 let step = has_step.then(|| Step::Restore(gone, back.back()));
@@ -2879,6 +2892,7 @@ impl Canvas {
             cards: moved.collect(),
             columns,
             lines,
+            order: None,
         };
         self.put_back(changes, None, window, cx);
     }

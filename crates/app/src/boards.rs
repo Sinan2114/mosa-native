@@ -602,6 +602,12 @@ impl Boards {
                     canvas.update(cx, |canvas, cx| canvas.edit_line(edit, window, cx));
                 }
             }
+            ToolEvent::BringToFront | ToolEvent::SendToBack => {
+                let to_front = matches!(event, ToolEvent::BringToFront);
+                if let Page::Board(canvas) = &self.page {
+                    canvas.update(cx, |canvas, cx| canvas.restack(to_front, window, cx));
+                }
+            }
             ToolEvent::Lock => {
                 if let Page::Board(canvas) = &self.page {
                     canvas.update(cx, |canvas, cx| canvas.toggle_lock(window, cx));
@@ -2685,6 +2691,40 @@ mod tests {
         assert_eq!(layout(&dir), before);
         keys("secondary-y", cx);
         assert_eq!(locked(), ["Rain plan.md"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_selected_cards_change_layer_and_come_back(cx: &mut TestAppContext) {
+        let (dir, boards, cx) = open(cx);
+        let before = layout(&dir);
+        let order = || {
+            let cards = board::read(dir.path()).unwrap().into_iter();
+            cards.map(|card| card.name).collect::<Vec<_>>()
+        };
+        let first = order();
+        select(&boards, &["Menu", "Welcome.md"], cx);
+        use_tool("More options", cx);
+        press("Bring to Front", cx);
+        let mut front = first.clone();
+        front.retain(|name| name != "Welcome.md" && name != "Menu");
+        front.extend(["Welcome.md".into(), "Menu".into()]);
+        assert_eq!(order(), front);
+
+        let saved = layout(&dir);
+        use_tool("More options", cx);
+        press("Bring to Front", cx);
+        assert_eq!(layout(&dir), saved);
+
+        use_tool("More options", cx);
+        press("Send to Back", cx);
+        assert_eq!(order()[..2], ["Welcome.md", "Menu"]);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), saved);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        keys("secondary-y", cx);
+        assert_eq!(layout(&dir), saved);
+        assert_eq!(notice(&boards, cx), None);
     }
 
     #[gpui_kit::test]

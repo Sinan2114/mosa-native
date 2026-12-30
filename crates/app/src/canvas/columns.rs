@@ -56,6 +56,7 @@ pub(super) struct Titling {
     _changes: Subscription,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Layer {
     Card(usize),
     Column(usize),
@@ -167,7 +168,7 @@ impl Canvas {
         area_of(column, &self.column_heights)
     }
 
-    pub(super) fn layers(&self) -> Vec<Layer> {
+    pub(super) fn loose_layers(&self) -> Vec<Layer> {
         let over = |name: Option<&String>| {
             let columns = self.columns.iter().enumerate();
             let columns = columns.filter(|(_, column)| column.above.as_ref() == name);
@@ -181,8 +182,12 @@ impl Canvas {
             }
             layers.extend(over(Some(&card.name)));
         }
+        layers
+    }
+
+    pub(super) fn layers(&self) -> Vec<Layer> {
         let mut all = Vec::new();
-        for layer in layers {
+        for layer in self.loose_layers() {
             let inside = match layer {
                 Layer::Card(_) => &[][..],
                 Layer::Column(index) => &self.columns[index].cards,
@@ -309,6 +314,7 @@ impl Canvas {
             cards: cards.collect(),
             columns,
             lines: self.changes_since(grabbed.lines),
+            order: None,
         };
         if gap.is_none() || !changes.columns.is_empty() || !changes.lines.is_empty() {
             self.put_back(changes, None, window, cx);
@@ -932,14 +938,101 @@ mod tests {
     #[gpui_kit::test]
     fn a_column_is_drawn_over_the_card_it_names(cx: &mut TestAppContext) {
         let (_dir, canvas, cx) = open(BOARD, cx);
-        let layers = canvas.read_with(cx, |canvas, _| {
+        let layers = layers(&canvas, cx);
+        assert_eq!(layers, ["1", "B.md", "Inside", "A.md", "C.md", "2"]);
+    }
+
+    fn layers(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Vec<String> {
+        canvas.read_with(cx, |canvas, _| {
             let name = |layer| match layer {
                 Layer::Card(index) => canvas.cards[index].name.clone(),
                 Layer::Column(index) => canvas.columns[index].id.clone(),
             };
-            canvas.layers().into_iter().map(name).collect::<Vec<_>>()
-        });
-        assert_eq!(layers, ["1", "B.md", "Inside", "A.md", "C.md", "2"]);
+            canvas.layers().into_iter().map(name).collect()
+        })
+    }
+
+    fn restack(canvas: &Entity<Canvas>, to_front: bool, cx: &mut VisualTestContext) {
+        canvas.update_in(cx, |it, window, cx| it.restack(to_front, window, cx));
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn columns_change_layer_with_their_cards(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let text = || fs::read_to_string(dir.path().join("board.json")).unwrap();
+        click(400.0, 20.0, cx);
+        restack(&canvas, false, cx);
+        assert_eq!(text(), BOARD);
+        assert!(!canvas.read_with(cx, |canvas, _| canvas.can_travel(crate::history::Way::Undo)));
+
+        restack(&canvas, true, cx);
+        let front = ["A.md", "C.md", "2", "1", "B.md", "Inside"];
+        assert_eq!(layers(&canvas, cx), front);
+        check(&dir, &canvas, cx);
+        let contents = board::open(dir.path()).unwrap();
+        canvas.update(cx, |it, cx| it.refresh(contents, cx));
+        assert_eq!(layers(&canvas, cx), front);
+
+        click(50.0, 350.0, cx);
+        restack(&canvas, true, cx);
+        assert_eq!(
+            layers(&canvas, cx),
+            ["A.md", "2", "1", "B.md", "Inside", "C.md"]
+        );
+        restack(&canvas, false, cx);
+        assert_eq!(
+            layers(&canvas, cx),
+            ["C.md", "A.md", "2", "1", "B.md", "Inside"]
+        );
+        check(&dir, &canvas, cx);
+        keys("secondary-z secondary-z secondary-z", cx);
+        let before: serde_json::Value = serde_json::from_str(BOARD).unwrap();
+        assert_eq!(layout(&dir), before);
+        assert_eq!(
+            layers(&canvas, cx),
+            ["1", "B.md", "Inside", "A.md", "C.md", "2"]
+        );
+        check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_card_in_a_column_has_no_layer_of_its_own(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let can = |cx: &mut VisualTestContext| {
+            canvas.read_with(cx, |it, cx| it.card_tools(cx).unwrap().can_restack)
+        };
+        click(400.0, 20.0, cx);
+        assert!(can(cx));
+        click(350.0, 100.0, cx);
+        assert!(!can(cx));
+        restack(&canvas, true, cx);
+        assert_eq!(layout(&dir)["columns"][0].get("above"), None);
+    }
+
+    #[gpui_kit::test]
+    fn an_order_changed_outside_is_not_replaced(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let shown = layers(&canvas, cx);
+        let moved = BOARD.replace("A.md", "X.md").replace("C.md", "A.md");
+        let moved = moved.replace("X.md", "C.md");
+        fs::write(dir.path().join("board.json"), &moved).unwrap();
+        click(100.0, 50.0, cx);
+        restack(&canvas, true, cx);
+        let text = fs::read_to_string(dir.path().join("board.json")).unwrap();
+        assert_eq!(text, moved);
+        assert_eq!(layers(&canvas, cx), shown);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.notice.is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn dragging_keeps_the_layer(cx: &mut TestAppContext) {
+        let (_dir, canvas, cx) = open(BOARD, cx);
+        let before = layers(&canvas, cx);
+        drag((100.0, 50.0), (100.0, 250.0), cx);
+        assert_eq!(layers(&canvas, cx), before);
+        drag((400.0, 20.0), (420.0, 320.0), cx);
+        assert_eq!(layers(&canvas, cx), before);
     }
 
     #[gpui_kit::test]

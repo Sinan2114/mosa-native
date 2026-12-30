@@ -147,6 +147,7 @@ On a board:
 | Select a card, click **Comment** | Writes a comment about it, or changes it    |
 | Point at the bubble of a card    | Shows its comment. A click edits it         |
 | Select cards, click the dots     | Locks their position, or unlocks it         |
+| Select cards, click the dots     | Brings them to the front, or to the back    |
 | Select boards, click **Icon**    | Changes their icon, or gives them a cover   |
 | Select notes, click the dots     | Turns them into headings, and back          |
 | Select an image, click **Edit**  | Opens it to crop, rotate or flip it         |
@@ -277,6 +278,10 @@ answer, the file stays as it is and what you typed is saved beside it, as `Note 
 To resize a card, drag its right edge, its bottom edge or the corner between them. A note grows with
 its text until you change its height. From then on that height stays, and the note grows again only
 when what you type no longer fits. Boards inside a board always have the same size.
+
+When cards overlap, **Bring to Front** and **Send to Back**, behind the dots, change which one is on top.
+Several selected cards and columns move together and keep the order they had. The cards of a column are always
+on its layer.
 
 **Lock Position**, behind the dots, keeps the selected cards and columns from being moved or resized by
 mistake. A small padlock shows which ones are locked. They can still be edited, and a locked card inside a
