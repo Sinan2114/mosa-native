@@ -4,6 +4,7 @@ mod create;
 mod edit;
 mod file;
 mod image;
+mod layers;
 mod line;
 mod link;
 mod references;
@@ -41,6 +42,7 @@ pub use create::{
 pub use edit::{Crop, Edit};
 pub use file::{File, is_audio};
 pub use image::{Image, Stamp, is_image, read as read_image};
+pub use layers::{Layers, Restack, restack};
 pub use line::{Arrow, Bend, End, Line, LineChange, Weight};
 pub use link::{Link, fill_link, is_link, web_address};
 pub use references::{board_link, linked_board};
@@ -239,6 +241,7 @@ pub enum Error {
     Moved(String),
     LineMoved,
     ColumnMoved,
+    Restacked,
     NotText,
     BadName,
     Taken,
@@ -268,6 +271,9 @@ impl fmt::Display for Error {
             }
             Error::ColumnMoved => {
                 write!(f, "the column was changed or deleted by another program")
+            }
+            Error::Restacked => {
+                write!(f, "the order of the cards was changed by another program")
             }
             Error::NotText => write!(f, "the file is not UTF-8 text"),
             Error::BadName => write!(
