@@ -4,16 +4,64 @@ use crate::geometry::{Area, Spot};
 
 const HALVINGS: usize = 20;
 const PIECES: usize = 48;
+const BADGE_GAP: f64 = 1.0;
+const BADGE_REACH: f64 = 40.0;
+const BADGE_STEP: f64 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
     pub center: Spot,
     pub wall: Option<Area>,
+    pub badges: [Option<Badge>; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Badge {
+    pub area: Area,
+    pub tip: Tip,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tip {
+    pub length: f64,
+    pub width: f64,
+}
+
+impl Badge {
+    fn is_near(&self, spot: Spot) -> bool {
+        let Area { x, y, w, h } = self.area;
+        let radius = h / 2.0;
+        let middle = Spot {
+            x: spot.x.clamp(x + radius, (x + w - radius).max(x + radius)),
+            y: y + radius,
+        };
+        spot.distance(middle) - radius < BADGE_GAP
+    }
+
+    fn is_under(&self, tip: Spot, along: Spot) -> bool {
+        let Tip { length, width } = self.tip;
+        let edge = |share: f64, side: f64| Spot {
+            x: tip.x + along.x * length * share - along.y * width * side / 2.0,
+            y: tip.y + along.y * length * share + along.x * width * side / 2.0,
+        };
+        let outline = [
+            tip,
+            edge(0.5, 0.5),
+            edge(0.5, -0.5),
+            edge(1.0, 1.0),
+            edge(1.0, -1.0),
+        ];
+        outline.into_iter().any(|spot| self.is_near(spot))
+    }
 }
 
 impl Shape {
     pub fn point(center: Spot) -> Self {
-        Self { center, wall: None }
+        Self {
+            center,
+            wall: None,
+            badges: [None; 3],
+        }
     }
 }
 
@@ -120,6 +168,35 @@ impl Curve {
         walls.filter(|share| *share >= 0.0).fold(1.0, f64::min)
     }
 
+    fn clear(&self, shape: &Shape) -> f64 {
+        let start = self.exit(shape);
+        let badges = || shape.badges.iter().flatten();
+        let Some(wall) = shape.wall.filter(|_| badges().next().is_some()) else {
+            return start;
+        };
+        let (mut clear, mut share) = (start, start);
+        while share < 1.0 {
+            let tip = self.at(share);
+            let across = (wall.x - tip.x).max(tip.x - wall.x - wall.w).max(0.0);
+            let down = (wall.y - tip.y).max(tip.y - wall.y - wall.h).max(0.0);
+            let from = self.start.toward(self.control, share);
+            let to = self.control.toward(self.end, share);
+            let speed = from.distance(to);
+            if across.hypot(down) > BADGE_REACH || speed == 0.0 {
+                break;
+            }
+            let along = Spot {
+                x: (to.x - from.x) / speed,
+                y: (to.y - from.y) / speed,
+            };
+            share += BADGE_STEP / (2.0 * speed);
+            if badges().any(|badge| badge.is_under(tip, along)) {
+                clear = share;
+            }
+        }
+        clear.min(1.0)
+    }
+
     fn back(&self, size: f64) -> f64 {
         let (mut near, mut far) = (0.0, 1.0);
         for _ in 0..HALVINGS {
@@ -220,12 +297,12 @@ pub struct Path {
 impl Path {
     pub fn new(from: &Shape, to: &Shape, bend: Option<Bend>) -> Self {
         let full = Curve::new(from.center, to.center, bend);
-        let (start, end) = (full.exit(from), 1.0 - full.reversed().exit(to));
-        let range = if start < end {
-            (start, end)
-        } else {
-            (0.0, 1.0)
-        };
+        let back = full.reversed();
+        let clear = (full.clear(from), 1.0 - back.clear(to));
+        let cut = (full.exit(from), 1.0 - back.exit(to));
+        let mut ranges = [clear, cut].into_iter();
+        let range = ranges.find(|(start, end)| start < end);
+        let range = range.unwrap_or((0.0, 1.0));
         let middle = if bend.is_some() {
             0.5
         } else {
@@ -289,6 +366,7 @@ mod tests {
                 w: 100.0 + 2.0 * gap,
                 h: 40.0 + 2.0 * gap,
             }),
+            badges: [None; 3],
         }
     }
 
@@ -312,6 +390,43 @@ mod tests {
         let [before, after] = path.hidden();
         near(before.start, spot(0.0, 0.0));
         near(after.end, spot(400.0, 0.0));
+    }
+
+    #[test]
+    fn a_line_stops_before_the_badge_of_its_card() {
+        let mut card = boxed(0.0, 0.0, 0.0);
+        let area = Area {
+            x: -60.0,
+            y: 6.0,
+            w: 38.0,
+            h: 24.0,
+        };
+        for tip in [
+            Tip::default(),
+            Tip {
+                length: 10.0,
+                width: 10.0,
+            },
+        ] {
+            let badge = Badge { area, tip };
+            let other = Badge {
+                area: Area { y: -200.0, ..area },
+                tip,
+            };
+            card.badges = [Some(other), Some(badge), None];
+            let down = Shape::point(spot(-164.0, 72.0));
+            let path = Path::new(&card, &down, None);
+            assert!(!badge.is_near(path.shown.start));
+            assert!(path.shown.start.distance(spot(-50.0, 22.0)) < 30.0);
+            near(path.shown.end, down.center);
+            let back = Path::new(&down, &card, None);
+            near(back.shown.end, path.shown.start);
+
+            let right = Shape::point(spot(400.0, 0.0));
+            near(Path::new(&card, &right, None).shown.start, spot(50.0, 0.0));
+            let close = Shape::point(spot(-55.0, 21.0));
+            assert!(Path::new(&card, &close, None).shown.start.x.is_finite());
+        }
     }
 
     #[test]

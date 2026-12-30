@@ -54,7 +54,10 @@ impl Canvas {
     }
 
     pub(super) fn check_links(&mut self, cx: &mut Context<Self>) {
-        let is_seen = |card: &&Placed| !card.is_hidden() && self.is_near(&card.drawn_area());
+        let is_seen = |card: &&Placed| {
+            let is_near = || !card.is_hidden() && self.is_near(&card.drawn_area());
+            self.is_in_open_tray(card) || is_near()
+        };
         let links = self.cards.iter().filter(is_seen);
         let links = links.filter_map(|card| Some((card.name.clone(), card.link.clone()?)));
         let new: Vec<_> = links
@@ -153,6 +156,8 @@ mod tests {
         let text = "URL=https://a.com/\nImage=https://a.com/i.png\n";
         fs::write(folder.join("Saved.link"), text).unwrap();
         fs::write(folder.join("Alone.link"), "URL=https://b.com/").unwrap();
+        let layout = r#"{ "cards": [{ "name": "Saved.link", "x": 0, "y": 0 }, { "name": "Alone.link", "x": 400, "y": 0 }] }"#;
+        fs::write(folder.join("board.json"), layout).unwrap();
         let saved = previews::picture_file(&root, &link).unwrap();
         fs::create_dir(saved.parent().unwrap()).unwrap();
         image::RgbImage::new(400, 100).save(&saved).unwrap();

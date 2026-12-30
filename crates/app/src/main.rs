@@ -1,13 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod board_picker;
 mod boards;
 mod canvas;
 mod colors;
+mod comment_panel;
 mod create;
 mod editor;
-mod format;
+mod format_bar;
 mod geometry;
+mod grid;
 mod history;
 mod icon_picker;
 mod icons;
@@ -20,11 +23,18 @@ mod picture;
 mod previews;
 mod recent;
 mod saver;
+mod search;
+mod side_panel;
 mod single;
 mod start;
+mod tag_menu;
+mod tag_panel;
+mod tags;
 mod theme;
 mod toolbar;
 mod trash;
+mod view_menu;
+mod viewed;
 mod viewer;
 mod watcher;
 mod windows;
@@ -61,6 +71,8 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::add_fonts(cx);
+            theme::init(theme::default_file(), cx);
+            editor::init(cx);
             windows::init(recent::default_file(), cx);
             cx.spawn(async move |cx| {
                 show(folder, cx).await;

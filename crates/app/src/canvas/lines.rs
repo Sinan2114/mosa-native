@@ -6,14 +6,16 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::comments::{column_bubble, column_padlock};
+use super::tags::column_badge;
 use super::{
     Action, BOARD_TILE, CARET_WIDTH, CLICK_DISTANCE, Canvas, Grabbed, LINE_HALF, Layer, Placed,
     Pressed, SELECTION_WIDTH, adds_to_selection,
 };
 use crate::geometry::{Area, Spot};
 use crate::history::Doomed;
-use crate::lines::{Curve, Path, Shape, Stroke, bend_through};
-use crate::theme::{Paper, palette};
+use crate::lines::{Badge, Curve, Path, Shape, Stroke, Tip, bend_through};
+use crate::theme::{KNOB, KNOB_INK, Paper, palette};
 use crate::toolbar::{CardTools, LineEdit, LineTools};
 
 const BOARD_PADDING: f64 = 4.0;
@@ -31,7 +33,6 @@ const GRIP: Pixels = px(8.);
 const GRIP_EDGE: Pixels = px(1.5);
 const HOLD: Duration = Duration::from_millis(500);
 const CORNER_DOT: Pixels = px(18.);
-const DOT_INK: u32 = 0x323b4a;
 const DOT_STEP: f64 = 6.0;
 const DOT: f64 = 2.0;
 const FIELD_SIZE: Size = Size::XSmall;
@@ -180,6 +181,13 @@ fn shown_label(line: &Line) -> Option<&String> {
     line.label.as_ref().filter(|_| !line.hides_label)
 }
 
+fn badge_at(corner: Spot, badge: Option<Area>, tip: Tip) -> Option<Badge> {
+    let Area { x, y, w, h } = badge?;
+    let (x, y) = (corner.x + x, corner.y + y);
+    let area = Area { x, y, w, h };
+    Some(Badge { area, tip })
+}
+
 impl Placed {
     fn face(&self) -> Area {
         let area = self.drawn_or_guessed_area();
@@ -194,8 +202,10 @@ impl Placed {
         }
     }
 
-    fn shape(&self) -> Shape {
+    fn shape(&self, tip: Tip) -> Shape {
         let area = self.drawn_or_guessed_area();
+        let badges = [self.tag_badge(), self.comment_bubble(), self.padlock()];
+        let badges = badges.map(|badge| badge_at(self.spot, badge, tip));
         let Area { x, y, w, h } = area;
         if self.look.is_none() || self.slot.is_some() {
             let center = Spot {
@@ -205,6 +215,7 @@ impl Placed {
             return Shape {
                 center,
                 wall: Some(area),
+                badges,
             };
         }
         let (left, top) = (x + (w - BOARD_TILE) / 2.0, y + BOARD_PADDING);
@@ -219,18 +230,19 @@ impl Placed {
                 w: BOARD_TILE + 2.0 * BOARD_GAP,
                 h: h - 2.0 * BOARD_PADDING + 2.0 * BOARD_GAP,
             }),
+            badges,
         }
     }
 }
 
 impl Canvas {
-    fn shape_of(&self, end: &End) -> Option<Shape> {
+    fn shape_of(&self, end: &End, tip: Tip) -> Option<Shape> {
         let card = |name: &str| {
             let card = &self.cards[self.index_of(name)?];
             (!card.is_hidden()).then_some(card)
         };
         Some(match end {
-            End::Card(name) => card(name)?.shape(),
+            End::Card(name) => card(name)?.shape(tip),
             End::Pin { card: name, x, y } => {
                 let area = card(name)?.drawn_or_guessed_area();
                 Shape::point(Spot {
@@ -239,11 +251,19 @@ impl Canvas {
                 })
             }
             End::Column(id) => {
-                let area = self.column_area(self.column(id)?);
+                let column = self.column(id)?;
+                let area = self.column_area(column);
                 let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+                let corner = Spot {
+                    x: area.x,
+                    y: area.y,
+                };
+                let tags = (!column.tags.is_empty()).then(|| column_badge(area.h, &column.tags));
+                let badges = [tags, column_bubble(column), column_padlock(column)];
                 Shape {
                     center: Spot { x, y },
                     wall: Some(area),
+                    badges: badges.map(|badge| badge_at(corner, badge, tip)),
                 }
             }
             End::ColumnPin { column, x, y } => {
@@ -258,7 +278,17 @@ impl Canvas {
     }
 
     fn path_of(&self, line: &Line) -> Option<Path> {
-        let (from, to) = (self.shape_of(&line.from)?, self.shape_of(&line.to)?);
+        let (width, head) = sizes(line.weight);
+        let tip = |has_arrow| {
+            let (length, width) = if has_arrow {
+                (head, head)
+            } else {
+                (0.0, width)
+            };
+            Tip { length, width }
+        };
+        let from = self.shape_of(&line.from, tip(line.arrow.has_start()))?;
+        let to = self.shape_of(&line.to, tip(line.arrow.has_end()))?;
         Some(Path::new(&from, &to, line.bend))
     }
 
@@ -266,6 +296,10 @@ impl Canvas {
         let paths = self.lines.iter().filter_map(|line| self.path_of(line));
         let curves = paths.map(|path| path.shown.area());
         curves.chain(self.label_areas.values().copied())
+    }
+
+    pub(super) fn line_area(&self, id: &str) -> Option<Area> {
+        Some(self.path_of(self.line(id)?)?.shown.area())
     }
 
     pub(super) fn shown_lines(&self) -> impl Iterator<Item = &Line> {
@@ -288,7 +322,7 @@ impl Canvas {
             .is_some_and(|path| path.shown.touches(area))
     }
 
-    fn line(&self, id: &str) -> Option<&Line> {
+    pub(super) fn line(&self, id: &str) -> Option<&Line> {
         self.lines.iter().find(|line| line.id == id)
     }
 
@@ -408,7 +442,7 @@ impl Canvas {
         cx.notify();
     }
 
-    fn chosen_lines(&self) -> impl Iterator<Item = &Line> {
+    pub(super) fn chosen_lines(&self) -> impl Iterator<Item = &Line> {
         let is_chosen = |line: &&Line| self.selected_lines.contains(&line.id);
         self.lines.iter().filter(is_chosen)
     }
@@ -426,8 +460,8 @@ impl Canvas {
                 shows_label: is_only.then(|| shown_label(first).is_some()),
                 is_dashed: first.is_dashed,
                 weight: first.weight,
-                is_locked: self.chosen_lines().all(|line| line.is_locked),
             }),
+            locks: self.locks(),
             ..Default::default()
         })
     }
@@ -452,7 +486,6 @@ impl Canvas {
             LineEdit::Label => line.hides_label = !line.hides_label,
             LineEdit::Dashed => line.is_dashed = !tools.is_dashed,
             LineEdit::Weight(weight) => line.weight = weight,
-            LineEdit::Lock => line.is_locked = !tools.is_locked,
         };
         self.change_selected_lines(change, window, cx);
     }
@@ -705,7 +738,8 @@ impl Canvas {
         });
         let moves = |card: &Placed| {
             let is_chosen = self.selected.contains(&card.name);
-            card.slot.is_none() && (is_chosen || joined.contains(&Some(&*card.name)))
+            let is_free = card.slot.is_none() && !card.place.is_locked;
+            is_free && (is_chosen || joined.contains(&Some(&*card.name)))
         };
         let cards = self.cards.iter().enumerate();
         let started_at = cards.filter(|(_, card)| moves(card));
@@ -713,6 +747,7 @@ impl Canvas {
             pressed: Pressed::Line(id),
             grabbed: Grabbed {
                 lifted: Default::default(),
+                is_from_tray: false,
                 spots: started_at.map(|(index, card)| (index, card.spot)).collect(),
                 columns: columns.cloned().collect(),
                 lines: self.loose_lines(),
@@ -1027,6 +1062,9 @@ impl Canvas {
         let (end, area) = match self.selected.iter().next() {
             Some(name) => {
                 let card = &self.cards[self.index_of(name)?];
+                if card.is_hidden() {
+                    return None;
+                }
                 (End::Card(name.clone()), card.face())
             }
             None => {
@@ -1049,7 +1087,7 @@ impl Canvas {
         let arrow = Icon::default()
             .path("icons/arrow-up-right.svg")
             .size(px(12.))
-            .text_color(rgb(DOT_INK));
+            .text_color(rgb(KNOB_INK));
         let dot = div()
             .flex()
             .flex_none()
@@ -1057,7 +1095,7 @@ impl Canvas {
             .justify_center()
             .size(if is_over { CORNER_DOT } else { GRIP })
             .rounded_full()
-            .bg(white())
+            .bg(KNOB)
             .shadow(vec![shadow])
             .children(is_over.then_some(arrow));
         Some(self.centered(corner, dot))
@@ -1070,9 +1108,9 @@ impl Canvas {
             let dot = div().flex_none().size(GRIP).rounded_full();
             let dot = if grip == Grip::Middle {
                 let shadow = BoxShadow::new(px(0.), px(0.), shade).blur_radius(px(2.));
-                dot.bg(white()).shadow(vec![shadow])
+                dot.bg(KNOB).shadow(vec![shadow])
             } else {
-                let edge = BoxShadow::new(px(0.), px(0.), white()).spread_radius(GRIP_EDGE);
+                let edge = BoxShadow::new(px(0.), px(0.), KNOB).spread_radius(GRIP_EDGE);
                 dot.bg(color).shadow(vec![edge])
             };
             self.centered(spot, dot)
@@ -1318,6 +1356,35 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn cards_land_on_the_dots_and_a_line_keeps_them_apart(cx: &mut TestAppContext) {
+        let layout = BOARD.replace(r#""A.md", "x": 0, "y": 0"#, r#""A.md", "x": 3, "y": 4"#);
+        let (dir, canvas, cx) = open(&layout, cx);
+        let spots = |cx: &mut VisualTestContext| {
+            check(&dir, &canvas, cx);
+            let cards = saved(&dir).cards;
+            [0, 1].map(|index: usize| cards[index].position.unwrap())
+        };
+        drag((300., 52.), (312., 90.), cx);
+        assert_eq!(spots(cx), [(13.0, 44.0), (410.0, 40.0)]);
+        drag((100., 400.), (117., 396.), cx);
+        let ends = saved(&dir).lines[1].ends().map(|end| end.clone());
+        assert_eq!(ends, [20.0, 220.0].map(|x| End::Loose { x, y: 400.0 }));
+        drag((40., 100.), (42., 104.), cx);
+        assert_eq!(spots(cx), [(20.0, 50.0), (410.0, 40.0)]);
+    }
+
+    #[gpui_kit::test]
+    fn a_line_does_not_move_a_locked_card(cx: &mut TestAppContext) {
+        let layout = BOARD.replace(r#""A.md", "x""#, r#""A.md", "locked": true, "x""#);
+        let (dir, canvas, cx) = open(&layout, cx);
+        drag((300., 52.), (310., 92.), cx);
+        check(&dir, &canvas, cx);
+        let cards = saved(&dir).cards;
+        let spots = [0, 1].map(|index: usize| cards[index].position.unwrap());
+        assert_eq!(spots, [(0.0, 0.0), (410.0, 40.0)]);
+    }
+
+    #[gpui_kit::test]
     fn a_line_follows_its_card_while_it_is_dragged(cx: &mut TestAppContext) {
         let (_dir, canvas, cx) = open(BOARD, cx);
         let start = |cx: &mut VisualTestContext| {
@@ -1520,7 +1587,7 @@ mod tests {
         cx.simulate_input("Hi");
         let mut theirs = saved(&dir);
         theirs.lines[0].is_dashed = true;
-        canvas.update_in(cx, |canvas, window, cx| canvas.refresh(theirs, window, cx));
+        canvas.update(cx, |canvas, cx| canvas.refresh(theirs, cx));
         let shown = canvas.read_with(cx, |canvas, _| {
             (canvas.lines[0].is_dashed, canvas.is_behind)
         });
@@ -1633,9 +1700,7 @@ mod tests {
             "{notice}"
         );
         let contents = saved(&dir);
-        canvas.update_in(cx, |canvas, window, cx| {
-            canvas.refresh(contents, window, cx)
-        });
+        canvas.update(cx, |canvas, cx| canvas.refresh(contents, cx));
         let off = canvas.read_with(cx, |canvas, _| canvas.lines[0].bend.unwrap().off);
         assert_eq!(off, 30.0);
     }

@@ -1,3 +1,4 @@
+use std::ops::Deref;
 use std::time::Duration;
 
 use gpui_kit::base::motion::{Easing, Transition, transition};
@@ -8,8 +9,11 @@ use gpui_kit::*;
 
 use board::Weight;
 
-use crate::icons::Glyph;
-use crate::theme::{LOGO, Palette, palette};
+use note::{Format, List};
+
+use crate::format_bar::{TextEdit, TextTools};
+use crate::icons::{Glyph, logo};
+use crate::theme::{Palette, TOOL_NONE, TOOL_PINK, TOOL_TEAL, palette};
 
 pub const WIDTH: Pixels = px(73.);
 const LIFT: f32 = 5.0;
@@ -22,16 +26,17 @@ const SLIDE_EASING: Easing = Easing::CubicBezier {
     y2: 1.0,
 };
 const STRIKE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 28" fill="none" stroke="#000" stroke-width="1.8"><path d="M6.5 21.5 25.5 6.5"/></svg>"##;
-const NO_COLOR: u32 = 0xc8161d;
 const ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 16"><path d="M8 0 0 8l8 8z"/></svg>"##;
 const BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8h-9M6 5.5 3.5 8 6 10.5"/></svg>"##;
 const NOTE_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"><path d="M5.75 5.75h20.5M5.75 10.75h20.5M5.75 15.75h18.1"/></svg>"##;
 
+const TODO_LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.8 7.8l1.5 1.5 3-3M5.8 15.4l1.5 1.5 3-3M14.75 8.15h11.3M14.75 15.75h11.3"/></svg>"##;
+const TABLE_GRID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000"><path d="M10.5 0v24M21.5 0v24M0 10.5h32M0 17.5h32"/></svg>"##;
+const COMMENT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18.25 9.25h-8a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2.25L15.75 24.5 19 22.25h3.25a2 2 0 0 0 2-2V16"/><path d="M12 13.75h8M12 17.25h6M24.5 6.75v5.5M21.75 9.5h5.5"/></svg>"##;
+const TAGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16.6 8.25h6.15a1 1 0 0 1 1 1v6.15a1.5 1.5 0 0 1-.44 1.06l-7 7a1.5 1.5 0 0 1-2.12 0l-5.65-5.65a1.5 1.5 0 0 1 0-2.12l7-7a1.5 1.5 0 0 1 1.06-.44z"/><path d="M19.75 12.25h.01" stroke-width="2.6"/></svg>"##;
 const UPLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 6.75h-7.3A1.75 1.75 0 0 0 8.75 8.5v15a1.75 1.75 0 0 0 1.75 1.75h11a1.75 1.75 0 0 0 1.75-1.75V12.2z"/><path d="M17.8 6.75v5.45h5.45"/></svg>"##;
 const CHAIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24" fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(8.44 4.44) scale(.63)" stroke-width="2.35"><path d="M11 14a5 5 0 0 1-.54-7.54l3-3a5 5 0 0 1 7.07 7.07l-.9.9"/><path d="M13 10a5 5 0 0 1 .54 7.54l-3 3a5 5 0 0 1-7.07-7.07l.9-.9"/></g></svg>"##;
 
-const TEAL: u32 = 0x318295;
-const PINK: u32 = 0xe15678;
 const SWATCHES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(2 1) rotate(-3.2)" d="M1 0h16a1 1 0 0 1 1 1v21a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1z"/><path transform="translate(12.2 8) rotate(4)" d="M1 0h16a1 1 0 0 1 1 1v21a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1z"/></svg>"##;
 const BACK_SWATCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(2 1) rotate(-3.2)" d="M0 1a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v15H0z"/></svg>"##;
 const BACK_NAME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(2 1) rotate(-3.2)" d="M0 16h18v6a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1z"/></svg>"##;
@@ -56,6 +61,16 @@ const THIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20
 const MEDIUM: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" stroke="#000"><path d="M2 10h16" stroke-width="2"/></svg>"##;
 const THICK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" stroke="#000"><path d="M2 10h16" stroke-width="4"/></svg>"##;
 
+const BOLD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 10.5h4a2.75 2.75 0 0 1 0 5.5h-4zM12.5 16h4.75a2.75 2.75 0 0 1 0 5.5H12.5z" stroke-width="2.3"/></svg>"##;
+const ITALIC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 10h5.5M12 22h5.5M17.3 10l-2.6 12" stroke-width="2.1"/></svg>"##;
+const STRIKETHROUGH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 16.25h16"/><path d="M19.5 12.2c-.5-1.5-1.9-2.2-3.6-2.2-2 0-3.5 1-3.5 2.7 0 1.2.7 2 1.8 2.5M12.3 19.5c.5 1.7 2 2.5 3.9 2.5 2.1 0 3.7-1 3.7-2.9 0-.6-.2-1.1-.5-1.5" stroke-width="1.9"/></svg>"##;
+const LIST: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.75 11.25h8.5M14.75 16h8.5M14.75 20.75h8.5"/><path d="M9.75 11.25h.01M9.75 16h.01M9.75 20.75h.01" stroke-width="2.8"/></svg>"##;
+const NUMBERED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.75 11.25h8.5M14.75 16h8.5M14.75 20.75h8.5"/><path d="M8.5 10.2 9.9 9.4v4M8.4 18.9c.3-.9 2.4-.8 2.4.4 0 .9-1.3 1.5-2.5 2.7h2.6" stroke-width="1.2"/></svg>"##;
+const TODO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.75 12l1.5 1.5 3-3.25M7.75 20l1.5 1.5 3-3.25M16.25 12h8M16.25 20h8"/></svg>"##;
+const INSERT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 9.25h16M8 13.75h8M8 18.25h8M8 22.75h16M22 13v6M19 16h6"/></svg>"##;
+const TEXT_LINK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(7 7) scale(.75)"><path d="M11 14a5 5 0 0 1-.54-7.54l3-3a5 5 0 0 1 7.07 7.07l-.9.9"/><path d="M13 10a5 5 0 0 1 .54 7.54l-3 3a5 5 0 0 1-7.07-7.07l.9-.9"/></g></svg>"##;
+const TEXT_STYLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="translate(-1.5 3.5)" d="M10 9.7V6h12v3.7h-1.2c-.3-1.5-.8-2.2-2-2.2h-1.2v8.2c0 .6.3.8 1.7.9V18h-6.6v-1.4c1.4-.1 1.7-.3 1.7-.9V7.5h-1.2c-1.2 0-1.7.7-2 2.2z"/></svg>"##;
+
 const CAN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M3.5 4h25l-2.2 24.2a2 2 0 0 1-2 1.8H7.7a2 2 0 0 1-2-1.8z"/></svg>"##;
 const CAN_SHADE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M3.4 6h25.2l-.2 2L4 10.4z"/></svg>"##;
 const CAN_LID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="2" y="3" width="28" height="4" rx="1"/></svg>"##;
@@ -64,6 +79,8 @@ const CAN_LID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 pub enum Kind {
     Note,
     Link,
+    Todo,
+    Table,
     Line,
     Board,
     Column,
@@ -72,12 +89,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    const FIRST: [Kind; 5] = [
+    const FIRST: [Kind; 7] = [
         Kind::Note,
         Kind::Link,
+        Kind::Todo,
         Kind::Line,
         Kind::Board,
         Kind::Column,
+        Kind::Table,
     ];
     const MORE: [Kind; 2] = [Kind::Swatch, Kind::Heading];
 
@@ -85,6 +104,8 @@ impl Kind {
         match self {
             Kind::Note => "Note",
             Kind::Link => "Link",
+            Kind::Todo => "To-do",
+            Kind::Table => "Table",
             Kind::Line => "Line",
             Kind::Board => "Board",
             Kind::Column => "Column",
@@ -130,7 +151,6 @@ pub enum LineEdit {
     Label,
     Dashed,
     Weight(Weight),
-    Lock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -140,13 +160,13 @@ pub struct LineTools {
     pub shows_label: Option<bool>,
     pub is_dashed: bool,
     pub weight: Weight,
-    pub is_locked: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardTools {
+    pub text: Option<TextTools>,
     pub line: Option<LineTools>,
-    pub locks_columns: Option<bool>,
+    pub locks: Option<bool>,
     pub takes_color: bool,
     pub convert: Option<Convert>,
     pub color: Option<u32>,
@@ -154,18 +174,27 @@ pub struct CardTools {
     pub has_only_images: bool,
     pub can_edit_image: bool,
     pub loops: Option<bool>,
+    pub takes_tags: bool,
+    pub takes_comment: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
     Color,
     Icon,
+    Tags,
+    Comment,
     CardMore,
     CreateMore,
     Weight,
+    TextStyle,
+    TextLink,
+    TextMore,
+    Insert,
 }
 
 pub struct Bar {
+    pub top: Pixels,
     pub cards: Option<CardTools>,
     pub last_cards: CardTools,
     pub hovered: Option<Kind>,
@@ -173,6 +202,30 @@ pub struct Bar {
 }
 
 impl Bar {
+    fn count(&self) -> (usize, usize, usize, f32) {
+        let Some(tools) = &self.cards else {
+            return (Kind::FIRST.len() + 2, 0, 1, 22.0);
+        };
+        let named = [
+            tools.takes_color,
+            tools.board_icon.is_some(),
+            tools.takes_tags,
+            tools.takes_comment,
+            tools.can_edit_image,
+            tools.can_edit_image,
+            tools.loops.is_some(),
+        ];
+        let named = named.into_iter().filter(|is_shown| *is_shown).count();
+        let line = tools
+            .line
+            .map_or(0, |line| 4 + usize::from(line.shows_label.is_some()));
+        let (text, rich) = tools
+            .text
+            .as_ref()
+            .map_or((0, 0), |text| (if text.is_in_table { 6 } else { 2 }, 7));
+        (1 + named + line + text, rich, 1, 25.0)
+    }
+
     fn popover(&mut self, menu: Menu) -> Option<Deferred> {
         let (_, content) = self.open.take_if(|(open, _)| *open == menu)?;
         Some(deferred(content))
@@ -188,15 +241,103 @@ pub enum ToolEvent {
     CreateMore,
     Color,
     Icon,
+    Tags,
+    Comment,
     CardMore,
     Convert(Convert),
     Line(LineEdit),
-    LockColumns,
+    Lock,
     Weight,
     EditImage,
     Caption,
+    Text(TextEdit),
+    TextStyle,
+    TextLink,
+    TextMore,
+    Insert,
+    PickBoard,
     Back,
     Trash,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fit {
+    Full,
+    Compact,
+    Bare,
+    Tight,
+}
+
+impl Fit {
+    fn new(room: Pixels, bar: &Bar) -> Self {
+        let (named, rich, small, rest) = bar.count();
+        let fits = |fit: &Self| {
+            let (above, below) = fit.padding();
+            let around = above + below + px(2.);
+            let icon = px(32.) * fit.scale();
+            let name = fit.name_size().map_or(px(0.), |size| size + px(6.));
+            let named = (around + icon + name) * named as f32;
+            let rich = (around + icon) * rich as f32;
+            let small = (around + icon / 2.) * small as f32;
+            named + rich + small + px(rest) + fit.top() + fit.bottom() <= room
+        };
+        let fits_all = [Self::Full, Self::Compact, Self::Bare]
+            .into_iter()
+            .find(fits);
+        fits_all.unwrap_or(Self::Tight)
+    }
+
+    fn scale(self) -> f32 {
+        match self {
+            Self::Full => 1.0,
+            Self::Compact | Self::Bare => 0.875,
+            Self::Tight => 0.75,
+        }
+    }
+
+    fn padding(self) -> (Pixels, Pixels) {
+        match self {
+            Self::Full => (px(9.), px(8.)),
+            Self::Compact => (px(6.), px(6.)),
+            Self::Bare => (px(4.), px(4.)),
+            Self::Tight => (px(2.), px(2.)),
+        }
+    }
+
+    fn name_size(self) -> Option<Pixels> {
+        match self {
+            Self::Full => Some(px(10.)),
+            Self::Compact => Some(px(9.)),
+            Self::Bare | Self::Tight => None,
+        }
+    }
+
+    fn top(self) -> Pixels {
+        px(if self == Self::Full { 10. } else { 6. })
+    }
+
+    fn bottom(self) -> Pixels {
+        px(if self == Self::Full { 20. } else { 8. })
+    }
+}
+
+struct Rail {
+    fit: Fit,
+    palette: Palette,
+}
+
+impl Rail {
+    fn px(&self, length: f32) -> Pixels {
+        px(length * self.fit.scale())
+    }
+}
+
+impl Deref for Rail {
+    type Target = Palette;
+
+    fn deref(&self) -> &Palette {
+        &self.palette
+    }
 }
 
 pub fn draw(
@@ -205,25 +346,28 @@ pub fn draw(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let colors = palette(cx);
+    let room = window.viewport_size().height - bar.top;
+    let rail = Rail {
+        fit: Fit::new(room, &bar),
+        palette: palette(cx),
+    };
     let slide = Transition::new(SLIDE_TIME).easing(SLIDE_EASING);
     let target = if bar.cards.is_some() { 1.0 } else { 0.0 };
     let slide = transition("slide", target, slide, window, cx);
-    let create = (slide < 1.0).then(|| {
-        create_tools(&mut bar, &colors, on_event.clone(), window, cx).left(-WIDTH * slide)
-    });
+    let create = (slide < 1.0)
+        .then(|| create_tools(&mut bar, &rail, on_event.clone(), window, cx).left(-WIDTH * slide));
     let cards = (slide > 0.0)
-        .then(|| card_tools(&mut bar, &colors, on_event.clone()).left(WIDTH * (1.0 - slide)));
+        .then(|| card_tools(&mut bar, &rail, on_event.clone()).left(WIDTH * (1.0 - slide)));
     div()
         .flex_none()
         .w(WIDTH)
         .h_full()
         .flex()
         .flex_col()
-        .pb(px(20.))
+        .pb(rail.fit.bottom())
         .border_r_1()
-        .border_color(colors.tool_rule)
-        .bg(colors.canvas)
+        .border_color(rail.tool_rule)
+        .bg(rail.canvas)
         .child(
             div()
                 .relative()
@@ -233,7 +377,7 @@ pub fn draw(
                 .children(cards),
         )
         .child(
-            button("Trash", &colors)
+            button("Trash", &rail)
                 .test_support()
                 .on_click(move |_, window, cx| on_event(ToolEvent::Trash, window, cx))
                 .child(
@@ -241,20 +385,21 @@ pub fn draw(
                         .flex()
                         .flex_col()
                         .items_center()
-                        .child(trash_icon(&colors))
-                        .child(name("Trash", &colors)),
+                        .child(trash_icon(&rail))
+                        .child(name("Trash", &rail)),
                 ),
         )
 }
 
 fn more_button(
     label: &'static str,
+    is_on: bool,
     popover: Option<Deferred>,
-    colors: &Palette,
+    rail: &Rail,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Div {
     let is_open = popover.is_some();
-    let more = button(label, colors)
+    let more = button(label, rail)
         .test_support()
         .aria_expanded(is_open)
         .when(!is_open, |more| {
@@ -264,39 +409,61 @@ fn more_button(
         .child(
             div().flex().justify_center().child(
                 div()
-                    .w(px(32.))
-                    .h(px(16.))
+                    .w(rail.px(32.))
+                    .h(rail.px(16.))
                     .rounded(px(4.))
-                    .bg(tile_color(is_open, colors))
-                    .child(svg().data(MORE).size_full().text_color(colors.text)),
+                    .bg(tile_color(is_open || is_on, rail))
+                    .child(svg().data(MORE).size_full().text_color(rail.text)),
             ),
         );
     div().relative().child(more).children(popover)
 }
 
-fn tile_color(is_open: bool, colors: &Palette) -> Hsla {
+fn tile_color(is_open: bool, rail: &Rail) -> Hsla {
     if is_open {
-        colors.tool_tile_open
+        rail.tool_tile_open
     } else {
-        colors.tool_tile
+        rail.tool_tile
     }
 }
 
 pub fn card_menu(
     tools: &CardTools,
-    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + 'static,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> Option<Stateful<Div>> {
-    let convert = |convert: Convert| (convert.label(), convert.icon());
-    let lines_lock = tools.line.map(|line| line.is_locked);
-    let (label, icon) = match lines_lock.or(tools.locks_columns) {
-        Some(true) => ("Unlock Position", "icons/lock-open.svg"),
-        Some(false) => ("Lock Position", "icons/lock.svg"),
-        None => convert(tools.convert?),
+    let (label, icon) = if tools.locks? {
+        ("Unlock Position", "icons/lock-open.svg")
+    } else {
+        ("Lock Position", "icons/lock.svg")
     };
-    let convert = tools.convert;
+    let convert = tools.convert.map(|convert| {
+        let on_event = on_event.clone();
+        let click = move |window: &mut Window, cx: &mut App| {
+            on_event(ToolEvent::Convert(convert), window, cx);
+        };
+        menu_item(convert.label(), convert.icon(), click, cx)
+    });
+    let click = move |window: &mut Window, cx: &mut App| on_event(ToolEvent::Lock, window, cx);
+    let menu = div()
+        .id("card-menu")
+        .role(Role::Menu)
+        .aria_label("More options")
+        .min_w(px(224.))
+        .p(px(8.))
+        .children(convert)
+        .child(menu_item(label, icon, click, cx));
+    Some(menu)
+}
+
+fn menu_item(
+    label: &'static str,
+    icon: &'static str,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
     let (hover, focus) = (cx.theme().accent, palette(cx).focus);
-    let item = div()
+    div()
         .id(label)
         .role(Role::MenuItem)
         .aria_label(label)
@@ -315,14 +482,7 @@ pub fn card_menu(
         .cursor_pointer()
         .text_size(px(14.))
         .line_height(px(20.))
-        .on_click(move |_, window, cx| {
-            let lock = match lines_lock {
-                Some(_) => ToolEvent::Line(LineEdit::Lock),
-                None => ToolEvent::LockColumns,
-            };
-            let event = convert.map_or(lock, ToolEvent::Convert);
-            on_event(event, window, cx);
-        })
+        .on_click(move |_, window, cx| on_click(window, cx))
         .child(
             Icon::default()
                 .path(icon)
@@ -330,14 +490,8 @@ pub fn card_menu(
                 .text_color(cx.theme().muted_foreground),
         )
         .child(label)
-        .test_support();
-    let menu = div()
-        .id("card-menu")
-        .role(Role::Menu)
-        .aria_label("More options")
-        .min_w(px(224.))
-        .p(px(8.));
-    Some(menu.child(item))
+        .test_support()
+        .into_any_element()
 }
 
 pub fn weight_menu(
@@ -417,31 +571,25 @@ pub fn popover(has_arrow: bool, cx: &App) -> Div {
 
 fn create_tools(
     bar: &mut Bar,
-    colors: &Palette,
+    rail: &Rail,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let tools = kinds(
-        Kind::FIRST,
-        bar.hovered,
-        colors,
-        on_event.clone(),
-        window,
-        cx,
-    );
+    let tools = kinds(Kind::FIRST, bar.hovered, rail, on_event.clone(), window, cx);
     let more = on_event.clone();
     let more = more_button(
         "More",
+        false,
         bar.popover(Menu::CreateMore),
-        colors,
+        rail,
         move |window, cx| more(ToolEvent::CreateMore, window, cx),
     );
     div()
         .absolute()
         .top_0()
         .w_full()
-        .pt(px(10.))
+        .pt(rail.fit.top())
         .children(tools)
         .child(more)
         .child(
@@ -450,10 +598,10 @@ fn create_tools(
                 .mt(px(11.))
                 .mb(px(10.))
                 .border_t_1()
-                .border_color(colors.tool_rule),
+                .border_color(rail.tool_rule),
         )
         .child(
-            button("Upload", colors)
+            button("Upload", rail)
                 .test_support()
                 .tooltip(|window, cx| {
                     let text = "Upload a file (you can also drag it from your computer)";
@@ -465,8 +613,8 @@ fn create_tools(
                         .flex()
                         .flex_col()
                         .items_center()
-                        .child(tile(UPLOAD, colors))
-                        .child(name("Upload", colors)),
+                        .child(tile(UPLOAD, rail))
+                        .child(name("Upload", rail)),
                 ),
         )
 }
@@ -474,7 +622,7 @@ fn create_tools(
 fn kinds<const COUNT: usize>(
     kinds: [Kind; COUNT],
     hovered: Option<Kind>,
-    colors: &Palette,
+    rail: &Rail,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -483,7 +631,7 @@ fn kinds<const COUNT: usize>(
         let target = if hovered == Some(kind) { 1.0 } else { 0.0 };
         let id = SharedString::from(format!("lift-{}", kind.label()));
         let lift = transition(id, target, Transition::new(LIFT_TIME), window, cx);
-        draw_tool(kind, lift, colors, on_event.clone())
+        draw_tool(kind, lift, rail, on_event.clone())
     })
 }
 
@@ -493,8 +641,11 @@ pub fn create_menu(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let colors = palette(cx);
-    let tools = kinds(Kind::MORE, hovered, &colors, on_event, window, cx);
+    let rail = Rail {
+        fit: Fit::Full,
+        palette: palette(cx),
+    };
+    let tools = kinds(Kind::MORE, hovered, &rail, on_event, window, cx);
     div()
         .flex()
         .px(px(8.))
@@ -505,14 +656,14 @@ pub fn create_menu(
 
 fn card_tools(
     bar: &mut Bar,
-    colors: &Palette,
+    rail: &Rail,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
     let tools = bar.cards.as_ref().unwrap_or(&bar.last_cards).clone();
     let color = on_event.clone();
     let popover = bar.popover(Menu::Color);
     let is_open = popover.is_some();
-    let color = button("Color", colors)
+    let color = button("Color", rail)
         .test_support()
         .aria_expanded(is_open)
         .when(!is_open, |color| {
@@ -524,14 +675,14 @@ fn card_tools(
                 .flex()
                 .flex_col()
                 .items_center()
-                .child(color_icon(&tools, is_open, colors))
-                .child(name("Color", colors)),
+                .child(color_icon(&tools, is_open, rail))
+                .child(name("Color", rail)),
         );
     let icon = tools.board_icon.as_ref().map(|glyph| {
         let popover = bar.popover(Menu::Icon);
         let is_open = popover.is_some();
         let icon = on_event.clone();
-        let button = button("Icon", colors)
+        let button = button("Icon", rail)
             .test_support()
             .aria_expanded(is_open)
             .when(!is_open, |button| {
@@ -548,18 +699,36 @@ fn card_tools(
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(32.))
+                            .size(rail.px(32.))
                             .rounded(px(4.))
-                            .bg(tile_color(is_open, colors))
-                            .child(glyph.draw(px(20.), colors.text)),
+                            .bg(tile_color(is_open, rail))
+                            .child(glyph.draw(px(20.), rail.text)),
                     )
-                    .child(name("Icon", colors)),
+                    .child(name("Icon", rail)),
             );
         div().relative().child(button).children(popover)
     });
+    let tags = tools.takes_tags.then(|| {
+        let (popover, on_event) = (bar.popover(Menu::Tags), on_event.clone());
+        menu_tool("Tags", ink(TAGS, rail), popover, rail, move |window, cx| {
+            on_event(ToolEvent::Tags, window, cx);
+        })
+    });
+    let comment = tools.takes_comment.then(|| {
+        let (popover, on_event) = (bar.popover(Menu::Comment), on_event.clone());
+        menu_tool(
+            "Comment",
+            ink(COMMENT, rail),
+            popover,
+            rail,
+            move |window, cx| {
+                on_event(ToolEvent::Comment, window, cx);
+            },
+        )
+    });
     let more = on_event.clone();
     let edit = on_event.clone();
-    let edit = button("Edit", colors)
+    let edit = button("Edit", rail)
         .test_support()
         .tooltip(|window, cx| Tooltip::new("Edit").build(window, cx))
         .on_click(move |_, window, cx| edit(ToolEvent::EditImage, window, cx))
@@ -568,11 +737,11 @@ fn card_tools(
                 .flex()
                 .flex_col()
                 .items_center()
-                .child(tile(EDIT, colors))
-                .child(name("Edit", colors)),
+                .child(tile(EDIT, rail))
+                .child(name("Edit", rail)),
         );
     let caption = on_event.clone();
-    let caption = button("Caption", colors)
+    let caption = button("Caption", rail)
         .test_support()
         .tooltip(|window, cx| Tooltip::new("Caption").build(window, cx))
         .on_click(move |_, window, cx| caption(ToolEvent::Caption, window, cx))
@@ -581,32 +750,33 @@ fn card_tools(
                 .flex()
                 .flex_col()
                 .items_center()
-                .child(caption_icon(colors))
-                .child(name("Caption", colors)),
+                .child(caption_icon(rail))
+                .child(name("Caption", rail)),
         );
+    let text_tools = tools.text.as_ref();
+    let text_tools = text_tools.map(|text| format_tools(text, bar, rail, on_event.clone()));
     let line = tools
         .line
-        .map(|line| line_tools(line, bar, colors, on_event.clone()));
+        .map(|line| line_tools(line, bar, rail, on_event.clone()));
     let repeat = tools.loops.map(|is_on| {
         let on_event = on_event.clone();
         let icon = Icon::default()
             .path("icons/repeat.svg")
             .size(px(20.))
-            .text_color(colors.text);
+            .text_color(rail.text);
         let icon = div()
             .flex()
             .items_center()
             .justify_center()
-            .size(px(32.))
+            .size(rail.px(32.))
             .rounded(px(4.))
-            .bg(colors.tool_tile)
+            .bg(rail.tool_tile)
             .child(icon);
-        toggle_tool("Loop", icon, is_on, colors, move |window, cx| {
+        toggle_tool("Loop", icon, is_on, rail, move |window, cx| {
             on_event(ToolEvent::Loop, window, cx);
         })
     });
-    let has_more = tools.convert.is_some() || tools.line.is_some() || tools.locks_columns.is_some();
-    let (focus, text) = (colors.focus, colors.text);
+    let (focus, text) = (rail.focus, rail.text);
     div()
         .absolute()
         .top_0()
@@ -623,9 +793,9 @@ fn card_tools(
                 .items_center()
                 .justify_center()
                 .h(px(25.))
-                .mb(px(10.))
+                .mb(rail.fit.top())
                 .border_b_1()
-                .border_color(colors.tool_rule)
+                .border_color(rail.tool_rule)
                 .focus_visible(move |button| button.border_color(focus))
                 .cursor_pointer()
                 .tooltip(|window, cx| Tooltip::new("Back").build(window, cx))
@@ -634,7 +804,7 @@ fn card_tools(
                     svg()
                         .data(BACK)
                         .size(px(16.))
-                        .text_color(colors.muted)
+                        .text_color(rail.muted)
                         .group_hover("back", move |icon| icon.text_color(text)),
                 ),
         )
@@ -644,23 +814,57 @@ fn card_tools(
                 .then(|| div().relative().child(color).children(popover)),
         )
         .children(icon)
+        .children(tags)
+        .children(comment)
         .children(tools.can_edit_image.then_some(edit))
         .children(tools.can_edit_image.then_some(caption))
         .children(repeat)
         .children(line.into_iter().flatten())
-        .children(has_more.then(|| {
+        .children(text_tools.into_iter().flatten())
+        .children(tools.locks.map(|_| {
             let popover = bar.popover(Menu::CardMore);
-            more_button("More options", popover, colors, move |window, cx| {
+            more_button("More options", false, popover, rail, move |window, cx| {
                 more(ToolEvent::CardMore, window, cx);
             })
         }))
+}
+
+fn menu_tool(
+    label: &'static str,
+    drawing: impl IntoElement,
+    popover: Option<Deferred>,
+    rail: &Rail,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let is_open = popover.is_some();
+    let icon = div()
+        .size(rail.px(32.))
+        .rounded(px(4.))
+        .bg(tile_color(is_open, rail))
+        .child(drawing);
+    let button = button(label, rail)
+        .test_support()
+        .aria_expanded(is_open)
+        .when(!is_open, |button| {
+            button.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        })
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(icon)
+                .child(name(label, rail)),
+        );
+    div().relative().child(button).children(popover)
 }
 
 fn toggle_tool(
     label: &'static str,
     icon: impl IntoElement,
     is_on: bool,
-    colors: &Palette,
+    rail: &Rail,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Div {
     let ring = div()
@@ -668,8 +872,8 @@ fn toggle_tool(
         .inset_0()
         .rounded(px(4.))
         .border_2()
-        .border_color(colors.text);
-    let tool = button(label, colors)
+        .border_color(rail.text);
+    let tool = button(label, rail)
         .test_support()
         .aria_toggled(Toggled::from(is_on))
         .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
@@ -680,7 +884,7 @@ fn toggle_tool(
                 .flex_col()
                 .items_center()
                 .child(div().relative().child(icon).children(is_on.then_some(ring)))
-                .child(name(label, colors)),
+                .child(name(label, rail)),
         );
     div().child(tool)
 }
@@ -688,21 +892,21 @@ fn toggle_tool(
 fn line_tools(
     line: LineTools,
     bar: &mut Bar,
-    colors: &Palette,
+    rail: &Rail,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> Vec<Div> {
-    let text = colors.text;
+    let text = rail.text;
     let toggle = |label: &'static str, icon, is_on: bool, edit| {
         let on_event = on_event.clone();
         let on_click = move |window: &mut Window, cx: &mut App| {
             on_event(ToolEvent::Line(edit), window, cx);
         };
-        toggle_tool(label, tile(icon, colors), is_on, colors, on_click)
+        toggle_tool(label, tile(icon, rail), is_on, rail, on_click)
     };
     let popover = bar.popover(Menu::Weight);
     let is_open = popover.is_some();
     let open = on_event.clone();
-    let weight = button("Weight", colors)
+    let weight = button("Weight", rail)
         .test_support()
         .aria_expanded(is_open)
         .when(!is_open, |weight| {
@@ -716,12 +920,12 @@ fn line_tools(
                 .items_center()
                 .child(
                     div()
-                        .size(px(32.))
+                        .size(rail.px(32.))
                         .rounded(px(4.))
-                        .bg(tile_color(is_open, colors))
+                        .bg(tile_color(is_open, rail))
                         .child(svg().data(WEIGHT).size_full().text_color(text)),
                 )
-                .child(name("Weight", colors)),
+                .child(name("Weight", rail)),
         );
     let label = line.shows_label;
     [
@@ -736,24 +940,178 @@ fn line_tools(
     .collect()
 }
 
+fn rich_tool(
+    label: &'static str,
+    icon: &'static [u8],
+    is_on: bool,
+    popover: Option<Deferred>,
+    rail: &Rail,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let is_open = popover.is_some();
+    let (color, back) = match (is_on, is_open) {
+        (true, _) => (rail.canvas, rail.text),
+        (false, true) => (rail.text, rail.tool_tile_open),
+        (false, false) => (rail.text, transparent_black()),
+    };
+    let icon = svg().data(icon).size(rail.px(32.)).text_color(color);
+    let tool = button(label, rail)
+        .test_support()
+        .aria_toggled(Toggled::from(is_on))
+        .when(!is_open, |tool| {
+            tool.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        })
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .flex()
+        .justify_center()
+        .child(div().rounded(px(4.)).bg(back).child(icon));
+    div().relative().child(tool).children(popover)
+}
+
+fn format_tools(
+    text: &TextTools,
+    bar: &mut Bar,
+    rail: &Rail,
+    on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
+) -> Vec<AnyElement> {
+    let send = |event: fn() -> ToolEvent| {
+        let on_event = on_event.clone();
+        move |window: &mut Window, cx: &mut App| on_event(event(), window, cx)
+    };
+    let toggle = |label: &'static str, icon: &'static [u8], is_on: bool, edit| {
+        let on_event = on_event.clone();
+        let on_click = move |window: &mut Window, cx: &mut App| {
+            on_event(ToolEvent::Text(edit), window, cx);
+        };
+        rich_tool(label, icon, is_on, None, rail, on_click).into_any_element()
+    };
+    let list = |label, icon, list| {
+        let is_on = text.list == Some(list);
+        toggle(label, icon, is_on, TextEdit::List(list))
+    };
+    let format = |label, icon, is_on, format| toggle(label, icon, is_on, TextEdit::Format(format));
+    let style = bar.popover(Menu::TextStyle);
+    let style = menu_tool(
+        "Text style",
+        style_icon(rail),
+        style,
+        rail,
+        send(|| ToolEvent::TextStyle),
+    );
+    let insert = bar.popover(Menu::Insert);
+    let insert = menu_tool(
+        "Insert",
+        ink(INSERT, rail),
+        insert,
+        rail,
+        send(|| ToolEvent::Insert),
+    );
+    let link = rich_tool(
+        "Link",
+        TEXT_LINK,
+        text.link.is_some(),
+        bar.popover(Menu::TextLink),
+        rail,
+        send(|| ToolEvent::TextLink),
+    );
+    let more = bar.popover(Menu::TextMore);
+    let table = [
+        ("Row", "icons/between-horizontal-end.svg", TextEdit::AddRow),
+        (
+            "Column",
+            "icons/between-vertical-end.svg",
+            TextEdit::AddColumn,
+        ),
+        (
+            "Delete row",
+            "icons/table-rows-split.svg",
+            TextEdit::DeleteRow,
+        ),
+        (
+            "Delete column",
+            "icons/table-columns-split.svg",
+            TextEdit::DeleteColumn,
+        ),
+    ];
+    let table = table.map(|(label, icon, edit)| {
+        let on_event = on_event.clone();
+        let icon = Icon::default()
+            .path(icon)
+            .size(rail.px(20.))
+            .text_color(rail.text);
+        button(label, rail)
+            .test_support()
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .on_click(move |_, window, cx| on_event(ToolEvent::Text(edit), window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(rail.px(32.))
+                            .rounded(px(4.))
+                            .bg(rail.tool_tile)
+                            .child(icon),
+                    )
+                    .child(name(label, rail)),
+            )
+            .into_any_element()
+    });
+    let table = table.into_iter().filter(|_| text.is_in_table);
+    let tools = [
+        style.into_any_element(),
+        insert.into_any_element(),
+        format("Bold", BOLD, text.is_bold, Format::Bold),
+        format("Italic", ITALIC, text.is_italic, Format::Italic),
+        format(
+            "Strikethrough",
+            STRIKETHROUGH,
+            text.is_strike,
+            Format::Strike,
+        ),
+        list("List", LIST, List::Bullet),
+        list("Numbered", NUMBERED, List::Number),
+        list("To-do", TODO, List::Task),
+        link.into_any_element(),
+        more_button(
+            "More options",
+            text.is_code,
+            more,
+            rail,
+            send(|| ToolEvent::TextMore),
+        )
+        .into_any_element(),
+    ];
+    tools.into_iter().chain(table).collect()
+}
+
 fn draw_tool(
     kind: Kind,
     lift: f32,
-    colors: &Palette,
+    rail: &Rail,
     on_event: impl Fn(ToolEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
     let (hover, press, create) = (on_event.clone(), on_event.clone(), on_event);
     let icon = match kind {
-        Kind::Note => paper_icon(NOTE_LINES, lift, colors).into_any_element(),
-        Kind::Link => paper_icon(CHAIN, lift, colors).into_any_element(),
-        Kind::Line => line_icon(colors).into_any_element(),
-        Kind::Board => board_icon(lift, colors).into_any_element(),
-        Kind::Column => column_icon(lift, colors).into_any_element(),
-        Kind::Swatch => swatch_icon(lift, colors).into_any_element(),
-        Kind::Heading => heading_icon(colors).into_any_element(),
+        Kind::Note => paper_icon(NOTE_LINES, lift, rail).into_any_element(),
+        Kind::Link => paper_icon(CHAIN, lift, rail).into_any_element(),
+        Kind::Todo => paper_icon(TODO_LINES, lift, rail).into_any_element(),
+        Kind::Table => table_icon(lift, rail).into_any_element(),
+        Kind::Line => line_icon(rail).into_any_element(),
+        Kind::Board => logo(32.0 * rail.fit.scale())
+            .shadow(shadows(lift, rail))
+            .into_any_element(),
+        Kind::Column => column_icon(lift, rail).into_any_element(),
+        Kind::Swatch => swatch_icon(lift, rail).into_any_element(),
+        Kind::Heading => heading_icon(rail).into_any_element(),
     };
     let label = kind.label();
-    button(label, colors)
+    button(label, rail)
         .test_support()
         .tooltip(move |window, cx| {
             Tooltip::new(format!("Click or drag to add: {label}")).build(window, cx)
@@ -775,21 +1133,21 @@ fn draw_tool(
                 .flex_col()
                 .items_center()
                 .child(icon)
-                .child(name(label, colors)),
+                .child(name(label, rail)),
         )
         .into_any_element()
 }
 
-fn button(label: &'static str, colors: &Palette) -> Stateful<Div> {
-    let focus = colors.focus;
+fn button(label: &'static str, rail: &Rail) -> Stateful<Div> {
+    let focus = rail.focus;
     div()
         .id(label)
         .role(Role::Button)
         .aria_label(label)
         .tab_index(0)
         .w_full()
-        .pt(px(9.))
-        .pb(px(8.))
+        .pt(rail.fit.padding().0)
+        .pb(rail.fit.padding().1)
         .rounded(px(4.))
         .border_1()
         .border_color(transparent_black())
@@ -797,171 +1155,201 @@ fn button(label: &'static str, colors: &Palette) -> Stateful<Div> {
         .cursor_pointer()
 }
 
-fn name(label: &'static str, colors: &Palette) -> impl IntoElement + use<> {
+fn name(label: &'static str, rail: &Rail) -> impl IntoElement + use<> {
+    let size = rail.fit.name_size();
     div()
+        .when(size.is_none(), |name| name.hidden())
         .mt(px(6.))
-        .text_size(px(10.))
-        .line_height(px(10.))
-        .text_color(colors.tool_name)
+        .text_size(size.unwrap_or_default())
+        .line_height(size.unwrap_or_default())
+        .text_color(rail.tool_name)
         .child(label)
 }
 
-fn shadows(lift: f32, colors: &Palette) -> Vec<BoxShadow> {
+fn shadows(lift: f32, rail: &Rail) -> Vec<BoxShadow> {
     vec![
-        BoxShadow::new(px(0.), px(1.), colors.tool_shadow).blur_radius(px(2.)),
-        BoxShadow::new(px(-3.), px(2.), colors.tool_lift.opacity(lift)).blur_radius(px(8.)),
+        BoxShadow::new(px(0.), px(1.), rail.tool_shadow).blur_radius(px(2.)),
+        BoxShadow::new(px(-3.), px(2.), rail.tool_lift.opacity(lift)).blur_radius(px(8.)),
     ]
 }
 
-fn paper_icon(marks: &'static [u8], lift: f32, colors: &Palette) -> impl IntoElement + use<> {
+fn paper_icon(marks: &'static [u8], lift: f32, rail: &Rail) -> impl IntoElement + use<> {
     div()
-        .my(px(2.))
-        .w(px(32.))
-        .h(px(24.))
-        .rounded(px(2.))
-        .bg(colors.tool_paper)
-        .shadow(shadows(lift, colors))
-        .child(svg().data(marks).size_full().text_color(colors.tool_mark))
+        .my(rail.px(2.))
+        .w(rail.px(32.))
+        .h(rail.px(24.))
+        .rounded(rail.px(2.))
+        .bg(rail.tool_paper)
+        .shadow(shadows(lift, rail))
+        .child(svg().data(marks).size_full().text_color(rail.tool_mark))
 }
 
-fn line_icon(colors: &Palette) -> impl IntoElement + use<> {
-    div()
-        .w(px(32.))
-        .h(px(28.))
-        .child(svg().data(LINE).size_full().text_color(colors.line))
-}
-
-fn board_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
-    let square = |x: f32, y: f32, radius: f32, opacity: f32| {
-        div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .size(px(7.))
-            .rounded(px(radius))
-            .bg(white().opacity(opacity))
-    };
+fn table_icon(lift: f32, rail: &Rail) -> impl IntoElement + use<> {
+    let head = div()
+        .absolute()
+        .top_0()
+        .w_full()
+        .h(rail.px(5.))
+        .rounded_t(px(2.))
+        .bg(rail.tool_head);
+    let grid = svg().data(TABLE_GRID).absolute().inset_0().size_full();
     div()
         .relative()
-        .size(px(32.))
-        .rounded(px(8.))
-        .bg(rgb(LOGO))
-        .shadow(shadows(lift, colors))
-        .child(square(8., 8., 2., 1.))
-        .child(square(17., 8., 3.5, 0.25))
-        .child(square(8., 17., 2., 0.75))
-        .child(square(17., 17., 2., 0.5))
+        .my(rail.px(2.))
+        .w(rail.px(32.))
+        .h(rail.px(24.))
+        .rounded(px(2.))
+        .bg(rail.tool_paper)
+        .shadow(shadows(lift, rail))
+        .child(head)
+        .child(grid.text_color(rail.tool_grid))
 }
 
-fn column_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
+fn line_icon(rail: &Rail) -> impl IntoElement + use<> {
+    div()
+        .w(rail.px(32.))
+        .h(rail.px(28.))
+        .child(svg().data(LINE).size_full().text_color(rail.line))
+}
+
+fn column_icon(lift: f32, rail: &Rail) -> impl IntoElement + use<> {
     let strip = |top: f32, height: f32| {
         div()
             .absolute()
-            .left(px(3.))
-            .top(px(top))
-            .w(px(26.))
-            .h(px(height))
-            .bg(colors.tool_strip)
+            .left(rail.px(3.))
+            .top(rail.px(top))
+            .w(rail.px(26.))
+            .h(rail.px(height))
+            .bg(rail.tool_strip)
     };
     div()
         .relative()
-        .size(px(32.))
-        .rounded(px(2.))
-        .bg(colors.tool_paper)
-        .shadow(shadows(lift, colors))
+        .size(rail.px(32.))
+        .rounded(rail.px(2.))
+        .bg(rail.tool_paper)
+        .shadow(shadows(lift, rail))
         .child(
             div()
                 .absolute()
-                .left(px(7.))
-                .top(px(4.))
-                .w(px(18.))
-                .h(px(1.5))
-                .rounded(px(0.75))
-                .bg(colors.text),
+                .left(rail.px(7.))
+                .top(rail.px(4.))
+                .w(rail.px(18.))
+                .h(rail.px(1.5))
+                .rounded(rail.px(0.75))
+                .bg(rail.text),
         )
         .child(strip(9., 9.5))
         .child(strip(19.5, 9.5))
 }
 
-fn swatch_icon(lift: f32, colors: &Palette) -> impl IntoElement + use<> {
+fn swatch_icon(lift: f32, rail: &Rail) -> impl IntoElement + use<> {
     let layer = |data, color: Hsla| {
         let layer = svg().data(data).absolute().inset_0().size_full();
         layer.text_color(color)
     };
-    let shade = colors.tool_shadow.blend(colors.tool_lift.opacity(lift));
+    let shade = rail.tool_shadow.blend(rail.tool_lift.opacity(lift));
     div()
         .relative()
-        .size(px(32.))
-        .child(layer(SWATCHES, shade).top(px(1.)))
-        .child(layer(BACK_SWATCH, rgb(TEAL).into()))
-        .child(layer(BACK_NAME, colors.tool_paper))
-        .child(layer(FRONT_SWATCH, rgb(PINK).into()))
-        .child(layer(FRONT_NAME, colors.tool_paper))
+        .size(rail.px(32.))
+        .child(layer(SWATCHES, shade).top(rail.px(1.)))
+        .child(layer(BACK_SWATCH, rgb(TOOL_TEAL).into()))
+        .child(layer(BACK_NAME, rail.tool_paper))
+        .child(layer(FRONT_SWATCH, rgb(TOOL_PINK).into()))
+        .child(layer(FRONT_NAME, rail.tool_paper))
 }
 
-fn heading_icon(colors: &Palette) -> impl IntoElement + use<> {
+fn heading_icon(rail: &Rail) -> impl IntoElement + use<> {
     let layer = |data, color: Hsla| {
         let layer = svg().data(data).absolute().inset_0().size_full();
         layer.text_color(color)
     };
     div()
         .relative()
-        .my(px(4.))
-        .w(px(32.))
-        .h(px(24.))
-        .child(layer(DASHES, colors.subtle))
-        .child(layer(LETTER, colors.tool_mark))
+        .my(rail.px(4.))
+        .w(rail.px(32.))
+        .h(rail.px(24.))
+        .child(layer(DASHES, rail.subtle))
+        .child(layer(LETTER, rail.tool_mark))
 }
 
-fn tile(icon: &'static [u8], colors: &Palette) -> impl IntoElement + use<> {
+fn ink(icon: &'static [u8], rail: &Rail) -> Svg {
+    svg().data(icon).size_full().text_color(rail.text)
+}
+
+fn tile(icon: &'static [u8], rail: &Rail) -> impl IntoElement + use<> {
     div()
-        .size(px(32.))
-        .rounded(px(4.))
-        .bg(colors.tool_tile)
-        .child(svg().data(icon).size_full().text_color(colors.text))
+        .size(rail.px(32.))
+        .rounded(rail.px(4.))
+        .bg(rail.tool_tile)
+        .child(ink(icon, rail))
 }
 
-fn caption_icon(colors: &Palette) -> impl IntoElement + use<> {
+fn caption_icon(rail: &Rail) -> impl IntoElement + use<> {
     let edge = div()
         .absolute()
-        .top(px(CAPTION_EDGE))
+        .top(rail.px(CAPTION_EDGE))
         .w_full()
-        .h(px(1.))
-        .bg(colors.canvas.opacity(0.5));
-    div().relative().child(tile(CAPTION, colors)).child(edge)
+        .h(rail.px(1.))
+        .bg(rail.canvas.opacity(0.5));
+    div().relative().child(tile(CAPTION, rail)).child(edge)
 }
 
-fn color_icon(tools: &CardTools, is_open: bool, colors: &Palette) -> impl IntoElement + use<> {
+fn style_icon(rail: &Rail) -> impl IntoElement + use<> {
+    let part = |color| div().size(rail.px(4.)).bg(rgb(color));
+    let round = rail.px(4.);
+    let wheel = div()
+        .absolute()
+        .right(rail.px(5.75))
+        .bottom(rail.px(5.75))
+        .flex()
+        .flex_wrap()
+        .size(rail.px(8.))
+        .child(part(0xff6396).rounded_tl(round))
+        .child(part(0xffb44f).rounded_tr(round))
+        .child(part(0x7e95fe).rounded_bl(round))
+        .child(part(0x6fd98c).rounded_br(round));
+    div()
+        .relative()
+        .child(
+            svg()
+                .data(TEXT_STYLE)
+                .size(rail.px(32.))
+                .text_color(rail.text),
+        )
+        .child(wheel)
+}
+
+fn color_icon(tools: &CardTools, is_open: bool, rail: &Rail) -> impl IntoElement + use<> {
     let has_none = tools.color.is_none() && tools.has_only_images;
     let color = tools.color.map(|color| rgb(color).into());
     let plain = if tools.line.is_some() {
-        colors.line
+        rail.line
     } else {
-        colors.tool_paper
+        rail.tool_paper
     };
     div()
         .relative()
-        .w(px(32.))
-        .h(px(28.))
-        .rounded(px(4.))
-        .bg(tile_color(is_open, colors))
+        .w(rail.px(32.))
+        .h(rail.px(28.))
+        .rounded(rail.px(4.))
+        .bg(tile_color(is_open, rail))
         .child(
             div()
                 .absolute()
-                .left(px(6.))
-                .top(px(6.))
-                .w(px(20.))
-                .h(px(16.))
-                .rounded(px(1.5))
+                .left(rail.px(6.))
+                .top(rail.px(6.))
+                .w(rail.px(20.))
+                .h(rail.px(16.))
+                .rounded(rail.px(1.5))
                 .bg(color.unwrap_or(plain)),
         )
         .when(has_none, |icon| {
             let strike = svg().data(STRIKE).absolute().inset_0().size_full();
-            icon.child(strike.text_color(rgb(NO_COLOR)))
+            icon.child(strike.text_color(rgb(TOOL_NONE)))
         })
 }
 
-fn trash_icon(colors: &Palette) -> impl IntoElement + use<> {
+fn trash_icon(rail: &Rail) -> impl IntoElement + use<> {
     let layer = |data, color| {
         svg()
             .data(data)
@@ -973,8 +1361,8 @@ fn trash_icon(colors: &Palette) -> impl IntoElement + use<> {
     };
     div()
         .relative()
-        .size(px(32.))
-        .child(layer(CAN, colors.can))
-        .child(layer(CAN_SHADE, colors.can_shade))
-        .child(layer(CAN_LID, colors.can))
+        .size(rail.px(32.))
+        .child(layer(CAN, rail.can))
+        .child(layer(CAN_SHADE, rail.can_shade))
+        .child(layer(CAN_LID, rail.can))
 }

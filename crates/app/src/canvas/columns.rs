@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use board::search::Place;
 use board::{Column, ColumnChange};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -7,11 +8,14 @@ use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::comments::{column_bubble, column_padlock};
+use super::tags::column_badge;
 use super::{
     Action, CLICK_DISTANCE, Canvas, DOUBLE_CLICK_WAIT, Drag, EDGE, GRIP, GRIP_SIZE, Grabbed,
-    MIN_GRIP, Placed, Pressed, SELECTION_WIDTH, adds_to_selection, count_label,
+    MIN_GRIP, Placed, Pressed, SELECTION_WIDTH, adds_to_selection, count_label, tray,
 };
 use crate::geometry::{Area, Spot, reading_order};
+use crate::grid::snap;
 use crate::history::{Changes, Moved, Seat};
 use crate::theme::{HEADING_FONT, Paper, palette};
 
@@ -36,6 +40,7 @@ const SMALL_HEIGHT: f64 = 16.0;
 pub(super) struct Slot {
     pub(super) width: f64,
     pub(super) is_hidden: bool,
+    pub(super) is_in_tray: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,7 +77,8 @@ pub(super) fn stack(
         if listed.contains(&card.name) {
             places.insert(card.name.clone(), index);
         } else {
-            card.set_slot(None);
+            let is_unsorted = card.place.position.is_none() && !lifted.contains(&card.name);
+            card.set_slot(is_unsorted.then_some(tray::SLOT));
         }
     }
     let mut heights = HashMap::new();
@@ -80,6 +86,7 @@ pub(super) fn stack(
         let slot = Slot {
             width: width_of(column) - 2.0 * PADDING,
             is_hidden: column.is_collapsed,
+            is_in_tray: false,
         };
         let mut end = HEADER;
         let mut gap = gap.filter(|gap| gap.column == column.id && !column.is_collapsed);
@@ -148,7 +155,10 @@ impl Canvas {
         };
         let gap = self.gap.as_ref();
         self.column_heights = stack(&mut self.cards, &self.columns, lifted, gap);
-        for card in self.cards.iter().filter(|card| card.is_hidden()) {
+        self.tray.is_open &= self.drags_from_tray() || self.unsorted().next().is_some();
+        let is_open = self.tray.is_open;
+        let is_unseen = |card: &&Placed| card.is_hidden() && !(is_open && card.is_in_tray());
+        for card in self.cards.iter().filter(is_unseen) {
             self.selected.remove(&card.name);
         }
     }
@@ -187,7 +197,7 @@ impl Canvas {
         all
     }
 
-    fn dragged_cards(&self) -> Vec<usize> {
+    pub(super) fn dragged_cards(&self) -> Vec<usize> {
         match self.drag.as_ref().filter(|drag| drag.is_moving) {
             Some(Drag {
                 action: Action::Move { grabbed, .. },
@@ -202,14 +212,23 @@ impl Canvas {
         let columns = columns.filter(|column| !self.selected_columns.contains(&column.id));
         let names = columns.flat_map(|column| &column.cards);
         let names = names.filter(|name| self.selected.contains(*name));
-        names.filter_map(|name| self.index_of(name)).collect()
+        let cards = names.filter_map(|name| self.index_of(name));
+        cards
+            .filter(|index| !self.cards[*index].place.is_locked)
+            .collect()
     }
 
     pub(super) fn find_gap(&self, cursor: Spot) -> Option<Gap> {
         let Action::Move { pressed, grabbed } = &self.drag.as_ref()?.action else {
             return None;
         };
-        if !matches!(pressed, Pressed::Card(_)) || !self.selected_columns.is_empty() {
+        let is_free = grabbed.is_from_tray || self.selected_columns.is_empty();
+        if !matches!(pressed, Pressed::Card(_))
+            || grabbed.spots.is_empty()
+            || !is_free
+            || self.is_dragging_outside()
+            || self.is_over_tray()
+        {
             return None;
         }
         let is_over = |column: &&Column| self.column_area(column).contains(cursor);
@@ -243,9 +262,15 @@ impl Canvas {
         &mut self,
         grabbed: Grabbed,
         gap: Option<Gap>,
+        goes_to_tray: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if goes_to_tray {
+            for line in &grabbed.lines {
+                self.show_line(None, Some(line));
+            }
+        }
         let areas = grabbed.spots.iter();
         let areas: Vec<_> = areas
             .map(|(index, _)| self.cards[*index].drawn_or_guessed_area())
@@ -269,7 +294,9 @@ impl Canvas {
         let cards = grabbed.spots.into_iter().map(|(index, spot)| {
             let card = &self.cards[index];
             let (from, mut to) = (card.seat(), card.seat());
-            if gap.is_none() {
+            if goes_to_tray {
+                to.place.position = None;
+            } else if gap.is_none() {
                 to.place.position = Some((to.spot.x, to.spot.y));
             }
             Moved {
@@ -300,11 +327,6 @@ impl Canvas {
     pub(super) fn movable_columns(&self) -> Vec<Column> {
         let movable = self.chosen_columns().filter(|column| !column.is_locked);
         movable.cloned().collect()
-    }
-
-    pub(super) fn locks_columns(&self) -> Option<bool> {
-        let has_columns = self.selected.is_empty() && !self.selected_columns.is_empty();
-        has_columns.then(|| self.chosen_columns().all(|column| column.is_locked))
     }
 
     pub(super) fn select_only_column(&mut self, id: String) {
@@ -432,16 +454,6 @@ impl Canvas {
         self.put_back(changes.into(), None, window, cx);
     }
 
-    pub fn lock_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settle_down(window, cx);
-        let Some(is_locked) = self.locks_columns() else {
-            return;
-        };
-        let chosen = self.selected_columns.clone();
-        let changes = self.changed_columns(&chosen, |column| column.is_locked = !is_locked);
-        self.put_back(changes.into(), None, window, cx);
-    }
-
     pub(super) fn move_columns(&mut self, started_at: &[Column], dx: f64, dy: f64) {
         for before in started_at {
             let at = Spot {
@@ -451,6 +463,14 @@ impl Canvas {
             let at = at.moved(dx, dy);
             if let Some(column) = self.columns.iter_mut().find(|it| it.id == before.id) {
                 (column.x, column.y) = (at.x, at.y);
+            }
+        }
+    }
+
+    pub(super) fn snap_columns(&mut self, moved: &[Column]) {
+        for moved in moved {
+            if let Some(column) = self.columns.iter_mut().find(|it| it.id == moved.id) {
+                (column.x, column.y) = (snap(column.x), snap(column.y));
             }
         }
     }
@@ -573,6 +593,16 @@ impl Canvas {
         self.focus(window, cx);
     }
 
+    pub(super) fn unfold(&mut self, cards: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let holds = |column: &&Column| {
+            column.is_collapsed && cards.iter().any(|card| column.cards.contains(card))
+        };
+        let folded = self.columns.iter().filter(holds);
+        let folded = folded.map(|column| column.id.clone()).collect();
+        let changes = self.changed_columns(&folded, |column| column.is_collapsed = false);
+        self.put_back(changes.into(), None, window, cx);
+    }
+
     fn toggle_column(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.settle_down(window, cx);
         let toggle = |column: &mut Column| column.is_collapsed = !column.is_collapsed;
@@ -669,6 +699,12 @@ impl Canvas {
                 .justify_center()
                 .h(scaled(FOOT))
         });
+        let press = |id: String| {
+            cx.listener(move |this, event, window, cx| {
+                this.press_column(&id, event, window, cx);
+            })
+        };
+        let padlock = self.render_padlock(column_padlock(column), cx);
         let is_selected = self.selected_columns.contains(&column.id);
         let is_aimed = self.gap.as_ref().is_some_and(|gap| gap.column == column.id);
         let ring = |color| BoxShadow::new(px(0.), px(0.), color).spread_radius(SELECTION_WIDTH);
@@ -688,12 +724,20 @@ impl Canvas {
             .children(hint)
             .child(self.render_toggle(column, faint(colors.subtle), cx))
             .children((!column.is_locked).then(|| self.render_column_sides(column, cx)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event, window, cx| {
-                    this.press_column(&id, event, window, cx);
-                }),
-            );
+            .children(self.render_badge(
+                Place::Column(column.id.clone()),
+                column_badge(area.h, &column.tags),
+                &column.tags,
+                cx,
+            ))
+            .children(self.render_bubble(
+                Place::Column(column.id.clone()),
+                column_bubble(column),
+                column.comment.as_ref(),
+                cx,
+            ))
+            .children(padlock.map(|it| it.on_mouse_down(MouseButton::Left, press(id.clone()))))
+            .on_mouse_down(MouseButton::Left, press(id));
         Some(drawn.into_any_element())
     }
 
@@ -903,7 +947,7 @@ mod tests {
         let (dir, canvas, cx) = open(BOARD, cx);
         let refresh = |cx: &mut VisualTestContext| {
             let contents = board::open(dir.path()).unwrap();
-            canvas.update_in(cx, |it, window, cx| it.refresh(contents, window, cx));
+            canvas.update(cx, |it, cx| it.refresh(contents, cx));
             settle(cx);
         };
         let layout = BOARD.replace(r#""B.md", "Gone.md""#, r#""A.md""#);
@@ -989,12 +1033,12 @@ mod tests {
         let (dir, canvas, cx) = open(BOARD, cx);
         click(100.0, 200.0, cx);
         keys("secondary-a", cx);
-        drag((400.0, 20.0), (410.0, 25.0), cx);
-        assert_eq!(area(&canvas, "A.md", cx)[..2], [10.0, 5.0]);
-        assert_eq!(area(&canvas, "B.md", cx)[..2], [318.0, 83.0]);
-        assert_eq!(frame(&canvas, "2", cx)[..2], [710.0, 5.0]);
+        drag((400.0, 20.0), (412.0, 28.0), cx);
+        assert_eq!(area(&canvas, "A.md", cx)[..2], [10.0, 10.0]);
+        assert_eq!(area(&canvas, "B.md", cx)[..2], [318.0, 88.0]);
+        assert_eq!(frame(&canvas, "2", cx)[..2], [710.0, 10.0]);
         keys("left", cx);
-        assert_eq!(frame(&canvas, "2", cx)[..2], [705.0, 5.0]);
+        assert_eq!(frame(&canvas, "2", cx)[..2], [705.0, 10.0]);
         check(&dir, &canvas, cx);
         keys("secondary-z secondary-z", cx);
         assert_eq!(area(&canvas, "A.md", cx)[..2], [0.0, 0.0]);
@@ -1045,9 +1089,9 @@ mod tests {
         click(400.0, 20.0, cx);
         canvas.update_in(cx, |canvas, window, cx| {
             let tools = canvas.card_tools(cx).unwrap();
-            assert!(tools.takes_color && tools.locks_columns == Some(false));
+            assert!(tools.takes_color && tools.locks == Some(false));
             canvas.recolor(Some(0xffd14d), window, cx);
-            canvas.lock_columns(window, cx);
+            canvas.toggle_lock(window, cx);
         });
         settle(cx);
         let saved = layout(&dir);
@@ -1059,6 +1103,61 @@ mod tests {
         drag((638.0, 100.0), (700.0, 100.0), cx);
         assert_eq!(frame(&canvas, "1", cx), [300.0, 0.0, 338.0, 230.0]);
         assert_eq!(layout(&dir), saved);
+    }
+
+    #[gpui_kit::test]
+    fn cards_and_columns_are_locked_together(cx: &mut TestAppContext) {
+        let (dir, canvas, cx) = open(BOARD, cx);
+        let before = layout(&dir);
+        let toggle = |cx: &mut VisualTestContext| {
+            canvas.update_in(cx, |canvas, window, cx| canvas.toggle_lock(window, cx));
+            settle(cx);
+        };
+        click(400.0, 20.0, cx);
+        toggle(cx);
+        click(100.0, 200.0, cx);
+        keys("secondary-a", cx);
+        toggle(cx);
+        let saved = layout(&dir);
+        let is_locked = |entry: &serde_json::Value| entry["locked"] == true;
+        for list in ["cards", "columns"] {
+            assert!(saved[list].as_array().unwrap().iter().all(is_locked));
+        }
+        toggle(cx);
+        assert_eq!(layout(&dir), before);
+        keys("secondary-z secondary-z secondary-z", cx);
+        assert_eq!(layout(&dir), before);
+        check(&dir, &canvas, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_locked_card_only_moves_with_its_column(cx: &mut TestAppContext) {
+        let lock = |layout: String, name: &str| {
+            let entry = format!(r#""name": "{name}","#);
+            layout.replace(&entry, &format!(r#"{entry} "locked": true,"#))
+        };
+        let locked = lock(lock(BOARD.into(), "A.md"), "B.md");
+        let (dir, canvas, cx) = open(&locked, cx);
+        let before = layout(&dir);
+        drag((100.0, 80.0), (100.0, 200.0), cx);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.selected.contains("A.md")));
+        drag((100.0, 80.0), (400.0, 60.0), cx);
+        drag((200.0, 50.0), (260.0, 50.0), cx);
+        drag((196.0, 96.0), (260.0, 160.0), cx);
+        click(100.0, 80.0, cx);
+        keys("right shift-down", cx);
+        drag((400.0, 100.0), (100.0, 520.0), cx);
+        assert_eq!(layout(&dir), before);
+
+        keys("secondary-a", cx);
+        drag((100.0, 80.0), (110.0, 80.0), cx);
+        assert_eq!(area(&canvas, "A.md", cx)[..2], [0.0, 0.0]);
+        assert_eq!(area(&canvas, "C.md", cx)[..2], [10.0, 300.0]);
+        assert_eq!(frame(&canvas, "1", cx)[..2], [310.0, 0.0]);
+        assert_eq!(area(&canvas, "B.md", cx)[..2], [318.0, 78.0]);
+        check(&dir, &canvas, cx);
+        keys("secondary-z", cx);
+        assert_eq!(layout(&dir), before);
     }
 
     #[gpui_kit::test]
@@ -1101,8 +1200,8 @@ mod tests {
 
         drag((750.0, 100.0), (150.0, 520.0), cx);
         assert_eq!(listed(&dir)[1], [""; 0]);
-        assert_eq!(area(&canvas, "A.md", cx), [108.0, 498.0, 200.0, 100.0]);
-        assert_eq!(layout(&dir)["cards"][0]["x"], 108);
+        assert_eq!(area(&canvas, "A.md", cx), [110.0, 500.0, 200.0, 100.0]);
+        assert_eq!(layout(&dir)["cards"][0]["x"], 110);
         check(&dir, &canvas, cx);
 
         keys("secondary-z secondary-z secondary-z", cx);

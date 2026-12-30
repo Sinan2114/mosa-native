@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use board::{ColumnChange, CoverFile, LineChange, Place, Removed, Shift};
+use board::{Column, ColumnChange, CoverFile, LineChange, Place, Removed, RemovedTag, Shift};
 
 use crate::geometry::Spot;
 
@@ -51,6 +51,13 @@ pub struct Changes {
 impl Changes {
     pub fn is_empty(&self) -> bool {
         self.cards.is_empty() && self.columns.is_empty() && self.lines.is_empty()
+    }
+
+    pub fn has_comments(&self) -> bool {
+        let of = |column: &Option<Column>| column.as_ref().and_then(|it| it.comment.clone());
+        let mut cards = self.cards.iter();
+        cards.any(|card| card.from.place.comment != card.to.place.comment)
+            || self.columns.iter().any(|it| of(&it.from) != of(&it.to))
     }
 
     pub fn back(self) -> Self {
@@ -115,7 +122,6 @@ pub struct Doomed {
 pub struct Gone {
     pub name: String,
     pub removed: Removed,
-    pub spot: Spot,
 }
 
 #[derive(Clone)]
@@ -132,11 +138,20 @@ pub struct Covered {
     pub to: Vec<CoverFile>,
 }
 
+#[derive(Clone)]
+pub enum TagChange {
+    Rename { from: String, to: String },
+    Recolor { name: String, from: u32, to: u32 },
+    Remove(String),
+    Restore(Box<RemovedTag>),
+}
+
 pub enum Step {
     Move(Changes),
     Rename { from: String, to: String },
     Swatch(Dyed),
     Cover(Vec<Covered>),
+    Tag(TagChange),
     Trash(Doomed),
     Restore(Vec<Gone>, Changes),
 }
@@ -204,6 +219,7 @@ impl History {
                 Step::Cover(covered) => covered.iter_mut().for_each(|it| follow(&mut it.name)),
                 Step::Swatch(dyed) => follow(&mut dyed.name),
                 Step::Restore(_, changes) => changes.rename(from, to),
+                Step::Tag(_) => {}
                 Step::Rename { from: name, .. } => {
                     if name == from {
                         *name = to.into();

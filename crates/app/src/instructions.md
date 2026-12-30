@@ -8,7 +8,7 @@ Mosa Native rewrites this file: do not edit it. The user's own rules go in `.cla
 ## If `mosa.md` is next to this file
 
 It belongs to Mosa, another app that opens the same folders and can show more than this one:
-tags, comments, documents. Its rules about files are valid too. When both files
+documents. Its rules about files are valid too. When both files
 are here, create only what both apps show, which is what this file describes, and use the rest
 only if the user asks for it. Take pictures of the board as explained here.
 
@@ -45,9 +45,14 @@ The user thinks out loud. Turn it into cards on a board, not into a long answer 
   file you leave here becomes a card, so keep your working files out of this folder.
 - Names can have spaces and accents, but not `\ / : * ? " < > |`.
 
-Notes show headings (`#`, `##`), bold, italic, strikethrough, links, lists, and tasks (`- [ ]`,
-`- [x]`). Every line break is kept. Other Markdown, such as tables, quotes or code, shows as plain
-text with its symbols.
+Notes show headings (`#`, `##`), bold, italic, strikethrough, links, lists, tasks (`- [ ]`,
+`- [x]`), tables, quotes, code and dividers (`---`). Every line break is kept, and a blank line
+separates paragraphs. Other Markdown and HTML show as plain text with their symbols. Also:
+
+- **Callout:** a quote whose first line is `> [!NOTE]`, for something that must stand out.
+- **Text color:** `<span style="color:#F52929">text</span>`. **Highlight:**
+  `<mark style="background:#FFCE26">text</mark>`. Always `#rrggbb`, and not both on the same text.
+- A table, a quote or a code block goes on its own, not inside a list.
 
 **Links to a board or note** are Markdown links with a path relative to the folder of the note, with
 spaces and symbols encoded: `[The crew](../Characters/The%20crew)`.
@@ -80,7 +85,8 @@ Each folder has its own, with the position of **its** cards:
 
 - `name`: the exact name of the file, with its extension, or of the folder.
 - `x`, `y`: the top left corner, in whole numbers. `x` grows to the right and `y` grows down. They
-  can be negative. A card without them is drawn in any free spot, so always write them.
+  can be negative. A card without them is not on the board: see "Unsorted" below. Write them always,
+  unless the user asks you to leave a card there.
 - `w`: the width of a note or an image. Without it, 300. The least is 160, and 80 for an image.
 - `title`, only for images: an optional caption under the image, in plain text. `\n` starts a new line.
 - `crop`, `rotate` and `flip`, only for images: how the image looks. The file never changes.
@@ -93,6 +99,12 @@ Each folder has its own, with the position of **its** cards:
 - `color`: the background of a note, a link, a file or a board, always `#rrggbb`. In an image it shows
   through the transparent parts. Use it with a meaning, such as a topic or a character, not as
   decoration. The app picks a text color that can be read on it.
+- `tags`: a list of names, `["Proposal", "To review"]`. Any card or column can have them. See
+  "Tags" below.
+- `comment`: a comment about the card, in plain text, one for each card or column. `\n` starts a new
+  line. See "Comments" below.
+- `locked: true`: the user locked the card, of any kind. Do not move it or change its size. Its text and
+  its look can still change. Never write or remove it, unless the user asks.
 - `style`, only for notes: `heading` or `swatch`. A `heading` is large text with no card behind it,
   to name an area of the board. A `swatch` is a sample of a color: its `.md` file has only the hex
   code, such as `#A9CDF0`. Neither uses `color` or `h`. Any other style shows as a normal note.
@@ -114,12 +126,16 @@ about the same thing: they line up on their own and never overlap.
 - `title`: a short name for the group.
 - `x`, `y`: the top left corner. `w`: the width. Without it, 338. The least is 200.
 - `cards`: the exact names of its files and folders, from top to bottom. A card is in one column at
-  most. It does not need an entry in `cards` of the board, only to have a color, a style or an icon,
-  and its own `x`, `y`, `w` and `h` are not used while it is there.
+  most. It does not need an entry in `cards` of the board, only to have a color, tags, a comment, a style or an
+  icon, and its own `x`, `y`, `w` and `h` are not used while it is there.
 - `collapsed: true`: shows only the title and how many cards it has.
 - `above`: the name of the card that the column is drawn over. Without it, it is below everything.
-- `color`: paints the frame, not its cards.
+- `color`: paints the frame, not its cards. `tags` and `comment` are also its own, and not of its cards.
 - `locked: true`: the user locked it. Do not move it.
+
+**Unsorted** is a tray at the side of the board with the cards that have no `x` and `y` and are not in a
+column. The user drags them from there to the board. It follows the order of `cards`, and what is not
+listed goes last, by name. Do not write a position for a card that the user left there, unless they ask.
 
 **Lines** join two cards, and are drawn above them. Use one when the relation says something, such as
 a cause, a step or who knows whom, not to decorate.
@@ -138,19 +154,51 @@ a cause, a step or who knows whom, not to decorate.
   side. A negative `off` goes to the other side. Use it to go around a card in the way.
 - `locked: true`: the user locked it. Do not move it.
 
-A line to a card or a column that does not exist is not drawn. Leave room for a label: 80 or more
+A line to a card in Unsorted, or to a card or a column that does not exist, is not drawn. Leave room for a label: 80 or more
 between the two cards.
 
-**Keep everything else you find**, such as `tags` or `comment`, even though this app does
-not show it.
+**Keep everything else you find**, even if this app does not show it.
+
+## Tags
+
+They mark cards to find them later in any board, such as the state of an idea. A card can have
+several. On the card only their number shows, and the user reads them by pointing at it or in the
+Tags panel.
+
+- **Use the ones that exist before you make a new one.** `.tags.json`, in this folder, lists them
+  with their colors. To make a new one, write it in a card: the app adds it to that list with a
+  color. You never need to edit `.tags.json`.
+- One to three words, in the user's language. Accents and capital letters do not make two tags
+  different: `to review` and `To review` are the same. Write it as it is in the list.
+- To find what is pending, look for the tag in the `board.json` of every board.
+- To rename or delete a tag everywhere, ask the user to do it in the app: select a card, **Tags**,
+  and the dots next to the tag.
+- A `.shortcut` has its own tags, not those of the board it opens. Do not write tags on a `.synced`
+  file: they go in the note it names.
+
+## Comments
+
+They are the place for doubts and reminders about a card, so they stay out of its text. The card shows
+a bubble in its top left corner. The user reads the comment by pointing at it, and finds all of them,
+board by board, in the Comments panel.
+
+- **Write your own doubts there**, not in the text of the card.
+- Take yours out, by removing `comment`, when the doubt is solved.
+- Do not replace or remove one that you did not write, unless the user asks.
+- A `.shortcut` or a `.synced` file has its own comment, not the one of what it points to.
 
 ## Arranging without overlaps
 
 Work out the sizes before you write the positions:
 
-- **Note:** 24 of height plus 20 for each line on the card, 28 for a `#` heading and 24 for a `##`.
-  Blank lines count too. With a width of 300 a line fits about 36 letters, and a longer one takes
-  two or more: `ceil(letters / 36)`. For other widths, `(w - 24) / 7.5` letters.
+- **Note:** 24 of height plus 20 for each line on the card, 28 for a `#` heading and 25 for a `##`,
+  and between paragraphs, headings, lists and other blocks 8 more, which already counts the blank
+  line. Between the items of a list, 10 more. With a width of 300 a line fits about 36 letters, and
+  a longer one takes two or more: `ceil(letters / 36)`. For other widths, `(w - 24) / 7.5` letters.
+  Each level of a list takes 27 of width.
+- **Inside a note:** a row of a table is 16 plus 20 for each line of its tallest cell, and the
+  columns share the width by the length of their text. A callout and a code block add 16. A divider is 1, with 16 above and
+  below.
 - **Heading:** 8 of height plus 36 for each line. With a width of 400 a line fits about 26 letters.
 - **Swatch:** 144 × 144, always.
 - **Board:** 144 × 124, always.
@@ -186,6 +234,8 @@ In PowerShell, write `&` before the command. Then open the image to look at it.
 - For a board inside, add `--board "Characters/Villains"`.
 - A big board is made smaller to fit. To read a part, add `--area "x,y,width,height"`, with the
   same numbers as `board.json`.
+- Cards in Unsorted are not in the picture. The command says how many there are: if one is yours, you
+  forgot its position.
 - Fix what you added if it overlaps, is cut or is too far away, or if a line crosses other cards, and
   look again.
 - If the command is not found, read this file again: the path may have changed. If it still fails,

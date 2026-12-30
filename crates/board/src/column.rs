@@ -4,9 +4,11 @@ use std::hash::{BuildHasher, RandomState};
 use serde_json::{Map, Value};
 
 use crate::edit::number;
+use crate::image::read_text;
+use crate::tags::{read_tags, write_tags};
 use crate::{normalized, read_color, set, write_color};
 
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 11] = [
     "id",
     "title",
     "x",
@@ -16,6 +18,8 @@ const KEYS: [&str; 9] = [
     "above",
     "color",
     "locked",
+    "tags",
+    "comment",
 ];
 const CARDS: &str = "cards";
 
@@ -32,6 +36,8 @@ pub struct Column {
     pub above: Option<String>,
     pub color: Option<u32>,
     pub is_locked: bool,
+    pub tags: Vec<String>,
+    pub comment: Option<String>,
     pub cards: Vec<String>,
     listed: Vec<Value>,
     index: usize,
@@ -50,6 +56,8 @@ impl Column {
             above,
             color: None,
             is_locked: false,
+            tags: Vec::new(),
+            comment: None,
             cards: Vec::new(),
             listed: Vec::new(),
             index: usize::MAX,
@@ -104,6 +112,8 @@ impl Column {
             above: text("above").and_then(shown),
             color: read_color(value),
             is_locked: is_on("locked"),
+            tags: read_tags(value),
+            comment: read_text(value, "comment"),
             cards,
             index,
             unknown: unknown.map(|(k, v)| (k.clone(), v.clone())).collect(),
@@ -123,6 +133,8 @@ impl Column {
             self.above.as_ref().map(|above| normalized(above).into()),
             self.color.map(|color| write_color(color).into()),
             on(self.is_locked),
+            write_tags(&self.tags),
+            self.comment.clone().map(Value::from),
         ]
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "mosa-native"
-version = "0.3.0"
+version = "0.4.0"
 default-run = "mosa-native"
 edition.workspace = true
 license.workspace = true
@@ -17,8 +17,8 @@ html5ever = "0.27"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 interprocess = "2"
 jiff = "1"
-markdown = "1"
 markup5ever_rcdom = "0.3"
+note = { path = "../note" }
 notify = "9"
 rodio = { version = "0.23", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"] }
 serde_json = "1"

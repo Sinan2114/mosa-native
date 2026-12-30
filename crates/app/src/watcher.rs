@@ -38,7 +38,9 @@ impl Change {
             let Ok(inside) = path.strip_prefix(root) else {
                 return false;
             };
-            let is_hidden = |name: &str| name.starts_with('.') && !board::is_cover(name);
+            let is_hidden = |name: &str| {
+                name.starts_with('.') && !board::is_cover(name) && name != board::TAGS_FILE
+            };
             let mut names = inside.iter();
             inside != Path::new("") && !names.any(|name| is_hidden(&name.to_string_lossy()))
         };
@@ -102,6 +104,9 @@ mod tests {
         let cover = "/up/Ideas/Menu/.portada.png";
         let expected = Change::Paths(vec![cover.into()]);
         assert_eq!(change(created, &[cover]), Some(expected));
+        let tags = "/up/Ideas/.tags.json";
+        let expected = Change::Paths(vec![tags.into()]);
+        assert_eq!(change(created, &[tags]), Some(expected));
         let removed = EventKind::Remove(RemoveKind::Any);
         assert_eq!(change(removed, &["/up/ideas"]), Some(Change::Root));
     }

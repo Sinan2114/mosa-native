@@ -7,8 +7,10 @@ mod image;
 mod line;
 mod link;
 mod references;
+pub mod search;
 mod style;
 mod synced;
+mod tags;
 mod trash;
 
 use std::collections::{HashMap, HashSet};
@@ -26,21 +28,29 @@ use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 use edit::number;
+use image::read_text;
 
 use column::Names;
 pub use column::{Column, ColumnChange};
 pub use cover::{Cover, CoverFile, change_cover, is_cover, load_cover, read_cover};
 pub use create::{
-    Renamed, clean_name, copy_file, create_board, create_heading, create_link, create_note,
-    create_swatch, keep_my_version, rename_board, save_image,
+    Renamed, TABLE, TODO, clean_name, copy_file, create_board, create_heading, create_link,
+    create_note, create_swatch, create_table, create_todo, keep_my_version, rename_board,
+    save_image,
 };
 pub use edit::{Crop, Edit};
 pub use file::{File, is_audio};
 pub use image::{Image, Stamp, is_image, read as read_image};
 pub use line::{Arrow, Bend, End, Line, LineChange, Weight};
 pub use link::{Link, fill_link, is_link, web_address};
+pub use references::{board_link, linked_board};
 use style::read_color;
 pub use style::{Style, parse_color, write_color};
+pub use tags::{
+    RemovedTag, TAGS_FILE, Tag, Tags, clean_tag, find_tag, list_tags, next_tag_color, recolor_tag,
+    remove_tag, rename_tag, restore_tag, tag_key,
+};
+use tags::{read_tags, write_tags};
 pub use trash::{
     Removed, Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash, undo_trash,
 };
@@ -58,6 +68,9 @@ pub struct Card {
     pub height: Option<f64>,
     pub color: Option<u32>,
     pub style: Option<Style>,
+    pub tags: Vec<String>,
+    pub comment: Option<String>,
+    pub is_locked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,6 +126,9 @@ pub struct Place {
     pub style: Option<Style>,
     pub icon: Option<String>,
     pub loops: bool,
+    pub tags: Vec<String>,
+    pub comment: Option<String>,
+    pub is_locked: bool,
 }
 
 impl Place {
@@ -136,6 +152,9 @@ impl Place {
                 _ => None,
             },
             loops: matches!(&card.content, Content::File(file) if file.loops),
+            tags: card.tags.clone(),
+            comment: card.comment.clone(),
+            is_locked: card.is_locked,
         }
     }
 
@@ -144,7 +163,7 @@ impl Place {
         [("x", x), ("y", y), ("w", self.width), ("h", self.height)]
     }
 
-    fn looks(&self) -> [(&'static str, Option<Value>); 8] {
+    fn looks(&self) -> [(&'static str, Option<Value>); 11] {
         let [crop, rotate, flip] = self.edit.values();
         let color = self.color.map(|color| write_color(color).into());
         let style = self.style.map(|style| style.name().into());
@@ -159,6 +178,9 @@ impl Place {
             ("style", style),
             ("icon", icon),
             ("loop", self.loops.then(|| true.into())),
+            ("locked", self.is_locked.then(|| true.into())),
+            ("tags", write_tags(&self.tags)),
+            ("comment", self.comment.clone().map(Value::from)),
         ]
     }
 }
@@ -209,6 +231,10 @@ pub enum Error {
     Io(io::Error),
     Damaged(String),
     DamagedTrash(String),
+    DamagedTags(String),
+    Unreadable(Vec<String>),
+    NoTag(String),
+    TagTaken(String),
     Changed,
     Moved(String),
     LineMoved,
@@ -225,6 +251,14 @@ impl fmt::Display for Error {
             Error::Io(error) => write!(f, "{error}"),
             Error::Damaged(reason) => write!(f, "{LAYOUT_FILE} is damaged: {reason}"),
             Error::DamagedTrash(reason) => write!(f, "the trash index is damaged: {reason}"),
+            Error::DamagedTags(reason) => write!(f, ".tags.json is damaged: {reason}"),
+            Error::Unreadable(boards) => write!(
+                f,
+                "nothing was changed, because the board.json of {} can't be read",
+                boards.join(", ")
+            ),
+            Error::NoTag(name) => write!(f, "there is no tag called \"{name}\""),
+            Error::TagTaken(name) => write!(f, "there is already a tag called \"{name}\""),
             Error::Changed => write!(f, "the file was changed by another program"),
             Error::Moved(name) => {
                 write!(f, "{name} was changed or deleted by another program")
@@ -305,6 +339,11 @@ pub fn open(dir: &Path) -> Result<Contents, Error> {
             height: number("h").filter(|h| *h > 0.0),
             color: entry.and_then(read_color),
             style: entry.and_then(Style::read),
+            tags: entry
+                .filter(|_| takes_tags(&name))
+                .map_or_else(Vec::new, read_tags),
+            comment: entry.and_then(|entry| read_text(entry, "comment")),
+            is_locked: entry.is_some_and(|entry| is_on(entry, "locked")),
             name,
         };
         found.push((index, card));
@@ -408,6 +447,10 @@ fn is_card(name: &str) -> bool {
     !name.starts_with('.') && !IGNORED.contains(&name)
 }
 
+pub fn takes_tags(name: &str) -> bool {
+    !name.to_lowercase().ends_with(synced::EXTENSION)
+}
+
 fn card_names(dir: &Path) -> io::Result<Names> {
     let mut names = Names::new();
     for file in fs::read_dir(dir)? {
@@ -437,13 +480,19 @@ fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
             cover: read_cover(path),
         });
     }
-    let file = || Content::File(File::read(path, name, entry.is_some_and(loops)));
+    let file = || {
+        Content::File(File::read(
+            path,
+            name,
+            entry.is_some_and(|entry| is_on(entry, "loop")),
+        ))
+    };
     if !path.is_file() {
         return file();
     }
     if image::is_image(name) {
         let edit = entry.and_then(Value::as_object).map(Edit::read);
-        let title = entry.and_then(image::read_title);
+        let title = entry.and_then(|entry| read_text(entry, "title"));
         return image::read(path, title, edit.unwrap_or_default())
             .map_or_else(file, Content::Image);
     }
@@ -460,8 +509,8 @@ fn read_content(path: &Path, name: &str, entry: Option<&Value>) -> Content {
     }
 }
 
-fn loops(entry: &Value) -> bool {
-    entry.get("loop") == Some(&Value::Bool(true))
+fn is_on(entry: &Value, key: &str) -> bool {
+    entry.get(key) == Some(&Value::Bool(true))
 }
 
 fn normalized(name: &str) -> String {
@@ -502,7 +551,7 @@ fn rename_ends(line: &mut Value, from: &str, to: &str) {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Layout {
     root: Map<String, Value>,
     ends_with_newline: bool,
@@ -676,11 +725,16 @@ impl Layout {
             return Err(moved());
         }
         let entry = self.entry(dir, name).ok_or_else(moved)?;
+        let shown = |entry: &Map<String, Value>, key| entry.get(key).and_then(Value::as_f64);
+        if to.position.is_some() && shown(entry, "x").zip(shown(entry, "y")).is_none() {
+            entry.shift_remove("x");
+            entry.shift_remove("y");
+        }
         for ((key, from), (_, to)) in from.numbers().into_iter().zip(to.numbers()) {
             if from == to {
                 continue;
             }
-            if entry.get(key).and_then(Value::as_f64) != from {
+            if shown(entry, key) != from {
                 return Err(moved());
             }
             set(entry, key, to.map(number));
@@ -688,11 +742,14 @@ impl Layout {
         let value = Value::Object(entry.clone());
         let shown = Place {
             edit: Edit::read(entry),
-            title: image::read_title(&value),
+            title: read_text(&value, "title"),
             color: read_color(&value),
             style: Style::read(&value),
             icon: value.get("icon").and_then(Value::as_str).map(String::from),
-            loops: loops(&value),
+            loops: is_on(&value, "loop"),
+            is_locked: is_on(&value, "locked"),
+            tags: read_tags(&value),
+            comment: read_text(&value, "comment"),
             ..Place::default()
         };
         let looks = from.looks().into_iter().zip(to.looks());

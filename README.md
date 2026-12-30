@@ -10,7 +10,7 @@ account, no database, no cloud.
 
 > **Status:** early. You can open a board and the boards inside it, move, resize, create
 > and delete cards, add images, GIFs, links and any other file, play audio, see images large, edit notes, use colors
-> and headings, stack cards in columns, join them with lines, and give boards an icon or a cover.
+> and headings, stack cards in columns, join them with lines, tag them, comment on them, and give boards an icon or a cover.
 
 ## Download
 
@@ -33,15 +33,6 @@ used the `.zip` of an earlier version, delete its folder. Your recent projects a
 
 On other systems, [run it from the code](#run-it-from-the-code). It has only been tried on
 Windows.
-
-## First goal: version 0.1
-
-- Open a folder and see its notes on a canvas.
-- Pan and zoom.
-- Move notes with the mouse and edit their text.
-- Keep everything in place after closing the app.
-
-Nested boards, images, lines and columns came after.
 
 ## How ideas are stored
 
@@ -97,7 +88,9 @@ first: otherwise `cargo run` shows the copy that was already open.
 The list is stored with the data of the app, never inside the boards. On Windows it is in
 `%LOCALAPPDATA%\mosa-native\recent.json`.
 
-The app is light or dark, like the rest of the system.
+The app is light or dark, like the rest of the system. `Ctrl` + `Shift` + `D` switches between
+light and dark in every window, and the app remembers it. **View** has both, and a third choice
+that follows the system again.
 
 On a board:
 
@@ -106,7 +99,8 @@ On a board:
 | Wheel                            | Moves around the board                      |
 | `Ctrl` + wheel                   | Zooms at the cursor                         |
 | Drag a card                      | Moves it, or all the selected ones          |
-| Drag a tool from the left        | Creates a note, link, line, board or column |
+| Drop a card, a column or a line  | Lines it up with the dots of the board      |
+| Drag a tool from the left        | Creates a note, a table, a line, a board... |
 | Click a tool                     | Creates it in the middle of the view        |
 | Click the dots under Board       | Offers a color swatch and a heading         |
 | Click Upload                     | Chooses files from the computer             |
@@ -126,6 +120,9 @@ On a board:
 | Drag a column by its title       | Moves it with its cards                     |
 | Drag a card over a column        | Puts it where the gap opens                 |
 | Drag a card out of a column      | Takes it back to the board                  |
+| Click **Unsorted**               | Opens the tray of cards without a position  |
+| Drag a card out of the tray      | Places it, or all the selected ones         |
+| Drag a card to the tray          | Takes it off the board and keeps the file   |
 | Drag the right edge of a column  | Changes its width                           |
 | Click a selected column's title  | Edits it                                    |
 | Click the corner of a column     | Collapses it to its title, or expands it    |
@@ -137,6 +134,7 @@ On a board:
 | Drag an end of a line            | Takes it to another card, column or spot    |
 | Click a selected line's label    | Edits it. `Shift` + `Enter` adds a line     |
 | Double click a note              | Edits its text                              |
+| Click a link in a note           | Opens it in the browser, or its board       |
 | Double click a swatch            | Changes its color                           |
 | Double click a board             | Opens it                                    |
 | Double click an image            | Shows it large                              |
@@ -144,14 +142,41 @@ On a board:
 | Double click any other file      | Opens it in the program of the computer     |
 | Select an audio, click **Loop**  | Makes it start again at the end             |
 | Select cards, click **Color**    | Changes their color, or takes it off        |
-| Select a column, click the dots  | Locks its position, or unlocks it           |
+| Select cards, click **Tags**     | Adds, creates or takes off their tags       |
+| Point at the tags of a card      | Shows their names. A click changes them     |
+| Select a card, click **Comment** | Writes a comment about it, or changes it    |
+| Point at the bubble of a card    | Shows its comment. A click edits it         |
+| Select cards, click the dots     | Locks their position, or unlocks it         |
 | Select boards, click **Icon**    | Changes their icon, or gives them a cover   |
 | Select notes, click the dots     | Turns them into headings, and back          |
 | Select an image, click **Edit**  | Opens it to crop, rotate or flip it         |
+| `Ctrl` + `K`, or the magnifier   | Searches all the boards                     |
+| Click the tag at the top         | Lists the tags and their cards              |
+| Click the bubble at the top      | Lists the comments of all the boards        |
 | Click a name in the path         | Goes back to that board                     |
 | `Ctrl` + `O`, or the folder icon | Opens another project                       |
 | `Enter`, while naming a board    | Keeps the new name. `Escape` discards it    |
 | `Escape`, or a click outside it  | Stops editing                               |
+
+While you edit a note, the tools at the left change its format too:
+
+| Control                          | What it does                                |
+| -------------------------------- | ------------------------------------------- |
+| `Ctrl` + `B`, `I`, `E`           | Bold, italic, inline code                   |
+| `Ctrl` + `Shift` + `S`           | Strikethrough                               |
+| `Ctrl` + `Alt` + `1`, `2`, `0`   | Large heading, heading, normal text         |
+| `Ctrl` + `Alt` + `C`, `N`        | Code block, callout                         |
+| `Ctrl` + `Shift` + `B`           | Quote                                       |
+| `Ctrl` + `Shift` + `7`, `8`, `9` | Numbered list, list, tasks                  |
+| `Tab`, `Shift` + `Tab`           | Moves a list item, or changes of cell       |
+| `Enter`, `Shift` + `Enter`       | New paragraph, new line                     |
+| `Ctrl` + `Z`                     | Undoes the last change of the text          |
+| Click **Text style**             | Offers the styles, colors and highlights    |
+| Click **Insert**                 | Adds a divider, or a link to another board  |
+| Click **Link**                   | Adds, changes or takes off a link           |
+| **Row**, **Column**, in a table  | Add one after the cell, or delete it        |
+| `Ctrl` + `V`                     | Pastes with the formats of the page         |
+| `Ctrl` + `Shift` + `V`           | Pastes only the text                        |
 
 On a large image:
 
@@ -182,14 +207,41 @@ Editing an image never changes its file: the crop, the rotation and the flip are
 The path at the top, such as `Home / Menu`, starts at the folder that was opened. The app never
 goes above it. A board that was already visited keeps its position and zoom until the app closes.
 
+The search looks in every board of the project: the names of boards and files, the text of notes,
+captions, line labels, column titles, tags, and the title, description and address of links. Accents and
+capital letters do not matter: `pinata` finds `Piñata`. The up and down arrows choose a result, and
+`Enter` opens its board with the card selected and in view. If the card is in a collapsed column, the
+column expands, and undo collapses it again. A result that is a board opens that board. Results can be
+sorted by last viewed, last modified or relevance. Before you type, the search lists the last boards
+you viewed. That list is kept with the data of the app, not in the project. The trash is not searched.
+
+Tags mark cards and columns that share a topic, wherever they are. A card only shows how many it has.
+The Tags panel, at the top, lists every tag of the project with its number of cards. Choosing one shows
+its cards in all the boards, and a click takes you to the card. The dots next to a tag, in the menu of the
+toolbar, rename it, change its color or delete it. That reaches every board and the trash, and undo
+brings it back. If the `board.json` of a board can't be read, nothing is changed and the app says which one.
+Accents and capital letters do not make two tags different. Names and colors are kept in `.tags.json`, in the
+folder of the project, and a tag that another program writes in a `board.json` joins the list by itself.
+
+A comment keeps a doubt or a reminder about a card or a column out of its text. There is one for each,
+in plain text. `Ctrl` + `Enter` or a click outside saves it, `Escape` leaves it as it was, and deleting
+all the text deletes the comment. The Comments panel, at the top, lists the ones of all the boards and
+filters them by the words of the comment or the name of the card. A click takes you to the card. Only one
+panel is open at a time, Tags or Comments. Comments are saved as `comment` in `board.json`.
+
 The trash, at the bottom left, lists what was deleted. **Restore** returns a card to its board and
 position, or to Home if that board no longer exists. **Delete forever** and **Empty trash** ask
 first. Deleted cards are kept in the `.trash` folder of the project.
 
 Undo and redo cover creating, deleting, moving, resizing, renaming, changing colors, styles,
-icons, covers, lines or loop and editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
+icons, covers, tags, comments, lines or loop and editing images, and change the files back too. They are also at the top right. Undoing a new note sends it to the trash, with its text. If another
 program changed a card in the meantime, the app leaves it alone and says so. The history lasts while
 the board is open. While you edit a note, the shortcuts act on its text.
+
+A file or folder that arrives without a position, such as one that an AI adds, waits in a tray called
+Unsorted and never covers another card. A button at the top right says how many there are and opens it.
+When it is empty the button goes away, and it comes back while you drag a card, so that you can drop it
+there. A card in the tray keeps its color, size, tags and comment, and its lines return when you place it.
 
 Changes made by another program, such as an AI working in the same folder, show up on their own.
 Zoom, position and selection stay as they are, and a card that you are dragging, resizing or editing
@@ -226,6 +278,10 @@ To resize a card, drag its right edge, its bottom edge or the corner between the
 its text until you change its height. From then on that height stays, and the note grows again only
 when what you type no longer fits. Boards inside a board always have the same size.
 
+**Lock Position**, behind the dots, keeps the selected cards and columns from being moved or resized by
+mistake. A small padlock shows which ones are locked. They can still be edited, and a locked card inside a
+column moves with it.
+
 PNG, JPG, WebP, SVG and GIF files show as images, and GIFs play while they are in view. Adding a
 file copies it into the folder of the board, with its own name or `photo 2.png` if that name is
 taken. The original stays where it was. An image keeps its proportions when you resize it. To add a
@@ -246,13 +302,14 @@ MP3, WAV, OGG, M4A and FLAC files play in their card, with a bar to jump to any 
 when its card leaves the view, and stops when you go to another board. One that can't be read, such as an
 OGG with Opus, shows as any other file.
 
-Notes show headings, bold, italic, strikethrough, links, lists and tasks. Any other Markdown
-stays as plain text.
+Notes show headings, bold, italic, strikethrough, links, lists, tasks, tables, text color, highlight,
+quotes, callouts, code and dividers. Any other Markdown stays as plain text.
 
 | Folder         | What it is                                        |
 | -------------- | ------------------------------------------------- |
 | `crates/app`   | The app: window, canvas and mouse                 |
 | `crates/board` | Reads and saves boards, without any interface     |
+| `crates/note`  | Reads and edits the Markdown of a note            |
 | `docs`         | How to publish a version, and images              |
 | `scripts`      | What the release needs besides Cargo              |
 | `installer`    | The installer for Windows                         |
@@ -319,6 +376,10 @@ and 32 GB of memory.
 - **Memory** is read five seconds after the board opens, and adds up all the processes of the
   app. In use is the private working set, and reserved is the private bytes. Memory on the
   graphics card is not included.
+
+## Contributing
+
+Bugs, ideas and code are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to take part.
 
 ## License
 
