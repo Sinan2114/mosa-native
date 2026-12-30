@@ -71,26 +71,41 @@ pub(crate) fn follow(root: &Path, from: &[String], to: &[String], everywhere: bo
         left.push("the trash".into());
     }
     let entries = read_entries(root);
-    let find = |target: &[String]| {
-        let moved = swapped(target, from, to);
-        let target = moved.unwrap_or_else(|| target.to_vec());
-        exists(root, &entries, &target).then_some(target)
-    };
     let mut holders = Vec::new();
     find_holders(root, Vec::new(), &mut holders, &mut left);
     for entry in &entries {
         let (file, at) = (entry.file(root), entry.at());
-        if is_folder(&file) {
-            find_holders(&file, at, &mut holders, &mut left);
-        } else {
-            holders.push(Holder { file, at });
-        }
+        find_inside(file, at, &mut holders, &mut left);
     }
+    if !everywhere {
+        holders.retain(|holder| inside(&holder.at, to).is_some());
+    }
+    relink(root, holders, &entries, from, to, &mut left);
+    left
+}
+
+pub(crate) fn follow_copy(root: &Path, from: &[String], to: &[String]) -> Vec<String> {
+    let (mut holders, mut left) = (Vec::new(), Vec::new());
+    find_inside(board_dir(root, to), to.to_vec(), &mut holders, &mut left);
+    relink(root, holders, &read_entries(root), from, to, &mut left);
+    left
+}
+
+fn relink(
+    root: &Path,
+    holders: Vec<Holder>,
+    entries: &[Entry],
+    from: &[String],
+    to: &[String],
+    left: &mut Vec<String>,
+) {
+    let find = |target: &[String]| {
+        let moved = swapped(target, from, to);
+        let target = moved.unwrap_or_else(|| target.to_vec());
+        exists(root, entries, &target).then_some(target)
+    };
     for Holder { file, at } in holders {
         let before = swapped(&at, to, from);
-        if !everywhere && before.is_none() {
-            continue;
-        }
         let before = before.as_ref().unwrap_or(&at);
         let corrected = correct(&file, |text| match kind(&file)? {
             Kind::Note => rebase(text, folder(before), folder(&at), find),
@@ -104,7 +119,6 @@ pub(crate) fn follow(root: &Path, from: &[String], to: &[String], everywhere: bo
             left.push(at.join("/"));
         }
     }
-    left
 }
 
 enum Kind {
@@ -153,6 +167,14 @@ fn find_holders(dir: &Path, at: Vec<String>, found: &mut Vec<Holder>, left: &mut
         } else if kind(&file).is_some() {
             found.push(Holder { file, at });
         }
+    }
+}
+
+fn find_inside(file: PathBuf, at: Vec<String>, found: &mut Vec<Holder>, left: &mut Vec<String>) {
+    if is_folder(&file) {
+        find_holders(&file, at, found, left);
+    } else {
+        found.push(Holder { file, at });
     }
 }
 

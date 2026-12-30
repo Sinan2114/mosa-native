@@ -18,7 +18,7 @@ use crate::{
 pub(crate) const TRASH: &str = ".trash";
 const INDEX: &str = "index.json";
 const STEP: f64 = 120.0;
-const ENDS: [&str; 2] = ["from", "to"];
+pub(crate) const ENDS: [&str; 2] = ["from", "to"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trashed {
@@ -388,7 +388,7 @@ impl Layout {
         }
     }
 
-    fn take(&mut self, name: &str, entry: &mut Map<String, Value>) {
+    pub(crate) fn take(&mut self, name: &str, entry: &mut Map<String, Value>) {
         let is_card = |value: &Value| entry_name(value).as_deref() == Some(name);
         let is_name = |value: &Value| value.as_str().map(normalized).as_deref() == Some(name);
         let mut below = None;
