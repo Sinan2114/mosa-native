@@ -1,6 +1,8 @@
 use std::fs;
 
-use board::{End, Error, Line, Parcel, copy_cards};
+use board::{
+    Carried, Error, Parcel, Restored, carry_back, carry_cards, copy_cards, open, restore, trash,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -169,18 +171,189 @@ fn links_in_a_copy_lead_to_the_same_place_or_inside_the_copied_board() {
 
 #[test]
 fn a_chosen_line_is_joined_to_the_copies_and_unlocked() {
-    let dir = project(&[("Note.md", ""), ("Other.md", "")]);
-    let mut line = Line::new(End::Card("Note.md".into()), End::Card("Other.md".into()));
-    line.is_locked = true;
+    let saved = json!({ "lines": [
+        { "id": "a", "from": "Note.md", "to": "Other.md", "arrow": "end", "locked": true, "later": 1 }
+    ] });
+    let dir = project(&[
+        ("Note.md", ""),
+        ("Other.md", ""),
+        ("board.json", &saved.to_string()),
+    ]);
     let chosen = Parcel {
-        lines: vec![line.clone()],
+        lines: open(dir.path()).unwrap().lines,
         ..parcel("", &[("Note.md", 0, 0)])
     };
     let copied = copy_cards(dir.path(), &chosen, &[]).unwrap();
     let lines = &layout(&dir, "board.json")["lines"];
-    assert_ne!(copied.lines[0], line.id);
     assert_eq!(
-        lines,
-        &json!([{ "id": copied.lines[0], "from": "Note 2.md", "to": "Other.md", "arrow": "end" }])
+        lines[1],
+        json!({ "id": copied.lines[0], "from": "Note 2.md", "to": "Other.md", "arrow": "end", "later": 1 })
     );
+
+    let alone = Parcel {
+        cards: Vec::new(),
+        ..chosen
+    };
+    let copied = copy_cards(dir.path(), &alone, &[]).unwrap();
+    assert_eq!((copied.cards.len(), copied.lines.len()), (0, 1));
+    write(&dir, "board.json", "{}");
+    let refused = copy_cards(dir.path(), &alone, &[]);
+    assert!(matches!(refused, Err(Error::LineMoved)));
+}
+
+fn garden() -> TempDir {
+    let home = json!({
+        "cards": [
+            { "name": "A.md", "x": 0, "y": 0, "later": 1 },
+            { "name": "B.md", "color": "#ffe08a" },
+            { "name": "C.md", "x": 5, "y": 5 },
+            { "name": "Menu", "x": 400, "y": 0 }
+        ],
+        "columns": [{ "id": "col", "title": "", "x": 0, "y": 300, "above": "A.md", "cards": ["C.md", "B.md"] }],
+        "lines": [
+            { "id": "both", "from": "A.md", "to": "B.md", "arrow": "end", "label": "x" },
+            { "id": "stays", "from": "C.md", "to": "Menu", "arrow": "end" },
+            { "id": "cut", "from": "A.md", "to": "Menu", "arrow": "end" }
+        ]
+    });
+    project(&[
+        ("A.md", "[b](B.md) [menu](Menu)"),
+        ("B.md", "[a](A.md)"),
+        ("C.md", "[b](B.md)"),
+        ("Menu/B.md", "[old](../C.md)"),
+        ("b.synced", "Note=B.md\n"),
+        ("board.json", &home.to_string()),
+        (
+            "Menu/board.json",
+            r#"{"cards":[{"name":"B.md","x":9,"y":9}]}"#,
+        ),
+    ])
+}
+
+fn carry(dir: &TempDir) -> Carried {
+    let chosen = parcel("", &[("A.md", 10, 10), ("B.md", 20, 20)]);
+    carry_cards(dir.path(), &chosen, &path("Menu")).unwrap()
+}
+
+fn names(carried: &Carried) -> Vec<&str> {
+    let cards = carried.cards.iter();
+    cards.map(|card| card.name.as_str()).collect()
+}
+
+#[test]
+fn carried_cards_take_their_lines_and_what_leads_to_them_follows() {
+    let dir = garden();
+    let before = layout(&dir, "board.json");
+    let there = layout(&dir, "Menu/board.json");
+    let carried = carry(&dir);
+    assert_eq!(names(&carried), ["A.md", "B 2.md"]);
+    assert!(carried.left.is_empty());
+    assert_eq!(files(&dir, ""), ["C.md", "Menu", "b.synced", "board.json"]);
+    assert_eq!(text(&dir, "Menu/A.md"), "[b](./B%202.md) [menu](.)");
+    assert_eq!(text(&dir, "Menu/B 2.md"), "[a](A.md)");
+    assert_eq!(text(&dir, "Menu/B.md"), "[old](../C.md)");
+    assert_eq!(text(&dir, "C.md"), "[b](./Menu/B%202.md)");
+    assert_eq!(text(&dir, "b.synced"), "Note=Menu/B 2.md\n");
+    let home = layout(&dir, "board.json");
+    assert_eq!(home["cards"].as_array().unwrap().len(), 2);
+    assert_eq!(home["columns"][0]["cards"], json!(["C.md"]));
+    assert_eq!(home["lines"], json!([before["lines"][1]]));
+    let menu = layout(&dir, "Menu/board.json");
+    assert_eq!(
+        menu["cards"],
+        json!([
+            { "name": "B.md", "x": 9, "y": 9 },
+            { "name": "A.md", "x": 10, "y": 10, "later": 1 },
+            { "name": "B 2.md", "x": 20, "y": 20, "color": "#ffe08a" }
+        ])
+    );
+    let line = &menu["lines"][0];
+    assert_eq!(
+        (&line["from"], &line["to"], &line["label"]),
+        (&json!("A.md"), &json!("B 2.md"), &json!("x"))
+    );
+
+    let back = carry_back(dir.path(), &carried).unwrap();
+    assert_eq!(names(&back), ["A.md", "B.md"]);
+    assert_eq!(layout(&dir, "board.json"), before);
+    assert_eq!(layout(&dir, "Menu/board.json"), there);
+    assert_eq!(files(&dir, "Menu"), ["B.md", "board.json"]);
+    assert_eq!(text(&dir, "b.synced"), "Note=B.md\n");
+    assert_eq!(text(&dir, "B.md"), "[a](A.md)");
+
+    let again = carry_back(dir.path(), &back).unwrap();
+    assert_eq!(names(&again), ["A.md", "B 2.md"]);
+    assert_eq!(layout(&dir, "board.json"), home);
+    assert_eq!(layout(&dir, "Menu/board.json"), menu);
+}
+
+#[test]
+fn cards_come_back_among_the_changes_made_meanwhile() {
+    let dir = garden();
+    let carried = carry(&dir);
+    write(&dir, "A.md", "new");
+    let mut home = layout(&dir, "board.json");
+    home["cards"][0]["x"] = json!(77);
+    write(&dir, "board.json", &home.to_string());
+    let mut menu = layout(&dir, "Menu/board.json");
+    menu["cards"][0]["x"] = json!(88);
+    write(&dir, "Menu/board.json", &menu.to_string());
+
+    let back = carry_back(dir.path(), &carried).unwrap();
+    assert_eq!(names(&back), ["A 2.md", "B.md"]);
+    assert_eq!(text(&dir, "A.md"), "new");
+    let home = layout(&dir, "board.json");
+    assert_eq!(home["cards"][0]["x"], 77);
+    assert_eq!(home["columns"][0]["cards"], json!(["C.md", "B.md"]));
+    let lines = home["lines"].as_array().unwrap();
+    let ends: Vec<_> = lines.iter().map(|it| (&it["id"], &it["from"])).collect();
+    assert_eq!(
+        ends,
+        [
+            (&json!("stays"), &json!("C.md")),
+            (&json!("both"), &json!("A 2.md")),
+            (&json!("cut"), &json!("A 2.md"))
+        ]
+    );
+    let menu = layout(&dir, "Menu/board.json");
+    assert_eq!(menu["cards"], json!([{ "name": "B.md", "x": 88, "y": 9 }]));
+    assert_eq!(menu["lines"], json!([]));
+}
+
+#[test]
+fn a_carried_board_keeps_its_links_and_its_trash() {
+    let dir = project(&[
+        ("A/In/Low.md", "[t](../../T) [note](../Note.md)"),
+        ("A/In/Old.md", "[t](../../T)"),
+        ("A/Note.md", "[in](In)"),
+        ("T/Note.md", ""),
+    ]);
+    let id = trash(dir.path(), &path("A/In"), "Old.md", &[]).unwrap().id;
+    let same = trash(dir.path(), &path("T"), "Note.md", &[]).unwrap().id;
+    write(&dir, &format!(".trash/{same}/Note.md"), "[a](../A)");
+    let chosen = parcel("A", &[("In", 0, 0), ("Note.md", 0, 0)]);
+    let carried = carry_cards(dir.path(), &chosen, &path("T")).unwrap();
+    assert!(carried.cards[0].is_board && !carried.cards[1].is_board);
+    assert_eq!(text(&dir, "T/In/Low.md"), "[t](../../T) [note](../Note.md)");
+    assert_eq!(text(&dir, &format!(".trash/{same}/Note.md")), "[a](../A)");
+    let Restored { path: at, .. } = restore(dir.path(), &id).unwrap();
+    assert_eq!(at, path("T/In"));
+
+    let refused = carry_cards(dir.path(), &parcel("", &[("T", 0, 0)]), &path("T/In"));
+    assert!(matches!(refused, Err(Error::InsideItself)));
+}
+
+#[test]
+fn a_carry_that_fails_changes_nothing() {
+    let dir = garden();
+    let before = layout(&dir, "board.json");
+    let chosen = parcel("", &[("A.md", 0, 0), ("Gone.md", 0, 0)]);
+    let refused = carry_cards(dir.path(), &chosen, &path("Menu"));
+    assert!(matches!(refused, Err(Error::Gone(_))));
+    write(&dir, "Menu/board.json", "{");
+    let chosen = parcel("", &[("A.md", 0, 0)]);
+    assert!(carry_cards(dir.path(), &chosen, &path("Menu")).is_err());
+    assert_eq!(layout(&dir, "board.json"), before);
+    assert_eq!(text(&dir, "A.md"), "[b](B.md) [menu](Menu)");
+    assert_eq!(files(&dir, "Menu"), ["B.md", "board.json"]);
 }

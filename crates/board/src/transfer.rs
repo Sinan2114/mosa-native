@@ -7,10 +7,10 @@ use serde_json::{Map, Value, json};
 
 use crate::create::names_in;
 use crate::line::new_id;
-use crate::references::follow_copy;
+use crate::references::{follow, follow_copy};
 use crate::temporary_beside;
 use crate::trash::{ENDS, board_dir};
-use crate::{Error, Layout, Line, end_card, end_name, entry_name, normalized, replace};
+use crate::{Error, Layout, Line, end_card, end_name, entry_name, normalized, replace, set};
 
 #[derive(Clone, Debug, Default)]
 pub struct Parcel {
@@ -24,6 +24,32 @@ pub struct Copied {
     pub cards: Vec<String>,
     pub lines: Vec<String>,
     pub left: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CarriedCard {
+    pub name: String,
+    pub was: String,
+    pub is_board: bool,
+    saved: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct Carried {
+    pub path: Vec<String>,
+    pub from: Vec<String>,
+    pub cards: Vec<CarriedCard>,
+    pub lines: Vec<String>,
+    pub left: Vec<String>,
+    taken: Vec<Value>,
+    here: Sides,
+    there: Sides,
+}
+
+#[derive(Clone, Debug)]
+struct Sides {
+    with: Layout,
+    without: Layout,
 }
 
 type Names = HashMap<String, String>;
@@ -52,15 +78,153 @@ pub fn copy_cards(root: &Path, parcel: &Parcel, to: &[String]) -> Result<Copied,
             let _ = remove(&target.join(name));
         }
     })?;
-    let at = |path: &[String], name: &str| [path, &[normalized(name)]].concat();
     let pairs = parcel.cards.iter().zip(&made);
     let left =
-        pairs.flat_map(|((name, _), new)| follow_copy(root, &at(&parcel.path, name), &at(to, new)));
+        pairs.flat_map(|((name, _), new)| follow_copy(root, (at(&parcel.path, name), at(to, new))));
     Ok(Copied {
         left: left.collect(),
         cards: made,
         lines,
     })
+}
+
+pub fn carry_cards(root: &Path, parcel: &Parcel, to: &[String]) -> Result<Carried, Error> {
+    parcel.check(&board_dir(root, &parcel.path), &board_dir(root, to))?;
+    let cards = parcel.cards.iter();
+    let trip = Carry {
+        root,
+        from: &parcel.path,
+        to,
+        cards: cards
+            .map(|(name, _)| (name.clone(), name.clone()))
+            .collect(),
+        lines: parcel.lines.iter().map(|line| line.id.clone()).collect(),
+        known: None,
+    };
+    trip.run(|there, layout, made| {
+        for ((name, spot), new) in parcel.cards.iter().zip(made) {
+            layout.receive(new, there.card_entry(name).cloned(), *spot);
+        }
+        let names = parcel.names(made);
+        layout.bring_lines(parcel.lines_in(there, &names), &names)
+    })
+}
+
+pub fn carry_back(root: &Path, carried: &Carried) -> Result<Carried, Error> {
+    let cards = carried.cards.iter();
+    let trip = Carry {
+        root,
+        from: &carried.path,
+        to: &carried.from,
+        cards: cards.map(|it| (it.name.clone(), it.was.clone())).collect(),
+        lines: carried.lines.clone(),
+        known: Some(&carried.here),
+    };
+    trip.run(|_, layout, made| {
+        let cards = || carried.cards.iter().zip(made);
+        let keeps_names = { cards() }.all(|(card, new)| normalized(&card.was) == *new);
+        if keeps_names && *layout == carried.there.without {
+            *layout = carried.there.with.clone();
+        } else {
+            for (card, new) in cards().rev() {
+                layout.take(new, &mut Map::new());
+                layout.put_card(new, &card.saved, true);
+            }
+            let names = cards().map(|(card, new)| (normalized(&card.was), new.clone()));
+            layout.return_lines(&carried.taken, &names.collect());
+        }
+        let ids = carried.taken.iter().filter_map(line_id);
+        ids.map(String::from).collect()
+    })
+}
+
+struct Carry<'a> {
+    root: &'a Path,
+    from: &'a [String],
+    to: &'a [String],
+    cards: Vec<(String, String)>,
+    lines: Vec<String>,
+    known: Option<&'a Sides>,
+}
+
+impl Carry<'_> {
+    fn run(
+        self,
+        arrange: impl FnOnce(&Layout, &mut Layout, &[String]) -> Vec<String>,
+    ) -> Result<Carried, Error> {
+        let (source, target) = (
+            board_dir(self.root, self.from),
+            board_dir(self.root, self.to),
+        );
+        let (there, here) = (Layout::read(&source)?, Layout::read(&target)?);
+        let mut made = Vec::new();
+        let moved = self.cards.iter().try_for_each(|(name, wanted)| {
+            let file = source.join(name);
+            let is_board = match fs::symlink_metadata(&file) {
+                Ok(file) => file.is_dir(),
+                Err(_) => return Err(Error::Gone(name.clone())),
+            };
+            made.push((put(&file, &target, wanted)?, is_board));
+            Ok(())
+        });
+        let names: Vec<_> = made.iter().map(|(name, _)| name.clone()).collect();
+        let arranged = moved.and_then(|()| {
+            let mut left_behind = there.clone();
+            let (saved, taken) = left_behind.lift(&self.cards, &self.lines);
+            if let Some(known) = self.known.filter(|known| known.with == there) {
+                left_behind = known.without.clone();
+            }
+            let mut layout = here.clone();
+            let lines = arrange(&there, &mut layout, &names);
+            layout.write(&target)?;
+            left_behind.write(&source).inspect_err(|_| {
+                let _ = here.write(&target);
+            })?;
+            Ok((saved, taken, lines, left_behind, layout))
+        });
+        let arranged = arranged.inspect_err(|_| {
+            for ((was, _), name) in self.cards.iter().zip(&names) {
+                let _ = replace(&target.join(name), &source.join(was));
+            }
+        })?;
+        let (saved, taken, lines, left_behind, layout) = arranged;
+        let trips = self.cards.iter().zip(&names);
+        let trips: Vec<_> = trips
+            .map(|((was, _), name)| (at(self.from, was), at(self.to, name)))
+            .collect();
+        let cards = self.cards.into_iter().zip(made).zip(saved);
+        let cards = cards.map(|(((was, _), (name, is_board)), saved)| CarriedCard {
+            name,
+            was,
+            is_board,
+            saved,
+        });
+        Ok(Carried {
+            path: self.to.to_vec(),
+            from: self.from.to_vec(),
+            cards: cards.collect(),
+            lines,
+            left: follow(self.root, &trips, true),
+            taken,
+            here: Sides {
+                with: layout,
+                without: here,
+            },
+            there: Sides {
+                with: there,
+                without: left_behind,
+            },
+        })
+    }
+}
+
+fn at(path: &[String], name: &str) -> Vec<String> {
+    let names = path.iter().map(String::as_str).chain([name]);
+    names.map(normalized).collect()
+}
+
+fn line_id(line: &Value) -> Option<&str> {
+    line.get("id")?.as_str()
 }
 
 impl Parcel {
@@ -75,6 +239,13 @@ impl Parcel {
                 return Err(Error::InsideItself);
             }
         }
+        if self.cards.is_empty() {
+            let saved = Layout::read(source)?;
+            let mut lines = self.lines.iter();
+            if !lines.any(|line| saved.line_entry(&line.id).is_some()) {
+                return Err(Error::LineMoved);
+            }
+        }
         Ok(())
     }
 
@@ -84,24 +255,26 @@ impl Parcel {
     }
 
     fn lines_in(&self, saved: &Layout, names: &Names) -> Vec<Value> {
-        let all = saved.root.get("lines").and_then(Value::as_array);
-        let all = all.into_iter().flatten();
         let comes = |line: &&Value| {
             ENDS.iter().all(|end| {
                 let name = end_name(&mut (*line).clone(), end);
                 name.is_some_and(|name| names.contains_key(&name))
             })
         };
-        let picked = self.lines.iter().map(|line| {
-            let mut entry = line.entry();
+        let ids: Vec<_> = self.lines.iter().map(|line| line.id.as_str()).collect();
+        let is_picked = |line: &&Value| line_id(line).is_some_and(|id| ids.contains(&id));
+        let picked = self.lines.iter().filter_map(|line| {
+            let mut entry = saved.line_entry(&line.id)?.as_object()?.clone();
+            let mut shape = line.entry();
+            for key in ["from", "to", "bend"] {
+                set(&mut entry, key, shape.shift_remove(key));
+            }
             entry.shift_remove("locked");
-            Value::Object(entry)
+            Some(Value::Object(entry))
         });
-        let is_picked = |line: &&Value| {
-            let id = line.get("id").and_then(Value::as_str);
-            self.lines.iter().any(|picked| Some(&*picked.id) == id)
-        };
-        let between = all.filter(comes).filter(|line| !is_picked(line));
+        let all = saved.root.get("lines").and_then(Value::as_array);
+        let between = { all.into_iter().flatten() }.filter(comes);
+        let between = between.filter(|line| !is_picked(line));
         between.cloned().chain(picked).collect()
     }
 }
@@ -110,6 +283,47 @@ impl Layout {
     fn card_entry(&self, name: &str) -> Option<&Value> {
         let name = Some(normalized(name));
         self.cards().iter().find(|card| entry_name(card) == name)
+    }
+
+    fn line_entry(&self, id: &str) -> Option<&Value> {
+        let lines = self.root.get("lines")?.as_array()?;
+        lines.iter().find(|line| line_id(line) == Some(id))
+    }
+
+    fn lift(&mut self, cards: &[(String, String)], lines: &[String]) -> (Vec<Value>, Vec<Value>) {
+        let (mut saved, mut taken) = (Vec::new(), Vec::new());
+        for (name, _) in cards {
+            let mut entry = Map::new();
+            self.take(&normalized(name), &mut entry);
+            if let Some(Value::Array(lines)) = entry.shift_remove("lines") {
+                taken.extend(lines);
+            }
+            saved.push(entry.into());
+        }
+        if let Some(all) = self.array("lines") {
+            let is_it =
+                |line: &mut Value| line_id(line).is_some_and(|id| lines.iter().any(|it| it == id));
+            taken.extend(all.extract_if(.., is_it));
+        }
+        (saved, taken)
+    }
+
+    fn return_lines(&mut self, lines: &[Value], names: &Names) {
+        for line in lines {
+            if line_id(line).is_some_and(|id| self.line_entry(id).is_some()) {
+                continue;
+            }
+            let mut line = line.clone();
+            join_ends(&mut line, names);
+            self.push_line(line);
+        }
+    }
+
+    fn push_line(&mut self, line: Value) {
+        let all = self.root.entry("lines").or_insert_with(|| json!([]));
+        if let Some(all) = all.as_array_mut() {
+            all.push(line);
+        }
     }
 
     fn receive(&mut self, name: &str, entry: Option<Value>, (x, y): (i64, i64)) {
@@ -128,10 +342,7 @@ impl Layout {
             line["id"] = id.clone().into();
             join_ends(&mut line, names);
             ids.push(id);
-            let all = self.root.entry("lines").or_insert_with(|| json!([]));
-            if let Some(all) = all.as_array_mut() {
-                all.push(line);
-            }
+            self.push_line(line);
         }
         ids
     }

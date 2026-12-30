@@ -141,7 +141,7 @@ fn take_original(root: &Path, copy: &[String]) -> Result<Option<Taken>, Error> {
     layout.wear(&taken, look);
     layout.write(&dir)?;
     Ok(Some(Taken {
-        left: follow(root, &target, &now, true),
+        left: follow(root, &[(target.clone(), now)], true),
         name: taken,
         copy: left_name,
     }))

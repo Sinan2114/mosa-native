@@ -54,7 +54,7 @@ pub use tags::{
     remove_tag, rename_tag, restore_tag, tag_key,
 };
 use tags::{read_tags, write_tags};
-pub use transfer::{Copied, Parcel, copy_cards};
+pub use transfer::{Carried, CarriedCard, Copied, Parcel, carry_back, carry_cards, copy_cards};
 pub use trash::{
     Removed, Restored, Trashed, delete_forever, empty_trash, read_trash, restore, trash, undo_trash,
 };

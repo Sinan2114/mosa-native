@@ -352,7 +352,7 @@ fn bring_back(root: &Path, id: &str, removed: Option<&Removed>) -> Result<Restor
     let _ = fs::remove_dir(entry.holder(root));
     let (from, to) = (entry.at(), [&path[..], &[name.clone()]].concat());
     let is_replaced = board_dir(root, &from).exists();
-    let mut left = follow(root, &from, &to, !is_replaced);
+    let mut left = follow(root, &[(from, to.clone())], !is_replaced);
     let handed = saved.get("handed");
     if let Some(original) = reclaim(root, &to, handed, removed.is_some(), &mut left) {
         name = original;
@@ -442,27 +442,7 @@ impl Layout {
         others: &mut [Value],
         dir: &Path,
     ) {
-        let mut card = saved.get("layout").cloned().unwrap_or(json!({}));
-        if !card.is_object() {
-            card = json!({});
-        }
-        card["name"] = name.into();
-        if let Some(column) = saved.get("column").filter(|_| same_board) {
-            let index = column.get("index").and_then(Value::as_u64).unwrap_or(0);
-            let mut columns = self.list("columns");
-            let found = columns.find(|c| c.get("id") == column.get("id"));
-            match found.and_then(|found| found.get_mut("cards")?.as_array_mut()) {
-                Some(cards) => cards.insert(cards.len().min(index as usize), name.into()),
-                None => {
-                    for key in ["x", "y"] {
-                        if let Some(place) = column.get(key) {
-                            card[key] = place.clone();
-                        }
-                    }
-                }
-            }
-        }
-        self.add(card);
+        self.put_card(name, saved, same_board);
         if !same_board {
             return;
         }
@@ -491,5 +471,29 @@ impl Layout {
                 lines.push(line);
             }
         }
+    }
+
+    pub(crate) fn put_card(&mut self, name: &str, saved: &Value, same_board: bool) {
+        let mut card = saved.get("layout").cloned().unwrap_or(json!({}));
+        if !card.is_object() {
+            card = json!({});
+        }
+        card["name"] = name.into();
+        if let Some(column) = saved.get("column").filter(|_| same_board) {
+            let index = column.get("index").and_then(Value::as_u64).unwrap_or(0);
+            let mut columns = self.list("columns");
+            let found = columns.find(|c| c.get("id") == column.get("id"));
+            match found.and_then(|found| found.get_mut("cards")?.as_array_mut()) {
+                Some(cards) => cards.insert(cards.len().min(index as usize), name.into()),
+                None => {
+                    for key in ["x", "y"] {
+                        if let Some(place) = column.get(key) {
+                            card[key] = place.clone();
+                        }
+                    }
+                }
+            }
+        }
+        self.add(card);
     }
 }
